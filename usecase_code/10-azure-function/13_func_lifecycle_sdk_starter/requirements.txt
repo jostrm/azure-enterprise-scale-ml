@@ -1,0 +1,4 @@
+azure-functions>=1.21,<2
+# Only for AIF_BACKEND=sdk: the stdlib-only azurefactory SDK, at the reference Function's pin (it still has the
+# catalog_* methods this starter calls).
+azurefactory-cli @ git+https://github.com/jostrm/azure-enterprise-scale-ml@7b0494fd161d6db90fb9a3d809ba567e1c85e046#subdirectory=environment_setup/azurefactory-cli
