@@ -6049,8 +6049,16 @@ def verify_foundry_observation_history(document, receipt):
         verify_foundry_phase_changes(record["executed_changes"], phase["changes"], preceding, previous)
         written = {row["resource_id"] for row in record["executed_changes"]
                    if row["change_type"] in ("Create", "Modify")}
-        require(all(key in written or record["resources"].get(key) == value for key, value in previous.items())
-                and all(key in written or value["body_hash"] == previous.get(key, initial[key])["body_hash"]
+        embedded = record.get("embedded_children", {})
+        new = (written | set(side) | azure_created_tables(record["resources"], required)) - set(previous)
+        require(isinstance(embedded, dict) and all(
+            key in record["resources"] and key not in written and key not in side and isinstance(children, list)
+            and children and children == sorted(set(children)) and set(children) <= new - {key}
+            for key, children in embedded.items()), "native-foundry-phase-observations-incomplete")
+        require(all(key in written or key in embedded or record["resources"].get(key) == value
+                    for key, value in previous.items())
+                and all(key in written or key in embedded
+                        or value["body_hash"] == previous.get(key, initial[key])["body_hash"]
                         for key, value in record["resources"].items() if key in initial),
                 "native-foundry-phase-instance-changed")
         require(all(record["resources"][key]["body_hash"] == value["body_hash"]
@@ -6244,6 +6252,43 @@ def foundry_side_resources(cloud, receipt, phase, snapshot, bodies, known, writt
     return side
 
 
+# Rule S, embedded children (aif84 run 2629 / worker 2630, 2026-11-29): project001's network step created eight
+# snt-prj001-* subnets as child resources of the common VNet, whose own what-if row stayed NoChange; its GET body
+# embeds every subnet (and a subnet the ipConfigurations of the NICs in it), so the phase observation refused it.
+# Removing exactly those embedded subnets gave back the VNet's initial hash. A known resource the phase did not write
+# passes only when removing the embedded list items that are resources this phase created or accepted restores its
+# expected hash exactly; any other change still blocks. The record names the removed ids per resource.
+def foundry_embedded_children(identifier, body, expected_hash, new):
+    """Sorted ids of the embedded list items (under properties) whose removal restores expected_hash, when every one
+    is in new (resources this phase created or accepted); None when nothing is removed or the body still differs."""
+    if not (isinstance(body, dict) and hash_value(expected_hash)):
+        return None
+    new, removed = {key.lower() for key in new} - {identifier}, set()
+
+    def strip(value):
+        if not isinstance(value, dict):
+            return
+        for field in list(value):
+            item = value[field]
+            if isinstance(item, list):
+                kept = [entry for entry in item if not (isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                                                        and entry["id"].lower() in new)]
+                removed.update(entry["id"].lower() for entry in item if entry not in kept)
+                if len(kept) != len(item):
+                    if kept:
+                        value[field] = kept
+                    else:
+                        del value[field]
+                for entry in kept:
+                    strip(entry)
+            else:
+                strip(item)
+
+    trimmed = copy.deepcopy(body)
+    strip(trimmed.get("properties"))
+    return sorted(removed) if removed and observed_digest(identifier, trimmed) == expected_hash else None
+
+
 def foundry_side_record_valid(resources, required, side, unread):
     """A phase record's Rule S evidence is well formed: known reasons, no required id re-labelled as a side resource,
     and every unread id planned, absent and covered by an observed ancestor."""
@@ -6301,13 +6346,15 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt):
     unchanged = {row["resource_id"]: {"body_hash": row.get("before_hash") or row.get("after_hash")}
                  for row in execution if row["change_type"] == "NoChange"}
     expected = {**unchanged, **initial, **readiness, **previous}
-    observed = {}
+    observed, embedded, new = {}, {}, (written | created | set(side)) - set(previous)
     for identifier in sorted(snapshot):
         current_hash = observed_digest(identifier, bodies[identifier])
         # Cumulative preview membership never permits rebasing a resource this phase did not write.
-        require(identifier in written or identifier in created or identifier in side
-                or current_hash == expected.get(identifier, {}).get("body_hash"),
-                "native-foundry-phase-instance-changed")
+        expected_hash = expected.get(identifier, {}).get("body_hash")
+        if not (identifier in written or identifier in created or identifier in side or current_hash == expected_hash):
+            children = foundry_embedded_children(identifier, bodies[identifier], expected_hash, new)
+            require(children is not None, "native-foundry-phase-instance-changed")
+            embedded[identifier] = children
         require(identifier not in readiness or current_hash == readiness[identifier]["body_hash"],
                 "native-foundry-readiness-instance-changed")
         observed[identifier] = {
@@ -6315,7 +6362,8 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt):
             "api_version": RG_API if identifier in closure["groups"] else closure["resources"][identifier]["api_version"],
         }
     return {"id": phase["id"], "resources": observed, "executed_changes": copy.deepcopy(execution),
-            "closure_hash": foundry_closure_hash(closure), "side_resources": side, "unread": sorted(unread)}
+            "closure_hash": foundry_closure_hash(closure), "side_resources": side, "unread": sorted(unread),
+            "embedded_children": embedded}
 
 
 def verify_foundry_phase_changes(current, expected, preceding, observations=None):

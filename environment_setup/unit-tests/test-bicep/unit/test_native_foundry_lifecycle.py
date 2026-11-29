@@ -2718,3 +2718,90 @@ def test_foundry_phases_observe_azure_side_resources_and_still_refuse_a_foreign_
     tampered["foundry_phase_observations"][1]["side_resources"][child] = "looks-harmless"
     with pytest.raises(fl.Blocked, match="native-foundry-phase-observations-incomplete"):
         fl.verify_foundry_observation_history(document, tampered)
+
+
+# Rule S, embedded children (aif84 run 2629 / worker 2630, 2026-11-29): project001's network step created eight
+# snt-prj001-* subnets as child resources of the common VNet. The VNet's own what-if row stayed NoChange, but its GET
+# body embeds every subnet (and each subnet the ipConfigurations of the NICs in it), so foundry-prerequisites refused
+# it (native-foundry-phase-instance-changed). Removing exactly those eight embedded subnets gave back the VNet's
+# initial hash. A known resource the phase did not write passes only that way; any other change still blocks.
+def embedded_vnet_case():
+    old = {"id": SIDE_VNET.replace("resourcegroups", "resourceGroups") + "/subnets/snet-cmn", "name": "snet-cmn",
+           "properties": {"addressPrefix": "10.0.0.0/24"}}
+    before = {"id": SIDE_VNET, "type": "Microsoft.Network/virtualNetworks", "etag": 'W/"1"',
+              "properties": {"addressSpace": {"addressPrefixes": ["10.0.0.0/16"]}, "subnets": [copy.deepcopy(old)]}}
+    subnet = SIDE_VNET + "/subnets/snt-prj001-genai"
+    ipconfig = SIDE_NIC + "/ipconfigurations/privateendpointipconfig"
+    after = copy.deepcopy(before)
+    after["etag"] = 'W/"2"'
+    after["properties"]["subnets"][0]["properties"]["ipConfigurations"] = [{"id": ipconfig.upper()}]
+    after["properties"]["subnets"].append({"id": subnet.replace("resourcegroups", "resourceGroups"),
+                                           "name": "snt-prj001-genai", "properties": {
+                                               "addressPrefix": "10.0.6.0/25",
+                                               "ipConfigurations": [{"id": ipconfig.upper()}]}})
+    return before, after, subnet, ipconfig
+
+
+def test_foundry_embedded_children_restore_the_expected_body_only_with_new_children():
+    before, after, subnet, ipconfig = embedded_vnet_case()
+    expected = fl.observed_digest(SIDE_VNET, before)
+    assert fl.observed_digest(SIDE_VNET, after) != expected
+    assert fl.foundry_embedded_children(SIDE_VNET, after, expected, {subnet, ipconfig, SIDE_NIC}) == sorted(
+        {subnet, ipconfig})
+    # A reference to something this phase did not create stays, so the body never matches.
+    assert fl.foundry_embedded_children(SIDE_VNET, after, expected, {subnet}) is None
+    # Any other change of the parent still blocks.
+    changed = copy.deepcopy(after)
+    changed["properties"]["subnets"][0]["properties"]["addressPrefix"] = "10.0.1.0/24"
+    assert fl.foundry_embedded_children(SIDE_VNET, changed, expected, {subnet, ipconfig}) is None
+    # Nothing removed is never a match, even for an equal body.
+    assert fl.foundry_embedded_children(SIDE_VNET, before, expected, {subnet, ipconfig}) is None
+    assert fl.foundry_embedded_children(SIDE_VNET, after, None, {subnet, ipconfig}) is None
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_foundry_phases_accept_a_known_parent_that_embeds_children_the_phase_created(monkeypatch, foreign):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    workspace = fl.arm_scope(RESOURCE.lower()) + "/providers/microsoft.operationalinsights/workspaces/la-cmn"
+    assert workspace in receipt["foundry_initial_observations"]
+    phases = document["deployment"]["foundry_lifecycle"]["phases"]
+    assert any(row["resource_id"] == ACCOUNT and row["change_type"] == "Create" for row in phases[1]["changes"])
+    assert all(row["resource_id"] != workspace for phase in phases for row in phase["changes"]
+               if row["change_type"] in ("Create", "Modify"))
+    reference = (GROUP + "/providers/Microsoft.Storage/storageAccounts/elsewhere" if foreign
+                 else ACCOUNT.replace("resourcegroups", "resourceGroups"))
+    served = cloud.request
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        answer = served(method, url, audience, data, headers, allowed)
+        path = unquote(urlsplit(url).path).lower()
+        if (method == "PUT" and "/providers/microsoft.resources/deployments/" in path and ACCOUNT in cloud.bodies
+                and "linkedResources" not in cloud.bodies[workspace]["properties"]):
+            cloud.bodies[workspace]["properties"]["linkedResources"] = [{"id": reference}]
+        return answer
+
+    cloud.request = request
+    if foreign:
+        with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+            fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(),
+                                  Mock())
+        assert len(receipt["foundry_phase_observations"]) == 1
+        return
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    first, second, third = receipt["foundry_phase_observations"]
+    assert first["embedded_children"] == {} and third["embedded_children"] == {}
+    assert second["embedded_children"] == {workspace: [ACCOUNT]}
+    assert second["resources"][workspace] != first["resources"][workspace]
+    assert third["resources"][workspace] == second["resources"][workspace]
+    fl.verify_foundry_observation_history(document, receipt)
+    fl.verify_foundry_live_inventory(cloud, Mock(spec=["assert_held"]), document, third["resources"],
+                                     closure_hash=third["closure_hash"])
+    for children in ([workspace], [], [ACCOUNT, ACCOUNT]):
+        tampered = copy.deepcopy(receipt)
+        tampered["foundry_phase_observations"][1]["embedded_children"][workspace] = children
+        with pytest.raises(fl.Blocked, match="native-foundry-phase-observations-incomplete"):
+            fl.verify_foundry_observation_history(document, tampered)
+    tampered = copy.deepcopy(receipt)
+    del tampered["foundry_phase_observations"][1]["embedded_children"][workspace]
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+        fl.verify_foundry_observation_history(document, tampered)
