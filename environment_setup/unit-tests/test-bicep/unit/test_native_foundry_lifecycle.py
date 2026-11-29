@@ -2831,3 +2831,47 @@ def test_phase_what_if_accepts_unreviewed_rows_only_as_proofs_of_the_previous_ob
     # The proof never stands in for a reviewed row the phase must still apply.
     with pytest.raises(fl.Blocked, match="foundry-phase-what-if-incomplete"):
         fl.verify_foundry_phase_changes([proof], reviewed, {}, observed)
+
+
+# Bug D (aif87 worker 2646, 2026-11-29): the readiness proof read the new Foundry account at FOUNDRY_API
+# (2025-04-01-preview), while the account phase's closure read it at the provider schema's newest version
+# (2026-11-01), whose body adds a365LoggingEnabled and a365Status. The unchanged account failed
+# native-foundry-readiness-instance-changed. A resource the run has observed is read again at that observation's
+# api-version, so two fingerprints of one resource always compare the same read.
+NEWEST_ACCOUNT_API = "2026-11-01"
+
+
+def newest_account_api_closure(cloud, scopes, resource_versions=None):
+    """native_closure where the Foundry account, unless pinned, is read at the provider's newest version."""
+    closure, bodies = native_closure(cloud, scopes, resource_versions)
+    api = (resource_versions or {}).get(ACCOUNT, NEWEST_ACCOUNT_API)
+    if ACCOUNT in bodies and api != fl.FOUNDRY_API:
+        bodies[ACCOUNT]["properties"] = {**bodies[ACCOUNT].get("properties", {}), "a365Status": "Disabled"}
+        closure["resources"][ACCOUNT].update(api_version=api, body_hash=fl.observed_digest(ACCOUNT, bodies[ACCOUNT]))
+    return closure, bodies
+
+
+def test_foundry_phases_read_an_observed_resource_again_at_the_api_version_it_was_observed_at(monkeypatch):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    monkeypatch.setattr(fl, "collect_resource_closure", newest_account_api_closure)
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    assert len(receipt["foundry_phase_observations"]) == 3
+    last = receipt["foundry_phase_observations"][-1]
+    assert last["resources"][ACCOUNT]["api_version"] == fl.FOUNDRY_API
+    fl.verify_foundry_observation_history(document, receipt)
+    locks = Mock(spec=["assert_held"])
+    fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+    # A real change of the account still blocks.
+    cloud.bodies[ACCOUNT]["properties"]["publicNetworkAccess"] = "Enabled"
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+        fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+
+
+def test_worker_final_closure_reads_the_account_at_its_readiness_api_version(monkeypatch):
+    document, cloud, locks = native_worker(monkeypatch, injected=False)
+    monkeypatch.setattr(fl, "collect_resource_closure", newest_account_api_closure)
+    result = fl.run_deployment_worker({"manifest": document, "lease_context": locks.held},
+        ROOT, document["run_id"], document["manifest_hash"], cloud, Mock())
+    assert result.get("error_code") is None, result.get("error_code")
+    assert result["status"] == "succeeded", result
+    assert result["foundry_final_closure"]["resources"][ACCOUNT]["api_version"] == fl.FOUNDRY_API

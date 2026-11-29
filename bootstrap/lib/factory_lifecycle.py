@@ -6320,8 +6320,7 @@ def verify_foundry_live_inventory(cloud, locks, document, observations, *, closu
                 "native-foundry-phase-instance-changed")
         if proof is not None:
             scopes.append(scope)
-    closure, bodies = collect_resource_closure(cloud, scopes,
-                                               bootstrap_resource_versions(document))
+    closure, bodies = collect_resource_closure(cloud, scopes, foundry_closure_versions(document, observations))
     current = foundry_inventory_observations(document, closure, bodies)
     require(foundry_observations_match(current, observations)
             and (closure_hash is None or foundry_closure_hash(closure) == closure_hash),
@@ -6334,7 +6333,7 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt):
     readiness = foundry_readiness_observations(document, receipt)
     identifiers = {row["resource_id"] for row in phase["changes"]} | set(previous) | set(readiness)
     closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
-                                               bootstrap_resource_versions(document))
+                                               foundry_closure_versions(document, previous, readiness))
     snapshot = foundry_inventory_observations(document, closure, bodies)
     created = azure_created_tables(snapshot, identifiers)
     written = {row["resource_id"] for row in execution if row["change_type"] in ("Create", "Modify")}
@@ -7380,6 +7379,19 @@ def bootstrap_resource_versions(document):
             if proof.get("contract") == EXACT_BOOTSTRAP_CONTRACT}
 
 
+# Bug D (aif87 worker 2646, 2026-11-29): the readiness proof read the new Foundry account at FOUNDRY_API
+# (2025-04-01-preview), while the account phase's closure read it at the provider schema's newest version
+# (2026-11-01), whose body adds a365LoggingEnabled and a365Status, so the unchanged account failed
+# native-foundry-readiness-instance-changed. A resource the run has already observed is read again at the api-version
+# of that observation, so two fingerprints of one resource always compare the same read.
+def foundry_closure_versions(document, *observations):
+    """bootstrap_resource_versions plus each observed resource (not its groups) at its observed api-version."""
+    versions = bootstrap_resource_versions(document)
+    for rows in observations:
+        versions.update({key: row["api_version"] for key, row in rows.items() if not RG_ID.fullmatch(key)})
+    return versions
+
+
 def exact_bootstrap_snapshot(cloud, document):
     proof = validate_exact_bootstrap(document)
     closure, bodies = collect_resource_closure(cloud, sorted(proof["groups"]),
@@ -7732,8 +7744,10 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
         receipt["persona_access"] = persona_worker(document, source_root, execute=True)
         locks.assert_held()
         persist()
+        observed = ([receipt["foundry_phase_observations"][-1]["resources"]]
+                    if "foundry_lifecycle" in document["deployment"] else [])
         closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
-                                                   bootstrap_resource_versions(document))
+                                                   foundry_closure_versions(document, *observed))
         verify_bootstrap_final_closure(document, closure, bodies)
         if "foundry_lifecycle" in document["deployment"]:
             last = receipt["foundry_phase_observations"][-1]
