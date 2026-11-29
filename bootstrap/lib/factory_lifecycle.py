@@ -6037,8 +6037,11 @@ def verify_foundry_observation_history(document, receipt):
         phase = phases[index]
         readiness = foundry_readiness_observations(document, receipt) if index else {}
         required = {row["resource_id"] for row in phase["changes"]} | set(previous) | set(readiness)
+        side, unread = record.get("side_resources", {}), record.get("unread", [])
         require(record.get("id") == phase["id"] and isinstance(record.get("resources"), dict)
-                and set(record["resources"]) == required | azure_created_tables(record["resources"], required)
+                and foundry_side_record_valid(record["resources"], required, side, unread)
+                and set(record["resources"]) == ((required - set(unread)) | set(side)
+                                                 | azure_created_tables(record["resources"], required))
                 and hash_value(record.get("closure_hash"))
                 and isinstance(record.get("executed_changes"), list),
                 "native-foundry-phase-observations-incomplete")
@@ -6117,6 +6120,139 @@ def foundry_observations_match(current, recorded):
             and all(current[key]["body_hash"] == row["body_hash"] for key, row in recorded.items()))
 
 
+# Rule S in the Foundry observations (Joakim, 2026-11-28 ~22:50 UTC: "Accept Azure side resources"). aif82 run 2615:
+# after foundry-prerequisites the live closure held 260 resources the plan never named and lacked 18 planned ids, so
+# the exact-closure check stopped a deployment that had succeeded (native-foundry-phase-observation-incomplete).
+# - A planned id of a type the closure never reads (zone groups, Cosmos SQL databases and containers, blob containers,
+#   file shares) is checked through its nearest observed ancestor, whose body fingerprint covers it.
+# - An extra is accepted only as Azure's side effect of a known resource, or as a resource this phase's own ARM
+#   deployments created (their operations, nested deployments walked; read only when an extra is left over):
+#   a nested child of a resource the phase wrote or accepted (NSG rules, storage services, NIC ipconfigurations), the
+#   managed NIC of a known private endpoint that lists it back, an A/AAAA record set in a known zone whose creator is
+#   a known private endpoint with the same resource guid, App Insights' Failure Anomalies rule on known components, a
+#   VNet's tagged traffic consumer. Anything else still blocks. Accepted resources are observed from then on.
+FOUNDRY_UNREAD_TYPES = frozenset({
+    "microsoft.network/privateendpoints/privatednszonegroups",
+    "microsoft.documentdb/databaseaccounts/sqldatabases",
+    "microsoft.documentdb/databaseaccounts/sqldatabases/containers",
+    "microsoft.storage/storageaccounts/blobservices/containers",
+    "microsoft.storage/storageaccounts/fileservices/shares",
+})
+FOUNDRY_SIDE_REASONS = frozenset({"nested-child", "endpoint-nic", "endpoint-dns-record", "failure-anomalies-rule",
+                                  "tagged-traffic-consumer", "deployment-operation"})
+FOUNDRY_OPERATION_READS = 1000
+
+
+def foundry_observed_ancestor(key, snapshot):
+    """Whether a nested ancestor resource of key (never its resource group) is in snapshot."""
+    scope, _, relative = key.rpartition("/providers/")
+    parts = relative.split("/")
+    while len(parts) > 3:
+        parts = parts[:-2]
+        if scope + "/providers/" + "/".join(parts) in snapshot:
+            return True
+    return False
+
+
+def foundry_unread_planned(identifiers, snapshot):
+    """Planned ids absent from snapshot whose type the closure never reads and whose ancestor it observed (Rule S)."""
+    return {key for key in set(identifiers) - set(snapshot)
+            if resource_type_from_id(key) in FOUNDRY_UNREAD_TYPES and foundry_observed_ancestor(key, snapshot)}
+
+
+def foundry_side_reason(key, bodies, known, anchors):
+    """Why Azure created key as a side effect of a known resource (Rule S), else None."""
+    kind = resource_type_from_id(key)
+    scope, _, relative = key.rpartition("/providers/")
+    parts = relative.split("/")
+    parent = scope + "/providers/" + "/".join(parts[:-2]) if len(parts) > 3 else None
+    properties = (bodies.get(key) or {}).get("properties")
+    properties = properties if isinstance(properties, dict) else {}
+    if parent is not None and parent in anchors:
+        return "nested-child"
+    if kind == "microsoft.network/networkinterfaces" and endpoint_managed_nic_parent(key, bodies) in known:
+        return "endpoint-nic"
+    if kind in ("microsoft.network/privatednszones/a", "microsoft.network/privatednszones/aaaa") and parent in known:
+        owner = private_endpoint_record_owner(bodies.get(key))
+        if owner and any(resource_type_from_id(endpoint) == "microsoft.network/privateendpoints"
+                         and endpoint.rsplit("/", 1)[1] == owner["name"]
+                         and str(((bodies.get(endpoint) or {}).get("properties") or {}).get("resourceGuid", "")).lower()
+                         == owner["resource_guid"] for endpoint in known):
+            return "endpoint-dns-record"
+    detector, scopes = properties.get("detector"), properties.get("scope")
+    if (kind == "microsoft.alertsmanagement/smartdetectoralertrules" and isinstance(detector, dict)
+            and detector.get("id") == "FailureAnomaliesDetector" and isinstance(scopes, list) and scopes
+            and all(isinstance(value, str) and value.lower() in known
+                    and resource_type_from_id(value.lower()) == "microsoft.insights/components" for value in scopes)):
+        return "failure-anomalies-rule"
+    if kind == "microsoft.network/virtualnetworks/taggedtrafficconsumers" and parent in known:
+        return "tagged-traffic-consumer"
+    return None
+
+
+def foundry_deployment_targets(cloud, receipt, phase):
+    """Every resource a Create operation of this phase's own ARM deployments targets, nested deployments walked."""
+    pending = [row["id"] for row in receipt.get("deployments", [])
+               if isinstance(row, dict) and row.get("step_id") in phase["step_ids"] and isinstance(row.get("id"), str)]
+    seen, targets = set(), set()
+    while pending:
+        deployment = pending.pop()
+        if deployment.lower() in seen:
+            continue
+        seen.add(deployment.lower())
+        require(len(seen) <= FOUNDRY_OPERATION_READS, "native-foundry-deployment-operations-incomplete")
+        url, visited = ARM + quote(deployment, safe="/().-_") + "/operations?api-version=2022-09-01", set()
+        while url:
+            require(url not in visited and len(visited) < 100 and url.startswith(ARM + "/subscriptions/"),
+                    "native-foundry-deployment-operations-incomplete")
+            visited.add(url)
+            _, _, page = cloud.request("GET", url, ARM)
+            require(isinstance(page, dict) and isinstance(page.get("value"), list),
+                    "native-foundry-deployment-operations-incomplete")
+            for row in page["value"]:
+                properties = (row.get("properties") if isinstance(row, dict) else None) or {}
+                target = properties.get("targetResource") if isinstance(properties, dict) else None
+                identifier = target.get("id") if isinstance(target, dict) else None
+                if properties.get("provisioningOperation") != "Create" or not isinstance(identifier, str):
+                    continue
+                if resource_type_from_id(identifier.lower()) == "microsoft.resources/deployments":
+                    pending.append(identifier)
+                else:
+                    targets.add(identifier.lower())
+            url = page.get("nextLink")
+    return targets
+
+
+def foundry_side_effects(extras, bodies, known, written, side):
+    """side plus every extra foundry_side_reason explains, parents before their children."""
+    side = dict(side)
+    for key in sorted(set(extras) - set(side), key=lambda value: (len(value), value)):
+        reason = foundry_side_reason(key, bodies, known, set(written) | set(side))
+        if reason:
+            side[key] = reason
+    return side
+
+
+def foundry_side_resources(cloud, receipt, phase, snapshot, bodies, known, written):
+    """{extra id: reason} for the extras of snapshot that Rule S accepts; the caller blocks on any other extra."""
+    extras = set(snapshot) - set(known)
+    side = foundry_side_effects(extras, bodies, known, written, {})
+    if extras - set(side):
+        targets = foundry_deployment_targets(cloud, receipt, phase)
+        side = foundry_side_effects(extras, bodies, known, written,
+                                    {key: "deployment-operation" for key in sorted(extras & targets)})
+    return side
+
+
+def foundry_side_record_valid(resources, required, side, unread):
+    """A phase record's Rule S evidence is well formed: known reasons, no required id re-labelled as a side resource,
+    and every unread id planned, absent and covered by an observed ancestor."""
+    return (isinstance(side, dict) and isinstance(unread, list) and all(isinstance(key, str) for key in unread)
+            and len(set(unread)) == len(unread) and all(reason in FOUNDRY_SIDE_REASONS for reason in side.values())
+            and not set(side) & set(required) and set(unread) <= set(required)
+            and foundry_unread_planned(set(unread), resources) == set(unread))
+
+
 def foundry_closure_hash(closure):
     """digest(closure) without the Log Analytics tables (Rule T): their rows, references and lists."""
     return digest({**closure,
@@ -6156,18 +6292,20 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt):
                                                bootstrap_resource_versions(document))
     snapshot = foundry_inventory_observations(document, closure, bodies)
     created = azure_created_tables(snapshot, identifiers)
-    require(identifiers | created == set(snapshot), "native-foundry-phase-observation-incomplete")
-    verify_bootstrap_final_closure(document, closure, bodies)
     written = {row["resource_id"] for row in execution if row["change_type"] in ("Create", "Modify")}
+    unread = foundry_unread_planned(identifiers, snapshot)
+    side = foundry_side_resources(cloud, receipt, phase, snapshot, bodies, identifiers | created, written)
+    require((identifiers - unread) | created | set(side) == set(snapshot), "native-foundry-phase-observation-incomplete")
+    verify_bootstrap_final_closure(document, closure, bodies)
     initial = document["deployment"].get("bootstrap_foundation", {}).get("resources", {})
     unchanged = {row["resource_id"]: {"body_hash": row.get("before_hash") or row.get("after_hash")}
                  for row in execution if row["change_type"] == "NoChange"}
     expected = {**unchanged, **initial, **readiness, **previous}
     observed = {}
-    for identifier in sorted(identifiers | created):
+    for identifier in sorted(snapshot):
         current_hash = observed_digest(identifier, bodies[identifier])
         # Cumulative preview membership never permits rebasing a resource this phase did not write.
-        require(identifier in written or identifier in created
+        require(identifier in written or identifier in created or identifier in side
                 or current_hash == expected.get(identifier, {}).get("body_hash"),
                 "native-foundry-phase-instance-changed")
         require(identifier not in readiness or current_hash == readiness[identifier]["body_hash"],
@@ -6177,7 +6315,7 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt):
             "api_version": RG_API if identifier in closure["groups"] else closure["resources"][identifier]["api_version"],
         }
     return {"id": phase["id"], "resources": observed, "executed_changes": copy.deepcopy(execution),
-            "closure_hash": foundry_closure_hash(closure)}
+            "closure_hash": foundry_closure_hash(closure), "side_resources": side, "unread": sorted(unread)}
 
 
 def verify_foundry_phase_changes(current, expected, preceding, observations=None):

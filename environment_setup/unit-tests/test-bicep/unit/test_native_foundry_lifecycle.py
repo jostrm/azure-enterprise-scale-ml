@@ -2561,3 +2561,160 @@ def test_the_recorded_drift_cannot_be_hidden_after_review(monkeypatch):
     document["deployment"]["foundry_identity_continuation"].pop("revalidation")
     with pytest.raises(fl.Blocked):
         fl.validate_foundry_identity_continuation(document)
+
+
+# Rule S (Joakim, 2026-11-28 ~22:50 UTC: "Accept Azure side resources"). aif82 run 2615: after foundry-prerequisites
+# the live closure held 260 resources the plan never named (NSG rules, PE NICs, zone-group A records, role assignments
+# our own RBAC steps wrote, an App Insights Failure Anomalies rule, VNet tagged traffic consumers) and lacked 18 planned
+# ids of types the closure never reads (zone groups, Cosmos SQL databases/containers, blob containers, file shares).
+SIDE_G = GROUP.lower()
+SIDE_NSG = SIDE_G + "/providers/microsoft.network/networksecuritygroups/nsg-one"
+SIDE_PE = SIDE_G + "/providers/microsoft.network/privateendpoints/sa-blob-pend"
+SIDE_NIC = SIDE_G + "/providers/microsoft.network/networkinterfaces/sa-blob-pend-nic"
+SIDE_ZONE = SIDE_G + "/providers/microsoft.network/privatednszones/privatelink.blob.core.windows.net"
+SIDE_COMPONENT = SIDE_G + "/providers/microsoft.insights/components/ain-one"
+SIDE_VNET = SIDE_G + "/providers/microsoft.network/virtualnetworks/vnt-one"
+SIDE_ACR = SIDE_G + "/providers/microsoft.containerregistry/registries/acr-one"
+SIDE_GUID = "9ca5399e-3ba7-417c-a235-8ac217a97330"
+SIDE_DEPLOYMENT = "/subscriptions/" + GROUP.split("/")[2] + "/providers/Microsoft.Resources/deployments/phase-step"
+SIDE_NESTED = GROUP + "/providers/Microsoft.Resources/deployments/nested-rbac"
+SIDE_FOREIGN_GRANT = SIDE_ACR + "/providers/microsoft.authorization/roleassignments/22222222-2222-2222-2222-222222222222"
+
+
+def side_case():
+    """Known (planned or observed) ids, the phase's written ids, and a snapshot whose extras are Azure's side effects,
+    a role assignment of the phase's own nested deployment, and three resources nothing explains."""
+    rule = SIDE_NSG + "/securityrules/allow-https"
+    ipconfig = SIDE_NIC + "/ipconfigurations/privateendpointipconfig"
+    record = SIDE_ZONE + "/a/saone"
+    forged = SIDE_ZONE + "/a/forged"
+    detector = SIDE_G + "/providers/microsoft.alertsmanagement/smartdetectoralertrules/failure anomalies - ain-one"
+    consumer = SIDE_VNET + "/taggedtrafficconsumers/microsoft.storage.swedencentral"
+    granted = SIDE_G + "/providers/microsoft.authorization/roleassignments/11111111-1111-1111-1111-111111111111"
+    foreign = SIDE_G + "/providers/microsoft.storage/storageaccounts/foreign"
+    bodies = {
+        SIDE_PE: {"id": SIDE_PE, "properties": {"resourceGuid": SIDE_GUID, "networkInterfaces": [{"id": SIDE_NIC}]}},
+        SIDE_NIC: {"id": SIDE_NIC, "properties": {"privateEndpoint": {"id": SIDE_PE.replace("privateendpoints",
+                                                                                            "privateEndpoints")}}},
+        record: {"id": record, "properties": {"metadata": {
+            "creator": "created by private endpoint sa-blob-pend with resource guid " + SIDE_GUID}}},
+        forged: {"id": forged, "properties": {"metadata": {
+            "creator": "created by private endpoint sa-blob-pend with resource guid " + str(uuid.uuid4())}}},
+        detector: {"id": detector, "properties": {"detector": {"id": "FailureAnomaliesDetector"},
+                                                  "scope": [SIDE_COMPONENT.replace("components", "Components")]}},
+    }
+    known = {SIDE_G, SIDE_NSG, SIDE_PE, SIDE_ZONE, SIDE_COMPONENT, SIDE_VNET, SIDE_ACR}
+    snapshot = {key: {"body_hash": "0" * 64} for key in known | {
+        rule, SIDE_NIC, ipconfig, record, forged, detector, consumer, granted, SIDE_FOREIGN_GRANT, foreign}}
+    accepted = {rule: "nested-child", SIDE_NIC: "endpoint-nic", ipconfig: "nested-child",
+                record: "endpoint-dns-record", detector: "failure-anomalies-rule",
+                consumer: "tagged-traffic-consumer", granted: "deployment-operation"}
+    return known, {SIDE_NSG, SIDE_PE}, snapshot, bodies, accepted, {forged, SIDE_FOREIGN_GRANT, foreign}
+
+
+class OperationsCloud:
+    """ARM's deployment operations: the phase's deployment nests another that created one role assignment; a Read
+    operation (an existing resource the template only references) creates nothing."""
+
+    def __init__(self, granted):
+        self.urls = []
+        self.pages = {
+            SIDE_DEPLOYMENT.lower(): [
+                {"properties": {"provisioningOperation": "Create", "targetResource": {
+                    "id": SIDE_NESTED, "resourceType": "Microsoft.Resources/deployments"}}},
+                {"properties": {"provisioningOperation": "Read", "targetResource": {
+                    "id": SIDE_FOREIGN_GRANT, "resourceType": "Microsoft.Authorization/roleAssignments"}}},
+                {"properties": {"provisioningOperation": "EvaluateDeploymentOutput"}}],
+            SIDE_NESTED.lower(): [{"properties": {"provisioningOperation": "Create", "targetResource": {
+                "id": granted, "resourceType": "Microsoft.Authorization/roleAssignments"}}}]}
+
+    def request(self, method, url, audience, data=None, headers=None, allowed=(200,)):
+        assert method == "GET" and url.startswith(fl.ARM) and "/operations?api-version=" in url
+        self.urls.append(url)
+        path = unquote(urlsplit(url).path).lower().removesuffix("/operations")
+        return 200, {}, {"value": copy.deepcopy(self.pages[path])}
+
+
+def test_foundry_side_resources_accept_only_azure_side_effects_and_own_deployment_targets():
+    known, written, snapshot, bodies, accepted, refused = side_case()
+    granted = next(key for key, reason in accepted.items() if reason == "deployment-operation")
+    cloud = OperationsCloud(granted)
+    receipt = {"deployments": [{"step_id": "step-rbac", "id": SIDE_DEPLOYMENT, "status": "succeeded"},
+                               {"step_id": "other-phase", "id": SIDE_DEPLOYMENT + "-other", "status": "succeeded"}]}
+    side = fl.foundry_side_resources(cloud, receipt, {"step_ids": ["step-rbac"]}, snapshot, bodies, known, written)
+    assert side == accepted
+    assert not set(side) & refused
+    assert len(cloud.urls) == 2  # the phase's own deployment and its nested one; never another phase's deployment
+
+
+def test_foundry_side_resources_read_no_deployment_operations_without_leftover_extras():
+    known, written, snapshot, bodies, accepted, refused = side_case()
+    granted = next(key for key, reason in accepted.items() if reason == "deployment-operation")
+    for key in refused | {granted}:
+        snapshot.pop(key)
+    cloud = OperationsCloud(granted)
+    side = fl.foundry_side_resources(cloud, {"deployments": []}, {"step_ids": []}, snapshot, bodies, known, written)
+    assert side == {key: reason for key, reason in accepted.items() if key != granted}
+    assert cloud.urls == []
+
+
+def test_foundry_unread_planned_ids_are_checked_through_their_observed_parent():
+    account = SIDE_G + "/providers/microsoft.storage/storageaccounts/saone"
+    cosmos = SIDE_G + "/providers/microsoft.documentdb/databaseaccounts/cosmos-one"
+    container = account + "/blobservices/default/containers/data"
+    share = account + "/fileservices/default/shares/files"
+    zone_group = SIDE_PE + "/privatednszonegroups/default"
+    database = cosmos + "/sqldatabases/db"
+    cosmos_container = database + "/containers/items"
+    orphan = SIDE_G + "/providers/microsoft.storage/storageaccounts/gone/blobservices/default/containers/data"
+    planned = {container, share, zone_group, database, cosmos_container, orphan, SIDE_NSG}
+    snapshot = {key: {} for key in (SIDE_G, account, cosmos, SIDE_PE)}
+    assert fl.foundry_unread_planned(planned, snapshot) == {container, share, zone_group, database, cosmos_container}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_foundry_phases_observe_azure_side_resources_and_still_refuse_a_foreign_one(monkeypatch, foreign):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    child = ACCOUNT + "/privateendpointconnections/pec-one"
+    granted = SIDE_G + "/providers/microsoft.authorization/roleassignments/33333333-3333-3333-3333-333333333333"
+    outsider = SIDE_G + "/providers/microsoft.storage/storageaccounts/outsider"
+    phases = document["deployment"]["foundry_lifecycle"]["phases"]
+    served, children = cloud.request, set()
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        path = unquote(urlsplit(url).path).lower()
+        if method == "GET" and path.endswith("/operations"):
+            targets = [granted] if path.removesuffix("/operations") in children else []
+            return 200, {}, {"value": [{"properties": {"provisioningOperation": "Create", "targetResource": {
+                "id": target, "resourceType": "Microsoft.Authorization/roleAssignments"}}} for target in targets]}
+        answer = served(method, url, audience, data, headers, allowed)
+        if (method == "PUT" and "/providers/microsoft.resources/deployments/" in path and ACCOUNT in cloud.bodies
+                and child not in cloud.bodies):
+            children.update(fl.deployment_endpoint(document, step).removeprefix(fl.ARM).lower()
+                            for step in document["deployment"]["steps"] if step["id"] in phases[1]["step_ids"])
+            cloud.bodies[child] = {"id": child, "properties": {"privateLinkServiceConnectionState": {
+                "status": "Approved"}}}
+            cloud.bodies[granted] = {"id": granted, "properties": {"principalId": UAMI_PRINCIPAL, "scope": GROUP}}
+            if foreign:
+                cloud.bodies[outsider] = {"id": outsider, "tags": {}, "properties": {}}
+        return answer
+
+    cloud.request = request
+    if foreign:
+        with pytest.raises(fl.Blocked, match="native-foundry-phase-observation-incomplete"):
+            fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(),
+                                  Mock())
+        assert len(receipt["foundry_phase_observations"]) == 1
+        return
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    first, second, third = receipt["foundry_phase_observations"]
+    assert child not in first["resources"] and second["side_resources"] == {
+        child: "nested-child", granted: "deployment-operation"}
+    assert child in third["resources"] and granted in third["resources"] and third["side_resources"] == {}
+    fl.verify_foundry_observation_history(document, receipt)
+    fl.verify_foundry_live_inventory(cloud, Mock(spec=["assert_held"]), document, third["resources"],
+                                     closure_hash=third["closure_hash"])
+    tampered = copy.deepcopy(receipt)
+    tampered["foundry_phase_observations"][1]["side_resources"][child] = "looks-harmless"
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-observations-incomplete"):
+        fl.verify_foundry_observation_history(document, tampered)
