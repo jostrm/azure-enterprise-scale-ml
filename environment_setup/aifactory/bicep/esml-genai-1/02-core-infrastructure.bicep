@@ -660,6 +660,10 @@ var canApplyAcrCmk = effectiveAcrCmk && !empty(cmkIdentityIdString) && !empty(cm
 // If the user explicitly asked for CMK but inputs are incomplete, fail fast with a clear message.
 var _acrCmkGuard = cmk && !canApplyAcrCmk ? fail('DEPLOYMENT FAILED: ACR CMK was requested (cmk=true) but required CMK inputs are missing. Ensure the CMK identity exists and that cmkKeyVaultUri + cmkKeyName can be resolved (and that the deployment identity can read the existing ACR CMK settings when preserving).') : null
 
+// A project never stamps its project id on the common registry and its endpoint (aif84 run 2629, 2026-11-29: the
+// lifecycle then owned them by project001 and refused project002's update). The owner tags stay as COMMON set them.
+var tagsCommonAcr = toObject(filter(items(tagsProject), tag => tag.key != 'aifactory.project_id'), tag => tag.key, tag => tag.value)
+
 // Update since: "ACR sku cannot be retrieved because of internal error." when creating private endpoint.
 // pend-acr-cmnsdc-containerreg-to-vnt-mlcmn
 module acrCommonUpdate '../modules/containerRegistry.bicep' = if (useCommonACR && updateCommonACR) {
@@ -672,7 +676,7 @@ module acrCommonUpdate '../modules/containerRegistry.bicep' = if (useCommonACR &
     vnetResourceGroupName: vnetResourceGroupName
     subnetName: commonSubnetName // dynamic common subnet name
     privateEndpointName: 'pend-acr-${commonResourceShortName}${locationSuffix}-containerreg-to-${vnetNameBase}' // dynamic based on vnet name
-    tags: tagsProject
+    tags: tagsCommonAcr
     location: location
     enablePublicAccessWithPerimeter: enablePublicAccessWithPerimeter
     allowPublicAccessWhenBehindVnet: allowPublicAccessWhenBehindVnet
