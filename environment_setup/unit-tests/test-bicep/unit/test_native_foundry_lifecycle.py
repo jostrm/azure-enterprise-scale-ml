@@ -2875,3 +2875,129 @@ def test_worker_final_closure_reads_the_account_at_its_readiness_api_version(mon
     assert result.get("error_code") is None, result.get("error_code")
     assert result["status"] == "succeeded", result
     assert result["foundry_final_closure"]["resources"][ACCOUNT]["api_version"] == fl.FOUNDRY_API
+
+
+# Rule G (aif87, 2026-11-29): the subscription's governance policy (DeployIfNotExists) added the diagnostic setting
+# setByPolicy-MCAPSGovernance to the new Foundry account minutes after the account phase created it, sending its logs
+# to a workspace outside the factory. It was the only one of 1,283 resources the account-phase observation could not
+# explain (native-foundry-phase-observation-incomplete), and it can appear after any later check. Like a Log Analytics
+# table (Rule T), a setByPolicy* diagnostic setting of an observed resource is accepted whenever it appears, observed
+# from then on, and left out of a closure hash (its row, references and its parent's diagnostic-settings list).
+GOVERNANCE_SETTING = ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/setbypolicy-mcapsgovernance"
+
+
+def governance_setting_body():
+    return {"id": GOVERNANCE_SETTING.replace("diagnosticsettings/setbypolicy-mcapsgovernance",
+                                             "diagnosticSettings/setByPolicy-MCAPSGovernance"),
+            "type": "Microsoft.Insights/diagnosticSettings", "name": "setByPolicy-MCAPSGovernance",
+            "properties": {"workspaceId": "/subscriptions/" + "0" * 8 + "-0000-4000-8000-000000000000/resourceGroups/"
+                           "McapsGovernance/providers/Microsoft.OperationalInsights/workspaces/mcaps-la",
+                           "logs": [{"categoryGroup": "allLogs", "enabled": True}]}}
+
+
+def test_governance_diagnostic_settings_of_observed_resources_are_azure_created():
+    recorded = {ACCOUNT: {}}
+    own = ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/default"
+    other = GROUP.lower() + "/providers/microsoft.storage/storageaccounts/elsewhere"
+    current = {ACCOUNT: {}, GOVERNANCE_SETTING: {}, own: {},
+               other + "/providers/microsoft.insights/diagnosticsettings/setbypolicy-mcapsgovernance": {}}
+    assert fl.azure_created_tables(current, recorded) == {GOVERNANCE_SETTING}
+
+
+def test_closure_hash_leaves_out_governance_diagnostic_settings():
+    collection = ACCOUNT + "/providers/microsoft.insights/diagnosticsettings"
+    own = {"id": collection + "/default", "name": "default", "properties": {"workspaceId": "la-cmn"}}
+
+    def closure(extra):
+        rows = [copy.deepcopy(own)] + ([governance_setting_body()] if extra else [])
+        result = {"providers": {}, "groups": {}, "inline": {},
+                  "resources": {ACCOUNT: {"body_hash": "a" * 64}, collection + "/default": {"body_hash": "b" * 64}},
+                  "references": {collection + "/default": ["la-cmn"]},
+                  "collections": {collection: {"api_version": "2021-05-01-preview",
+                                               "ids": sorted(row["id"].lower() for row in rows), "items": rows,
+                                               "body_hash": fl.digest(rows), "unsupported": None}}}
+        if extra:
+            result["resources"][GOVERNANCE_SETTING] = {"body_hash": "c" * 64}
+            result["references"][GOVERNANCE_SETTING] = ["mcaps-la"]
+        return result
+
+    assert fl.foundry_closure_hash(closure(True)) == fl.foundry_closure_hash(closure(False))
+    changed = closure(True)
+    changed["collections"][collection]["items"][0]["properties"]["workspaceId"] = "elsewhere"
+    assert fl.foundry_closure_hash(changed) != fl.foundry_closure_hash(closure(False))
+
+
+@pytest.mark.parametrize("after_last_phase", [False, True])
+def test_foundry_phases_accept_a_governance_diagnostic_setting_on_the_new_account(monkeypatch, after_last_phase):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    served, tables, settings = cloud.request, cloud.collection, GOVERNANCE_SETTING.rsplit("/", 1)[0]
+
+    def collection(path, api_version, extension=False):
+        if path.lower() == settings:  # the account's diagnostic settings list (read_ignored_instances)
+            return [copy.deepcopy(body) for key, body in cloud.bodies.items() if key.startswith(settings + "/")], None
+        return tables(path, api_version, extension)
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        answer = served(method, url, audience, data, headers, allowed)
+        if not after_last_phase and ACCOUNT in cloud.bodies and GOVERNANCE_SETTING not in cloud.bodies:
+            cloud.bodies[GOVERNANCE_SETTING] = governance_setting_body()
+        return answer
+
+    cloud.request, cloud.collection = request, collection
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    last = receipt["foundry_phase_observations"][-1]
+    assert (GOVERNANCE_SETTING in last["resources"]) is not after_last_phase
+    fl.verify_foundry_observation_history(document, receipt)
+    cloud.bodies[GOVERNANCE_SETTING] = governance_setting_body()
+    locks = Mock(spec=["assert_held"])
+    fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+    # Any other unplanned diagnostic setting still blocks.
+    cloud.bodies[ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/export"] = {
+        **governance_setting_body(), "id": ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/export"}
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+        fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+
+
+def test_observed_diagnostic_settings_are_read_again_from_their_parent_list():
+    # aif87 rehearsal (2026-11-29): ARM echoes the requested name in a diagnostic setting's body, so the GET of
+    # .../diagnosticsettings/setbypolicy-mcapsgovernance (the lowercase observed id) answered name
+    # "setbypolicy-mcapsgovernance" and its fingerprint differed from the recorded one, which the parent's list gives
+    # as "setByPolicy-MCAPSGovernance". A diagnostic setting is read again from that list, as the closure recorded it.
+    listed = governance_setting_body()
+    parent = GOVERNANCE_SETTING.rsplit("/", 1)[0]
+
+    class Echo:
+        def arm(self, method, identifier, api, allowed=(200,)):
+            body = copy.deepcopy(listed)
+            body["id"], body["name"] = identifier, identifier.rsplit("/", 1)[-1]
+            return 200, {}, body
+
+        def collection(self, path, api):
+            assert path == parent
+            return [copy.deepcopy(listed)], None
+
+    bodies = fl.read_observed_bodies(Echo(), {GOVERNANCE_SETTING: {"api_version": "2021-05-01-preview"}})
+    assert bodies[GOVERNANCE_SETTING] == listed
+    assert fl.observed_digest(GOVERNANCE_SETTING, bodies[GOVERNANCE_SETTING]) == fl.observed_digest(
+        GOVERNANCE_SETTING, listed)
+
+
+def test_diagnostic_setting_fingerprints_leave_out_the_retired_retention_policy():
+    # aif87 rehearsal (2026-11-29): step 09 declares the Foundry account's "default" diagnostic setting again in the
+    # project phase. Its Prepare row was a Create without retentionPolicy; now that the account phase created it, the
+    # what-if row is a Modify whose "after" carries the retentionPolicy {"enabled": false} ARM keeps on every log and
+    # metric entry (and whose delta only deletes ARM's own defaults), so the reviewed after hash no longer matched
+    # (foundry-phase-what-if-changed). Diagnostic-setting retention policies are retired; fingerprints leave them out.
+    def setting(retention):
+        extra = {"retentionPolicy": {"enabled": False, **({"days": 0} if retention == "get" else {})}} if retention else {}
+        return {"id": ACCOUNT + "/providers/Microsoft.Insights/diagnosticSettings/default", "name": "default",
+                "type": "Microsoft.Insights/diagnosticSettings", "apiVersion": "2021-05-01-preview",
+                "properties": {"workspaceId": "la-cmn", "logs": [{"categoryGroup": "allLogs", "enabled": True, **extra}],
+                               "metrics": [{"category": "AllMetrics", "enabled": True, **extra}]}}
+
+    created = fl.resource_digest(setting(None))
+    assert fl.resource_digest(setting("what-if")) == created
+    assert fl.resource_digest(setting("get")) == created
+    changed = setting("what-if")
+    changed["properties"]["logs"][0]["enabled"] = False
+    assert fl.resource_digest(changed) != created

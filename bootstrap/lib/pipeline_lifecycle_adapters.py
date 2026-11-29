@@ -406,6 +406,11 @@ class NativePlanner:
                 projection = snapshot["variables"][project["id"]]
                 values.update(projection["dev"])
                 values.update(projection[section])
+                # The classic ADO and GHA project pipelines skip the dashboards step when the project sets this
+                # switch (aif87 rehearsal 2026-11-29: the pipelines-only planner planned it anyway).
+                if (Path(path).stem == "10-aifactory-dashboards"
+                        and str(values.get("debug_disable_10_aifactory_dashboards", "")).lower() == "true"):
+                    continue
             template = cloud.compile_template(self.source_root, path)
             if project and project_network.required(template, values):
                 # Managed project subnets: the legacy allocator decides; a common network in this plan is its VNet.

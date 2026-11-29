@@ -116,6 +116,11 @@ RESOURCE_CLOSURE_READ_WORKERS = 8
 # 883 resources were Log Analytics tables, and their per-table body plus five extension reads each made every exact
 # inventory walk (review, start and worker) take 50 minutes under ARM throttling.
 LISTED_ONLY_CHILDREN = {"microsoft.operationalinsights/workspaces/tables"}
+# Children read again from their parent's list by read_ignored_instances. ARM echoes the requested name in a
+# diagnostic setting's body (aif87 rehearsal, 2026-11-29): a GET by the lowercase observed id of
+# setByPolicy-MCAPSGovernance answered name "setbypolicy-mcapsgovernance", so its fingerprint differed from the one
+# the closure recorded from the list. The closure itself still reads them one by one (same body as the list row).
+LISTED_READ_CHILDREN = LISTED_ONLY_CHILDREN | {"microsoft.insights/diagnosticsettings"}
 # ARM refuses some platform-managed children to every client when read on their own. A listed one is recorded from its
 # parent's list row; one only another body names stays a recorded reference, never read (deleted with its parent).
 # aif-138 (2026-11-01): the Container Apps subnet link serviceAssociationLinks/legionservicelink/details/detail.
@@ -414,6 +419,12 @@ def digest(value):
 # of their own. Fingerprints leave these out, so a night, a disk downgrade or a Defender retry is not a changed
 # reviewed resource; every other field still is.
 VOLATILE_FIELDS = {
+    # Diagnostic-setting retention policies are retired. ARM keeps {"enabled": false} (and a GET also "days": 0) on
+    # every log and metric entry the template leaves it out of, so a later phase's what-if Modify of a setting an
+    # earlier phase created never matched its reviewed Create (aif87 rehearsal, 2026-11-29). Destination, categories
+    # and enabled flags still count.
+    "microsoft.insights/diagnosticsettings": (
+        ("properties", "logs", "*", "retentionPolicy"), ("properties", "metrics", "*", "retentionPolicy")),
     # A Bot Service channel's etag embeds the time it was read (W/"...11/4/2026 5:46:27 PM"), so every read differs
     # (aif-144 2026-11-04 delete_factory run7: confirmation looped on DirectLineChannel). Its settings still count.
     "microsoft.botservice/botservices/channels": (("etag",), ("properties", "etag")),
@@ -4380,7 +4391,7 @@ def read_ignored_instances(cloud, versions):
         raise Blocked(failure.code, error_diagnostic=failure.error_diagnostic) from None
 
     for identifier, candidates in sorted(versions.items()):
-        if resource_type_from_id(identifier) in LISTED_ONLY_CHILDREN:
+        if resource_type_from_id(identifier) in LISTED_READ_CHILDREN:
             parent = identifier.rsplit("/", 1)[0]
             key = (parent, tuple(candidates))
             if key not in lists:
@@ -6113,12 +6124,23 @@ def foundry_inventory_observations(document, closure, bodies=None):
 # recorded resource still has to be there with its recorded body, and a closure hash leaves the tables out (each
 # table's body is compared through the observations).
 WORKSPACE_TABLE_PATH = re.compile(r".+/providers/microsoft\.operationalinsights/workspaces/[^/]+/tables(?:/.*)?")
+# Rule G (aif87, 2026-11-29): the subscription's governance policy (DeployIfNotExists) added the diagnostic setting
+# setByPolicy-MCAPSGovernance to the new Foundry account minutes after the account phase created it, sending its logs
+# to a workspace outside the factory. It was the only one of 1,283 resources the account-phase observation could not
+# explain (native-foundry-phase-observation-incomplete), and it can appear after any later check. Like a table
+# (Rule T), a setByPolicy* diagnostic setting of an observed resource is accepted whenever it appears and observed
+# from then on; a closure hash leaves it out (its row, its references and its parent's diagnostic-settings list).
+GOVERNANCE_DIAGNOSTIC_PATH = re.compile(r"(.+)/providers/microsoft\.insights/diagnosticsettings/setbypolicy[^/]*")
 
 
 def azure_created_tables(current, recorded):
-    """The keys of current that recorded lacks and that are Log Analytics tables of a workspace recorded observes."""
-    return {key for key in set(current) - set(recorded)
-            if resource_type_from_id(key) == AZURE_CREATED_TABLE_TYPE and key.rsplit("/tables/", 1)[0] in recorded}
+    """The keys of current that recorded lacks and that Azure creates on its own: Log Analytics tables of a workspace
+    recorded observes (Rule T) and governance diagnostic settings of a resource recorded observes (Rule G)."""
+    def created(key):
+        governed = GOVERNANCE_DIAGNOSTIC_PATH.fullmatch(key)
+        return ((resource_type_from_id(key) == AZURE_CREATED_TABLE_TYPE and key.rsplit("/tables/", 1)[0] in recorded)
+                or (governed is not None and governed.group(1) in recorded))
+    return {key for key in set(current) - set(recorded) if created(key)}
 
 
 def foundry_observations_match(current, recorded):
@@ -6299,13 +6321,23 @@ def foundry_side_record_valid(resources, required, side, unread):
 
 
 def foundry_closure_hash(closure):
-    """digest(closure) without the Log Analytics tables (Rule T): their rows, references and lists."""
+    """digest(closure) without the Log Analytics tables (Rule T): their rows, references and lists; and without the
+    governance diagnostic settings (Rule G): their rows, references and entries in their parent's list."""
+    def governed(key):
+        return GOVERNANCE_DIAGNOSTIC_PATH.fullmatch(str(key).lower()) is not None
+
+    def listed(row):
+        if not (isinstance(row, dict) and isinstance(row.get("ids"), list) and any(map(governed, row["ids"]))):
+            return row
+        items = [item for item in row.get("items") or []
+                 if not (isinstance(item, dict) and governed(item.get("id", "")))]
+        return {**row, "ids": [key for key in row["ids"] if not governed(key)], "items": items, "body_hash": digest(items)}
     return digest({**closure,
                    "resources": {key: row for key, row in closure["resources"].items()
-                                 if resource_type_from_id(key) != AZURE_CREATED_TABLE_TYPE},
+                                 if resource_type_from_id(key) != AZURE_CREATED_TABLE_TYPE and not governed(key)},
                    "references": {key: row for key, row in closure.get("references", {}).items()
-                                  if not WORKSPACE_TABLE_PATH.fullmatch(key)},
-                   "collections": {key: row for key, row in closure["collections"].items()
+                                  if not WORKSPACE_TABLE_PATH.fullmatch(key) and not governed(key)},
+                   "collections": {key: listed(row) for key, row in closure["collections"].items()
                                    if not WORKSPACE_TABLE_PATH.fullmatch(key)}})
 
 

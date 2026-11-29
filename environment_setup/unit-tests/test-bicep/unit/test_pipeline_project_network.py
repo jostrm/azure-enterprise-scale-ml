@@ -199,3 +199,38 @@ def test_planner_feeds_project_steps_the_allocated_network_and_the_planned_commo
     assert project_step["parameters"]["genaiSubnetCidr"] == "10.164.4.0/25"
     assert project_step["parameters"]["genaiSubnetId"] == "/subnets/snt-prj001-genai"
     assert asked == [("001", plan["steps"][0]["parameters"])]
+
+
+
+# aif87 rehearsal (2026-11-29): the consumer's project variables set debug_disable_10_aifactory_dashboards "true"
+# (the template default), so the classic ADO and GHA project pipelines skip step 10, yet the pipelines-only planner
+# planned it. Its dashboard and workbook payloads then differed between Prepare (the project RG did not exist yet) and
+# Execute (foundry-phase-what-if-changed). The planner leaves step 10 out exactly when the project sets the switch.
+@pytest.mark.parametrize("switch,planned", [("true", False), ("True", False), ("false", True), (None, True)])
+def test_planner_honours_the_dashboards_debug_switch_like_the_classic_pipelines(monkeypatch, switch, planned):
+    import factory_lifecycle as fl
+    import pipeline_lifecycle_adapters as adapters
+    template = {"parameters": {"location": {"type": "string"}}, "$schema": "deploymentTemplate.json"}
+
+    class Planned:
+        def compile_template(self, root, path):
+            return template
+
+    foundation = "environment_setup/aifactory/bicep/esml-genai-1/01-foundation.bicep"
+    dashboards = "environment_setup/aifactory/bicep/esml-genai-1/10-aifactory-dashboards.bicep"
+    monkeypatch.setattr(fl, "freeze_deployment_plan", lambda cloud, document, root: document["deployment"])
+    monkeypatch.setattr(fl, "COMMON_TEMPLATES", {})
+    monkeypatch.setattr(fl, "PROJECT_TEMPLATES", {foundation, dashboards})
+    dev = values(location="swedencentral")
+    if switch is not None:
+        dev["debug_disable_10_aifactory_dashboards"] = switch
+    snapshot = {"configuration": {"factory": {}, "scale_sets": {}},
+                "variables": {"p1": {"dev": dev, "stage_prod": {}}}}
+    document = {"operation": "create-factory", "run_id": "r" * 32, "prepared_at": "2026-11-18T00:00:00+00:00",
+                "target": dict(TARGET, region="swedencentral", prefix="aif63-", suffix="001",
+                               factory_id="f", scaleset_id="s", project_ids=["001"]),
+                "locks": {"scopes": [f"/subscriptions/{SUB}/resourceGroups/aif63-esml-project001-sdc-dev-001-rg"]}}
+    plan = adapters.NativePlanner(ROOT, ROOT, review=None).deployment(
+        snapshot, {"id": "s", "environment": "dev", "subscription_id": SUB}, [{"id": "p1", "number": "001"}],
+        document, Planned())
+    assert [step["template"] for step in plan["steps"]] == [foundation] + ([dashboards] if planned else [])
