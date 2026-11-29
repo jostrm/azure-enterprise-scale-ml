@@ -6370,8 +6370,17 @@ def verify_foundry_phase_changes(current, expected, preceding, observations=None
     observations = observations or {}
     wanted = {row["resource_id"]: row for row in expected}
     observed = {row["resource_id"]: row for row in current}
-    require(len(observed) == len(current) and set(observed) <= set(wanted), "foundry-phase-what-if-changed")
+    # A resource an earlier phase created and its observation accepted (Rule S side resources such as private endpoint
+    # NICs, Rule T tables) is in no reviewed preview: it did not exist at Prepare (aif86 worker 2639, 2026-11-29). A
+    # later phase's what-if returns it as an Ignore row that arm_changes proved against that observation; it passes
+    # only as exactly that proof (NoChange, before = after = the observed body hash). Every other row must be reviewed.
+    proofs = {identifier for identifier, row in observed.items() if identifier not in wanted
+              and row["change_type"] == "NoChange" and hash_value((observations.get(identifier) or {}).get("body_hash"))
+              and row.get("before_hash") == row.get("after_hash") == observations[identifier]["body_hash"]}
+    require(len(observed) == len(current) and set(observed) - proofs <= set(wanted), "foundry-phase-what-if-changed")
     for identifier, row in observed.items():
+        if identifier in proofs:
+            continue
         before = preceding.get(identifier)
         target = wanted[identifier]
         # A what-if row fingerprints ARM's what-if representation (apiVersion, no etag), an observation a GET body, so

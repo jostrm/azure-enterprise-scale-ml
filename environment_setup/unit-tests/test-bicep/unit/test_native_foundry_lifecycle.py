@@ -2805,3 +2805,29 @@ def test_foundry_phases_accept_a_known_parent_that_embeds_children_the_phase_cre
     del tampered["foundry_phase_observations"][1]["embedded_children"][workspace]
     with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
         fl.verify_foundry_observation_history(document, tampered)
+
+
+# aif86 run 2638 / worker 2639 (2026-11-29): foundry-prerequisites created twelve resources Azure owns or derives
+# (private endpoint NICs, the App Insights "Failure Anomalies" smart detector rule), which the phase observation
+# accepted as Rule S side resources. They did not exist at Prepare, so no reviewed cumulative preview lists them; the
+# account phase's own what-if returns them as Ignore rows, which arm_changes proves against the previous observation
+# and reports as NoChange. Such a row passes only when it is that exact proof: NoChange with before and after equal
+# to the observed body hash. Any other unreviewed row still refuses.
+def test_phase_what_if_accepts_unreviewed_rows_only_as_proofs_of_the_previous_observation():
+    reviewed = [{"resource_id": GROUP.lower(), "change_type": "Create", "before_hash": None, "after_hash": "a" * 64}]
+    nic = GROUP.lower() + "/providers/microsoft.network/networkinterfaces/kv-p001-pend-nic"
+    observed = {nic: {"body_hash": "b" * 64}}
+    proof = {"resource_id": nic, "change_type": "NoChange", "before_hash": "b" * 64, "after_hash": "b" * 64}
+    fl.verify_foundry_phase_changes(reviewed + [proof], reviewed, {}, observed)
+    for row, observations in (
+            (proof, None),
+            (proof, {nic: {"body_hash": "c" * 64}}),
+            ({**proof, "after_hash": "c" * 64}, observed),
+            ({**proof, "before_hash": "c" * 64}, observed),
+            ({**proof, "change_type": "Modify"}, observed),
+            ({**proof, "change_type": "Create", "before_hash": None}, observed)):
+        with pytest.raises(fl.Blocked, match="foundry-phase-what-if-changed"):
+            fl.verify_foundry_phase_changes(reviewed + [row], reviewed, {}, observations)
+    # The proof never stands in for a reviewed row the phase must still apply.
+    with pytest.raises(fl.Blocked, match="foundry-phase-what-if-incomplete"):
+        fl.verify_foundry_phase_changes([proof], reviewed, {}, observed)
