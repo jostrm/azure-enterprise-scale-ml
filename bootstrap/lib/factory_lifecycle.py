@@ -3351,10 +3351,12 @@ def defender_source_owner(locks, evidence, account, resources, bodies, cache):
         return verified_receipt_owner(locks, evidence, account, unscanned, cache)
 
 
-def existing_receipt_owner(locks, known, resource_id, resources, cache, bodies=None):
+def existing_receipt_owner(locks, known, resource_id, resources, cache, bodies=None, drift=None):
     """verified_receipt_owner for an untagged existing resource of the Execute ownership walk. Without evidence of its
     own, a Log Analytics table is owned through its parent workspace's verified receipt (Rule T), and a Defender for
-    Storage system topic or its StorageAntimalwareSubscription through its source storage account's (Rule D)."""
+    Storage system topic or its StorageAntimalwareSubscription through its source storage account's (Rule D). With a
+    `drift` list, a body hash that changed after the resource's own receipt row is recorded there instead of blocking;
+    inherited ownership stays strict."""
     key = resource_id.lower()
     evidence = known.get(key, {})
     parent = None
@@ -3368,7 +3370,7 @@ def existing_receipt_owner(locks, known, resource_id, resources, cache, bodies=N
     if parent is not None:
         require(parent in resources and known.get(parent), "child-ownership-evidence-required")
         return verified_receipt_owner(locks, known[parent], parent, resources[parent]["body_hash"], cache)
-    return verified_receipt_owner(locks, evidence, key, resources[key]["body_hash"], cache)
+    return verified_receipt_owner(locks, evidence, key, resources[key]["body_hash"], cache, drift)
 
 
 def verify_full_inventory(cloud, document, removed_groups=(), removed_resources=()):
@@ -7717,6 +7719,7 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
                 verify_group_ownership(current_bodies[scope.lower()],
                                        {key: document["target"][key] for key in ("factory_id", "scaleset_id")}, current_bodies)
             before_ids.update(closure["resources"])
+            receipt_drift = []
             for key, metadata in closure["resources"].items():
                 if key in preserved_ids:
                     require(metadata["body_hash"] == bootstrap_owners[key]["body_hash"],
@@ -7737,12 +7740,18 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
                     else:
                         previous_owners[key] = existing_receipt_owner(locks, document["deployment"].get("known_ownership", {}), key,
                                                                       closure["resources"], previous_receipts,
-                                                                      bodies=current_bodies)
+                                                                      bodies=current_bodies, drift=receipt_drift)
                 require(all(previous_owners[key].get(field) == document["target"][field]
                             for field in ("factory_id", "scaleset_id")), "existing-resource-owner-mismatch")
                 require(key not in modified_ids or not previous_owners[key].get("project_id")
                         or previous_owners[key]["project_id"] in document["target"]["project_ids"],
                         "existing-other-project-resource-write-forbidden")
+            if receipt_drift:
+                # Standing rule (2026-10-30): hash drift warns; the receipt row for exactly this id and its owner decide.
+                # aif90 worker 2667: Azure updated a Microsoft-owned Log Analytics table's schema after COMMON's receipt.
+                print(json.dumps({"event": "existing-resource-receipt-drift", "resource_ids": sorted(receipt_drift),
+                                  "action": "continued; receipt owner verified"}, sort_keys=True),
+                      file=sys.stderr, flush=True)
         locks.assert_held()
         cloud.verify_identity(require_default=True)
         verify_foundry_identity_current(cloud, locks, document)

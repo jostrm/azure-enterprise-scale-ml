@@ -709,7 +709,7 @@ def test_rule_d_lives_next_to_rule_t_and_the_walk_passes_its_current_bodies_afte
     assert source.count("def existing_receipt_owner(") == 1 and source.count("defender_scanned_account(") == 2
     walk_start = source.index('evidence = document["deployment"].get("known_ownership", {}).get(key, {})')
     walk_body = source[walk_start:walk_start + 900]
-    assert "bodies=current_bodies)" in walk_body
+    assert "bodies=current_bodies, drift=receipt_drift)" in walk_body
     tags_at = source.rindex('tags = current_bodies[key].get("tags") or {}', 0, walk_start)
     assert source.index("existing_receipt_owner(locks", tags_at) > tags_at
 
