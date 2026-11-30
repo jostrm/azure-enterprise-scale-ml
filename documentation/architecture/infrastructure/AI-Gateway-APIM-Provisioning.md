@@ -170,3 +170,21 @@ absence response, rechecks before create, and uses an unconditional create
 under a single-writer assumption. This does not claim atomic create-only
 protection. Existing-workbook updates use the saved ETag in header and body,
 which was accepted by the live service; failed/uncertain writes are not retried.
+
+### Compact reports and billing request reuse
+
+The Report selector isolates billed costs from requester estimates and grouped
+usage. Query-derived source parameters can refresh when shared dependencies change
+even when another report is selected; visibility is not a caching guarantee. Hidden text
+parameters retain the dynamic Cost Management response until JSON formatting,
+then local JSON-provider views reuse it for rows, pagination and charts.
+The source parameter has no saved response value; renderer preservation remains
+an allowlist of viewer settings, never fetched billing data. A failed refresh
+clears dependent results instead of presenting stale costs as current.
+
+Billing requests identify one stable `ClientType` (`ESAF-FinOps-Workbook`).
+This corrects the observed shared anonymous-client quota contention; it does not
+bypass entity, tenant or QPU quotas or authorize a different caller. Optional
+details remain on demand and compact grids retain their underlying result sets.
+Missing caller telemetry remains visibly unavailable; no collection or identity
+mapping is enabled by changing report layout.

@@ -25,6 +25,7 @@ DISPLAY_NAME = "AI Gateway - Usage and Cost by App and User"
 MAX_EXACT_INT = 9007199254740991
 EMPTY_CONFIG = {"applications": [], "rates": [], "trustedTelemetryResourceIds": []}
 GROUPS = ["Application", "APIM subscription", "User", "Team", "Deployment", "Model", "Day"]
+REPORT_VIEWS = ["Billed costs", "Requester costs", "Usage details"]
 _UNSET = object()
 GUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 RESOURCE_PATTERN = (
@@ -485,13 +486,20 @@ def build_workbook(configuration=None):
              {"durationMs": 3600000}, {"durationMs": 86400000}, {"durationMs": 604800000},
              {"durationMs": 2592000000}]}},
         {"id": "finops-group", "name": "GroupBy", "type": 2, "isRequired": True,
+          "label": "Usage grouping",
          "value": "Application", "multiSelect": False,
          "jsonData": json.dumps([{"value": value, "label": value} for value in GROUPS])},
         {"id": "finops-config", "name": "Configuration", "type": 1, "isRequired": True,
+          "isHiddenWhenLocked": True,
          "value": json.dumps(config, separators=(",", ":")), "label": "Reviewed configuration JSON",
          "typeSettings": {"editorLanguage": "json", "multiLineText": True, "multiLineHeight": 160}},
     ]
     parameters.extend(billing.billing_parameters())
+    parameters.append({
+        "id": "finops-report-view", "name": "ReportView", "label": "Report",
+        "type": 2, "isRequired": True, "multiSelect": False, "value": "Billed costs",
+        "jsonData": json.dumps([{"value": view, "label": view} for view in REPORT_VIEWS]),
+    })
     for parameter in parameters:
         parameter["version"] = "KqlParameterItem/1.0"
     intro = (
@@ -535,13 +543,14 @@ Usage
     PricedRequests=countif(isnotnull(EstimatedCost)), UnpricedRequests=countif(isnull(EstimatedCost)),
     UnknownCategoryRequests=countif(isnotnull(EstimatedCost) and isnull(InputCost))
 | extend Status=case(TrustedUsageEvents == 0,
-        'NO TRUSTED REQUESTER DATA: unavailable, not zero. Runtime traces/native billing do not contain the required validated identity + final provider usage contract. Collection is not enabled by this workbook.',
+        'Collection not configured: no trusted caller-usage events in this period. App/user costs are unavailable, not zero.',
     KnownRequesters == 0, 'UNKNOWN REQUESTERS: trusted usage exists but no validated Entra or scoped pseudonym identity is present.',
     'INCOMPLETE OBSERVED ESTIMATES: only trusted unsampled completed supported usage with reviewed rates is priced; not billed user cost.'),
     DirectFoundryCoverage='Only explicit trusted direct-Foundry events; no claim to cover uninstrumented calls',
     IdentityCoverage='Cross-scope totals only for validated tenant/object/kind; pseudonyms remain scoped',
     TargetCoverage='Unknown remains unknown; no owner/deployer attribution or hostname-to-ARM inference',
     IgnoredUntrustedEvents=UntrustedEventCount
+| project Status, ObservedRequests, TrustedUsageEvents, KnownRequesters, PricedRequests
 """),
         ("requester-totals", "Requester TOTAL across observed Foundry resources and deployments — separate currencies", "table",
          _requester_rollup() + """
@@ -623,33 +632,73 @@ Usage
 | order by Requests desc
 """),
     ]
+    by_name = {p["name"]: p for p in parameters}
+
+    def visible(view, *, exclude=False):
+        return {"parameterName": "ReportView",
+                "comparison": "isNotEqualTo" if exclude else "isEqualTo", "value": view}
+
+    def parameter_step(name, selected, condition=None):
+        step = {"type": 9, "name": name, "content": {
+            "version": "KqlParameterItem/1.0", "parameters": [by_name[key] for key in selected], "style": "above"}}
+        if condition:
+            step["conditionalVisibility"] = condition
+        return step
+
+    def group(name, selected, view=None, button=None):
+        step = {"type": 12, "name": name, "content": {
+            "version": "NotebookGroup/1.0", "groupType": "editable", "items": selected}}
+        if view:
+            step["conditionalVisibility"] = visible(view)
+        if button:
+            step["content"].update(loadType="explicit", loadButtonText=button)
+        return step
+
     items = [
         {"type": 1, "name": "overview", "content": {"json":
-            f"# {DISPLAY_NAME}\n\n"
-            "**Last 30 days:** live billed costs by Foundry resource, deployment and daily token meter, "
-            "followed by separately labelled requester estimates across observed Foundry resources. "
-            "Current-period billing is not an invoice. Billing works without a workspace. "
-            "Requester identity and estimates require trusted usage telemetry; "
-            "missing history stays unavailable, never assigned to a resource owner or reported as free."}},
-        {"type": 9, "name": "finops-parameters", "content": {
-            "version": "KqlParameterItem/1.0", "parameters": parameters, "style": "above"}},
+            "**Billed costs** = Azure charges; **Requester costs** = identity-linked usage estimates, not an invoice. "
+            "Choose a report below. Missing caller telemetry cannot be reconstructed from billing."}},
+        parameter_step("finops-parameters", ("ReportView", "TimeRange", "Configuration")),
+        parameter_step("billing-parameters", ("BillingSubscription", "BillingResource"), visible("Billed costs")),
+        parameter_step("telemetry-parameters", ("Workspaces",), visible("Billed costs", exclude=True)),
+        parameter_step("usage-parameters", ("GroupBy",), visible("Usage details")),
+        group("billed-view", billing.billing_items(), "Billed costs"),
     ]
-    items.extend(billing.billing_items())
-    items.append({"type": 1, "name": "requester-explanation", "content": {"json": intro}})
+    queries = {}
     for name, title, visualization, suffix in sections:
-        items.append({"type": 3, "name": name, "content": {
+        queries[name] = {"type": 3, "name": name, "content": {
             "version": "KqlItem/1.0", "title": title, "query": query + "\n" + suffix.strip(),
+            "size": 4 if name.endswith("coverage") or name == "coverage" else 1,
             "queryType": 0, "resourceType": "microsoft.operationalinsights/workspaces",
             "crossComponentResources": ["{Workspaces}"], "timeContextFromParameter": "TimeRange",
             "visualization": visualization,
             "noDataMessage": "No matching observations/prices. Check coverage, collection, access and reviewed configuration; no data is not zero cost.",
-        }})
+        }}
         if name == "requester-hierarchy":
-            items[-1]["content"]["gridSettings"] = {
+            queries[name]["content"]["gridSettings"] = {
                 "formatters": [{"columnMatch": column, "formatter": 5} for column in ("Id", "ParentId")],
                 "hierarchySettings": {"treeType": 0, "idColumn": "Id", "parentColumn": "ParentId",
                                       "expanderColumn": "Name", "expandTopLevel": True},
             }
+    requester_note = {"type": 1, "name": "requester-note", "content": {"json":
+        "### Requester costs\n"
+        "**Entra identity and model deployment** are shown below when trusted usage exists. "
+        "User display names are not collected. Empty history means unavailable, not free. "
+        "Setup requires authenticated caller telemetry, approved identity mapping and reviewed rates."}}
+    items.append(group("requester-view", [
+        requester_note, queries["requester-coverage"], queries["requester-daily"],
+        group("requester-more", [queries[name] for name in (
+            "requester-totals", "requester-hierarchy", "requester-daily-trend")],
+              button="Show requester totals, hierarchy and trend"),
+        group("requester-help", [{"type": 1, "name": "requester-explanation", "content": {"json": intro}}],
+              button="Setup, identity and pricing details"),
+    ], "Requester costs"))
+    items.append(group("usage-view", [
+        queries["coverage"], queries["breakdown"],
+        group("usage-more", [queries[name] for name in (
+            "cost-by-currency", "token-trend", "cost-trend", "gaps")],
+              button="Show usage trends and attribution gaps"),
+    ], "Usage details"))
     return {"version": "Notebook/1.0", "items": items, "fallbackResourceIds": ["Azure Monitor"], "isLocked": False}
 
 
@@ -669,7 +718,10 @@ def load_config(path):
 
 
 def _validate_saved_parameter(name, value):
-    if name == "BillingSubscription":
+    if name == "ReportView":
+        if value not in REPORT_VIEWS:
+            raise ValueError("Saved ReportView must be a supported report")
+    elif name == "BillingSubscription":
         if value not in (None, "", "value::1") and (
                 not isinstance(value, str) or not re.fullmatch(
                     r"(?:/subscriptions/)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value, re.I)):
@@ -747,7 +799,7 @@ def render_workbook(configuration=None, existing_serialized_data=None, *, config
                 parameters.extend(value for value in values if isinstance(value, dict)
                                   and value.get("name") in {
                                       "Configuration", "Workspaces", "TimeRange", "GroupBy",
-                                      "BillingSubscription", "BillingResource"})
+                                      "BillingSubscription", "BillingResource", "ReportView"})
             elif item.get("type") == 12:
                 collect(content.get("items", []))
 

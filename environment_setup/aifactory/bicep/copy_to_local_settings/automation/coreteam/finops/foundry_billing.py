@@ -76,47 +76,70 @@ def _endpoint(body, columns, *, scope=RESOURCE_SCOPE, table_path="$.properties.r
     return json.dumps({
         "version": "ARMEndpoint/1.0", "method": "POST",
         "path": scope + "/providers/Microsoft.CostManagement/query",
-        "headers": [], "urlParams": [{"key": "api-version", "value": API_VERSION}],
+        "headers": [{"key": "ClientType", "value": "ESAF-FinOps-Workbook"}],
+        "urlParams": [{"key": "api-version", "value": API_VERSION}],
         "batchDisabled": True, "data": json.dumps(body, separators=(",", ":")),
         "transformers": [{"type": "jsonpath",
                           "settings": {"tablePath": table_path, "columns": columns}}],
     }, separators=(",", ":"))
 
 
-def _pair(name, title, body, names, *, scope=RESOURCE_SCOPE,
-          table_path="$.properties.rows", visualization="table"):
-    """Every result is accompanied by a visible schema and pagination inspector."""
+def _response_name(name):
+    return "BillingData_" + name.replace("-", "_")
+
+
+def _json_query(response, columns, table_path="$.rows"):
+    return json.dumps({
+        "version": "1.0.0", "content": "{" + response + "}",
+        "transformers": [{"type": "jsonpath",
+                          "settings": {"tablePath": table_path, "columns": columns}}],
+    }, separators=(",", ":"))
+
+
+def _pair(name, title, body, names, *, scope=RESOURCE_SCOPE):
+    """Fetch once; rows and pagination are local views of the same response."""
+    response = _response_name(name)
+    producer = {"type": 9, "name": name + "-source", "content": {
+        "version": "KqlParameterItem/1.0", "parameters": [{
+            "id": response, "version": "KqlParameterItem/1.0", "name": response,
+            "label": "Billing source (if unavailable, wait before refreshing)",
+            "type": 1, "isRequired": True, "isHiddenWhenLocked": True,
+            "queryType": 12,
+            "query": _endpoint(body, [{"path": "$.properties", "columnid": "value"}],
+                               scope=scope, table_path="$"),
+            # Keep the dynamic object intact until this parameter serializes it.
+            "typeSettings": {"preFormatJsonData": True, "editorLanguage": "json", "multiLineText": True},
+        }], "style": "above"}}
     settings = {
-        "version": "KqlItem/1.0", "queryType": 12, "size": 0,
+        "version": "KqlItem/1.0", "queryType": 8, "size": 1,
         "noDataMessage": (
             "Billing unavailable, not zero. Check selection, time, billing delay and Cost "
             "Management Reader at subscription scope. On 204, 403, 429 or unsupported tags, "
             "use Cost Analysis; do not substitute telemetry estimates."),
     }
     rows = {"type": 3, "name": name, "content": {
-        **settings, "title": title, "visualization": visualization,
-        "query": _endpoint(body, _columns(names), scope=scope, table_path=table_path),
+        **settings, "title": title, "visualization": "table",
+        "query": _json_query(response, _columns(names)),
     }}
-    if visualization == "table":
-        rows["content"]["gridSettings"] = {
-            "filter": True, "rowLimit": 10000,
-            "formatters": [{"columnMatch": "Cost", "formatter": 0,
-                            "numberFormat": {"unit": 0, "options": {
-                                "style": "decimal", "useGrouping": True,
-                                "maximumFractionDigits": 8}}}],
-        }
+    rows["content"]["gridSettings"] = {
+        "filter": True, "rowLimit": 10000,
+        "formatters": [{"columnMatch": "Cost", "formatter": 0,
+                         "numberFormat": {"unit": 0, "options": {
+                            "style": "decimal", "useGrouping": True,
+                            "maximumFractionDigits": 8}}}],
+    }
     status = {"type": 3, "name": name + "-status", "content": {
-        **settings, "title": "Response status · expected columns: " + ", ".join(
+        **settings, "size": 4, "title": "Response status · expected columns: " + ", ".join(
             "TagValue" if name == "DeploymentTag" else name for name in names),
         "visualization": "table",
-        "query": _endpoint(body, [
+        "query": _json_query(response, [
             {"path": "$.nextLink", "columnid": "NextPage"},
             {"path": "$.nextLink", "columnid": "PaginationWarning",
              "substringRegexMatch": ".+", "substringReplace": "INCOMPLETE — further billing pages exist"},
             {"path": "$.columns", "columnid": "ReturnedColumns"},
-        ], scope=scope, table_path="$.properties"),
+        ], table_path="$"),
     }}
-    return [rows, status]
+    return [producer, rows, status]
 
 
 def _text(name, text):
@@ -148,9 +171,12 @@ def billing_items():
         "Every table has a response-status table: a nonempty **NextPage** (`properties.nextLink`) "
         "means **INCOMPLETE**. Native workbook **POST** does not fetch later pages. Narrow the "
         "resource/deployment/time scope or use Cost Analysis/export for complete pagination. "
-        "The status request is a separate live read; missing/failed status is unverified, not complete. "
+        "Rows, pagination status and the chart reuse one response; no second status query is sent. "
+        "Missing/failed source data is unavailable, not complete. "
         "Also compare ReturnedColumns with the expected order; stop interpreting costs on mismatch.\n\n"
-        "Open additional tables only as needed to limit API throttling. On 429, wait before refreshing."
+        "A stable ClientType identifies this workbook; normal entity, tenant and query quotas still apply. "
+        "Keep auto-refresh off. On 429 wait for Azure's retry-after delay (or at least one minute when "
+        "the portal does not display it), then refresh only the affected view once."
     ))
     overview = _on_demand(
         "billing-resource-overview", "Show resource costs in the selected subscription",
@@ -181,7 +207,7 @@ def billing_items():
     deployment_rows = _pair(
         "billing-deployments", "Deployment-tag billed cost · click a nonblank deployment row to drill",
         _body([DEPLOYMENT_GROUP]), ["Cost", "TagKey", "DeploymentTag", "Currency"])
-    deployment_rows[0]["content"].update(
+    deployment_rows[1]["content"].update(
         exportParameters=True,
         exportedParameters=[
             {"fieldName": "DeploymentTag", "parameterName": "BillingDeployment",
@@ -213,12 +239,14 @@ def billing_items():
         "billing-deployment-daily",
         "Daily billed input / output / cached / other meters · {BillingDeployment} · all currencies",
         selected_body, ["Cost", "UsageDate", "Meter", "Currency"])
-    trend = _pair(
-        "billing-deployment-trend",
-        "Daily billed meters · {BillingDeployment} · {BillingCurrency} · returned page only",
-        selected_body, ["Cost", "UsageDate", "Meter", "Currency"],
-        table_path='$.properties.rows[?(@[3] == "{BillingCurrency:escapejson}")]',
-        visualization="timechart")
+    trend = [{"type": 3, "name": "billing-deployment-trend", "content": {
+        "version": "KqlItem/1.0", "queryType": 8, "visualization": "timechart",
+        "title": "Daily billed meters · {BillingDeployment} · {BillingCurrency} · returned page only",
+        "query": _json_query(_response_name("billing-deployment-daily"),
+                             _columns(["Cost", "UsageDate", "Meter", "Currency"]),
+                             '$.rows[?(@[3] == "{BillingCurrency:escapejson}")]'),
+        "noDataMessage": "No matching billing rows in the selected response; unavailable is not zero.",
+    }}]
     trend[0]["content"].update(size=1, chartSettings={
         "xAxis": "UsageDate", "yAxis": ["Cost"], "group": "Meter",
         "createOtherGroup": 0, "showLegend": True, "showMetrics": False,
@@ -242,5 +270,13 @@ def billing_items():
         _pair("billing-resource-meters",
               "Daily resource input / output / cached / other billed meters · all currencies, no tag filter",
               _body([METER_GROUP], daily=True), ["Cost", "UsageDate", "Meter", "Currency"]))
-    return [intro, overview, scope, *deployment_rows, meter_note,
-            selected_group, all_deployments, fallback]
+    intro["name"] = "billing-reference"
+    return [
+        _text("billing-heading", (
+            "## Billed costs\n"
+            "**{BillingResource:name} · {TimeRange:label}.** Click a deployment for daily token meters. "
+            "These are Azure billing amounts, **not user-attributed costs**. "
+            "A nonempty NextPage means incomplete results. Keep auto-refresh off.")),
+        *deployment_rows, selected_group, overview, all_deployments, fallback,
+        _on_demand("billing-help", "Billing scope, pagination and troubleshooting", [intro, scope, meter_note]),
+    ]

@@ -31,9 +31,16 @@ class FoundryBillingTests(unittest.TestCase):
         self.by_name = {item["name"]: item for item in self.items}
         self.arm = [item for item in self.items
                     if item["type"] == 3 and item["content"].get("queryType") == 12]
+        self.producers = {p["name"]: p for item in self.items if item["type"] == 9
+                         for p in item["content"]["parameters"] if p.get("queryType") == 12}
 
     def endpoint(self, name):
-        return json.loads(self.by_name[name]["content"]["query"])
+        query = json.loads(self.by_name[name]["content"]["query"])
+        if self.by_name[name]["content"].get("queryType") == 8:
+            producer = self.producers[query["content"].strip("{}")]
+            endpoint = json.loads(producer["query"])
+            return {**endpoint, "transformers": query["transformers"]}
+        return query
 
     def body(self, name):
         return json.loads(self.endpoint(name)["data"])
@@ -68,14 +75,16 @@ class FoundryBillingTests(unittest.TestCase):
                                 "Resource Graph pickers require an explicit subscription scope")
 
     def test_queries_are_live_synchronous_arm_post_with_custom_shared_time(self):
-        self.assertGreaterEqual(len(self.arm), 8)
-        for item in self.arm:
-            with self.subTest(item=item["name"]):
-                endpoint = json.loads(item["content"]["query"])
+        self.assertEqual(len(self.producers), 5)
+        self.assertEqual(self.arm, [])
+        for name, producer in self.producers.items():
+            with self.subTest(item=name):
+                endpoint = json.loads(producer["query"])
                 self.assertEqual(endpoint["version"], "ARMEndpoint/1.0")
                 self.assertEqual(endpoint["method"], "POST")
                 self.assertTrue(endpoint["path"].endswith("/providers/Microsoft.CostManagement/query"))
-                self.assertEqual(endpoint["headers"], [])
+                self.assertEqual(endpoint["headers"],
+                                 [{"key": "ClientType", "value": "ESAF-FinOps-Workbook"}])
                 self.assertEqual(endpoint["urlParams"],
                                  [{"key": "api-version", "value": "2025-03-01"}])
                 body = json.loads(endpoint["data"])
@@ -144,8 +153,10 @@ class FoundryBillingTests(unittest.TestCase):
                          {"BillingDeployment": "DeploymentTag", "BillingCurrency": "Currency"})
 
     def test_every_post_has_always_visible_pagination_and_column_contract(self):
-        for item in self.arm:
-            if item["name"].endswith("-status"):
+        for item in self.items:
+            if item["type"] != 3 or item["content"].get("queryType") != 8 or item["name"].endswith("-status"):
+                continue
+            if item["name"] == "billing-deployment-trend":
                 continue
             with self.subTest(item=item["name"]):
                 status = self.by_name[item["name"] + "-status"]
@@ -154,7 +165,7 @@ class FoundryBillingTests(unittest.TestCase):
                 self.assertEqual(data["path"], metadata["path"])
                 self.assertEqual(data["data"], metadata["data"])
                 settings = metadata["transformers"][0]["settings"]
-                self.assertEqual(settings["tablePath"], "$.properties")
+                self.assertEqual(settings["tablePath"], "$")
                 paths = {c["columnid"]: c["path"] for c in settings["columns"]}
                 self.assertEqual(paths["NextPage"], "$.nextLink")
                 self.assertEqual(paths["ReturnedColumns"], "$.columns")
@@ -169,7 +180,7 @@ class FoundryBillingTests(unittest.TestCase):
         for name in ("billing-resource-meters", "billing-all-deployments-daily",
                      "billing-deployment-daily"):
             settings = self.endpoint(name)["transformers"][0]["settings"]
-            self.assertEqual(settings["tablePath"], "$.properties.rows")
+            self.assertEqual(settings["tablePath"], "$.rows")
             columns = {c["columnid"]: c for c in settings["columns"]}
             self.assertIn("Currency", columns)
             self.assertIn("Meter", columns)
@@ -188,15 +199,34 @@ class FoundryBillingTests(unittest.TestCase):
 
     def test_selected_chart_is_currency_filtered_and_same_daily_scope(self):
         chart = self.by_name["billing-deployment-trend"]["content"]
-        self.assertEqual(chart["queryType"], 12)
+        self.assertEqual(chart["queryType"], 8)
         endpoint = self.endpoint("billing-deployment-trend")
         self.assertEqual(endpoint["data"], self.endpoint("billing-deployment-daily")["data"])
         self.assertEqual(endpoint["transformers"][0]["settings"]["tablePath"],
-                         '$.properties.rows[?(@[3] == "{BillingCurrency:escapejson}")]')
+                         '$.rows[?(@[3] == "{BillingCurrency:escapejson}")]')
         self.assertIn("BillingCurrency", chart["query"])
         self.assertEqual(chart["chartSettings"]["group"], "Meter")
         self.assertEqual(chart["chartSettings"]["yAxis"], ["Cost"])
         self.assertNotEqual(chart["visualization"], "piechart")
+
+    def test_one_response_feeds_rows_status_and_chart_without_more_arm_calls(self):
+        for name in ("billing-resources", "billing-deployments", "billing-deployment-daily",
+                     "billing-all-deployments-daily", "billing-resource-meters"):
+            query = json.loads(self.by_name[name]["content"]["query"])
+            status = json.loads(self.by_name[name + "-status"]["content"]["query"])
+            self.assertEqual(query["content"], status["content"])
+            producer = self.producers[query["content"].strip("{}")]
+            self.assertTrue(producer["isHiddenWhenLocked"])
+            self.assertTrue(producer["typeSettings"]["preFormatJsonData"])
+            self.assertNotIn("value", producer, "Do not persist fetched costs as current data")
+            columns = json.loads(producer["query"])["transformers"][0]["settings"]["columns"]
+            self.assertEqual(columns, [{"path": "$.properties", "columnid": "value"}])
+            self.assertNotIn("method", query)
+            self.assertNotIn("method", status)
+        daily = json.loads(self.by_name["billing-deployment-daily"]["content"]["query"])
+        trend = json.loads(self.by_name["billing-deployment-trend"]["content"]["query"])
+        self.assertEqual(daily["content"], trend["content"])
+        self.assertNotIn("billing-deployment-trend-status", self.by_name)
 
     def test_tag_grouping_maps_tag_value_not_the_constant_tag_key_to_deployment(self):
         response = {

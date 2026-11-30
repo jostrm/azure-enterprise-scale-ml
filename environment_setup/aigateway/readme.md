@@ -17,6 +17,22 @@ showback, daily trends and actionable gaps.
 Group by **application, APIM subscription, user, team, deployment, model or day**.
 The usage/estimated-showback view queries logs, not high-cardinality custom metrics.
 
+Use **Report** to switch between **Billed costs**, **Requester costs** and
+**Usage details**. Only the selected report's controls and results are visible.
+Query-derived billing parameters may still refresh when shared dependencies
+(such as the time range) change; switching reports is not a cache guarantee.
+Requester costs initially shows a short collection status and the daily
+requester/Foundry/deployment table; totals and trends expand on demand.
+Usage details contains **Usage grouping** (formerly GroupBy), which does not
+change the resource bill. User display names are not collected; validated Entra
+tenant/object identities or scoped pseudonyms are shown when telemetry exists.
+
+The JSON configuration editor is hidden in read mode. Use a reviewed configuration
+file or workbook Edit mode to change it. Setup notes and extra charts expand
+only when requested. Compact grids retain their result data and internal scrolling;
+layout changes do not truncate cost aggregation. If trusted caller events are
+absent, requester costs are unavailable, not zero.
+
 ### Open or import
 
 - The project dashboard deployment, `infra-project-dashboards.yaml`, publishes the
@@ -52,7 +68,7 @@ snapshot, retail price list or inferred token price is embedded in the workbook.
 The pure-stdlib `foundry_billing.py` builder only generates workbook fragments;
 Azure queries execute in the portal under the workbook reader's identity.
 
-**GroupBy** controls the telemetry breakdown, not the billed subscription overview.
+**Usage grouping** controls the telemetry breakdown in Usage details, not the billed subscription overview.
 That overview uses the subscription picker's resolved `/subscriptions/<id>` scope
 directly, without adding another `/subscriptions/` prefix. Saved GUIDs are also
 resolved by the native subscription picker.
@@ -95,13 +111,30 @@ table with **NextPage**, an **INCOMPLETE** warning when populated, and returned
 column metadata. A nonempty next link means the amounts shown cover only the
 returned page: do not sum or report them as a complete bill. Narrow the date/
 resource/deployment selection or use **Cost Analysis / exports** with complete
-pagination. Status is a separate live request, not an atomic snapshot of the
-displayed rows; a failed/missing status is unverified. Compare returned columns
+pagination. Rows and status share one response; a failed/missing source is
+unavailable, not complete. Compare returned columns
 with the documented expected order before interpreting values. Tag grouping
 returns **TagKey and TagValue**; DeploymentTag displays the **TagValue**, never the
 constant key. The daily `deployment`-then-`Meter` response order is **Cost,
 UsageDate, TagKey, TagValue, Meter, Currency**. Optional views load only when opened
 to reduce requests and 429s.
+
+Each billing dataset now uses one hidden query-derived parameter. Its dynamic
+response is serialized as JSON (`preFormatJsonData`) and reused by local JSON
+tables and charts, including the same-response pagination status. Initial billing
+load sends one POST; opening resource overview sends one additional POST. Chart
+rendering and status panels do not send extra billing calls. Fetched response
+parameters are never preserved as saved defaults on redeployment.
+
+All billing calls send one stable `ClientType: ESAF-FinOps-Workbook`, following
+[Microsoft support guidance on the shared default client quota](https://learn.microsoft.com/en-us/answers/questions/1340993/exception-429-too-many-requests-for-azure-cost-man).
+The value is never rotated. Entity, tenant and query-processing quotas still apply.
+Keep auto-refresh off; billing data does not require second-by-second refresh.
+On 429, respect the returned retry-after delay, or wait at least one minute when
+the portal does not expose it, then refresh once. See
+[Cost Management data latency and rate limits](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/manage-automation#data-latency-and-rate-limits).
+An unsuccessful response clears its dependent views rather than displaying stale
+costs as newly refreshed data.
 
 Readers need **Cost Management Reader** or equivalent billing access at the
 subscription scope and permission to discover the resource. Workbook deployment
@@ -286,7 +319,7 @@ edits cannot be recovered. Malformed, missing or ambiguous saved configuration
 must fail validation rather than silently erase rates. Preserve rates in the
 consumer repository for change review; other manual workbook/query edits are
 replaced by the canonical report on deployment. Without an explicit configuration,
-saved `Workspaces`, `TimeRange`, `GroupBy`, `BillingSubscription` and `BillingResource` values are also preserved after
+saved `ReportView`, `Workspaces`, `TimeRange`, `GroupBy`, `BillingSubscription` and `BillingResource` values are also preserved after
 validation (workspace ARM IDs, supported grouping, and a positive time range of
 at most 366 days). An explicit configuration resets these selectors to canonical
 defaults along with replacing the configuration.

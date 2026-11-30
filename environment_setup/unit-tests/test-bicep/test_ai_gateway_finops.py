@@ -41,6 +41,18 @@ def config():
     }
 
 
+def all_items(items):
+    for item in items:
+        yield item
+        if item.get("type") == 12:
+            yield from all_items(item["content"]["items"])
+
+
+def all_parameters(workbook):
+    return [p for item in all_items(workbook["items"]) if item["type"] == 9
+            for p in item["content"]["parameters"]]
+
+
 class FinOpsTests(unittest.TestCase):
     def setUp(self):
         self.module = load_helper()
@@ -68,8 +80,7 @@ class FinOpsTests(unittest.TestCase):
         self.assertEqual(workbook["version"], "Notebook/1.0")
         self.assertEqual(workbook["fallbackResourceIds"], ["Azure Monitor"])
         self.assertNotIn(GATEWAY, json.dumps(workbook))
-        params = {p["name"]: p for item in workbook["items"] if item["type"] == 9
-                  for p in item["content"]["parameters"]}
+        params = {p["name"]: p for p in all_parameters(workbook)}
         self.assertEqual(params["Workspaces"]["type"], 5)
         self.assertTrue(params["Workspaces"]["multiSelect"])
         self.assertIn("microsoft.operationalinsights/workspaces", params["Workspaces"]["query"])
@@ -80,7 +91,7 @@ class FinOpsTests(unittest.TestCase):
         self.assertEqual(json.loads(params["Configuration"]["value"])["rates"], [])
         groups = {v["value"] for v in json.loads(params["GroupBy"]["jsonData"])}
         self.assertEqual(groups, {"Application", "APIM subscription", "User", "Team", "Deployment", "Model", "Day"})
-        queries = [item["content"] for item in workbook["items"]
+        queries = [item["content"] for item in all_items(workbook["items"])
                    if item["type"] == 3 and item["content"].get("queryType") == 0]
         self.assertGreaterEqual(len(queries), 4)
         for content in queries:
@@ -92,20 +103,21 @@ class FinOpsTests(unittest.TestCase):
 
     def test_generated_workbook_includes_independent_live_billing_drilldown(self):
         workbook = self.module.build_workbook()
-        parameters = {p["name"]: p for p in workbook["items"][1]["content"]["parameters"]}
+        parameters = {p["name"]: p for p in all_parameters(workbook)}
         self.assertIn("BillingSubscription", parameters)
         self.assertIn("BillingResource", parameters)
-        billing = next(item for item in workbook["items"] if item["name"] == "billing-deployments")
-        self.assertEqual(billing["content"]["queryType"], 12)
-        endpoint = json.loads(billing["content"]["query"])
+        billing = next(item for item in all_items(workbook["items"]) if item["name"] == "billing-deployments")
+        self.assertEqual(billing["content"]["queryType"], 8)
+        endpoint = json.loads(next(p["query"] for p in all_parameters(workbook)
+                                   if p["name"] == "BillingData_billing_deployments"))
         self.assertEqual(endpoint["method"], "POST")
         self.assertEqual(json.loads(endpoint["data"])["type"], "ActualCost")
         self.assertNotIn("{Workspaces}", json.dumps(billing))
-        names = [item["name"] for item in workbook["items"]]
+        names = [item["name"] for item in all_items(workbook["items"])]
         self.assertLess(names.index("billing-heading"), names.index("requester-totals"))
 
     def test_query_resource_pickers_follow_native_serialized_contract(self):
-        parameters = self.module.build_workbook()["items"][1]["content"]["parameters"]
+        parameters = all_parameters(self.module.build_workbook())
         for parameter in parameters:
             self.assertEqual(parameter["version"], "KqlParameterItem/1.0")
             if parameter["type"] == 5:
@@ -113,18 +125,18 @@ class FinOpsTests(unittest.TestCase):
 
     def test_billing_selection_is_preserved_and_validated(self):
         workbook = self.module.build_workbook()
-        parameters = {p["name"]: p for p in workbook["items"][1]["content"]["parameters"]}
+        parameters = {p["name"]: p for p in all_parameters(workbook)}
         subscription = "11111111-1111-1111-1111-111111111111"
         resource = f"/subscriptions/{subscription}/resourceGroups/apps/providers/Microsoft.CognitiveServices/accounts/foundry"
         parameters["BillingSubscription"]["value"] = subscription
         parameters["BillingResource"]["value"] = resource
         rendered = self.module.render_workbook(existing=workbook)
-        saved = {p["name"]: p for p in rendered["items"][1]["content"]["parameters"]}
+        saved = {p["name"]: p for p in all_parameters(rendered)}
         self.assertEqual(saved["BillingSubscription"]["value"], subscription)
         self.assertEqual(saved["BillingResource"]["value"], resource)
         for name in ("BillingSubscription", "BillingResource"):
             bad = copy.deepcopy(workbook)
-            next(p for p in bad["items"][1]["content"]["parameters"] if p["name"] == name)["value"] = "'bad\""
+            next(p for p in all_parameters(bad) if p["name"] == name)["value"] = "'bad\""
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.module.render_workbook(existing=bad)
 
@@ -149,17 +161,17 @@ class FinOpsTests(unittest.TestCase):
 
     def test_workspace_resource_graph_picker_has_independent_subscription_scope(self):
         workbook = self.module.build_workbook()
-        workspace = next(p for p in workbook["items"][1]["content"]["parameters"] if p["name"] == "Workspaces")
+        workspace = next(p for p in all_parameters(workbook) if p["name"] == "Workspaces")
         self.assertEqual(workspace["queryType"], 1)
         self.assertEqual(workspace["crossComponentResources"], ["value::all"])
         self.assertNotIn("{Workspaces}", workspace["crossComponentResources"])
         selected = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/common/providers/Microsoft.OperationalInsights/workspaces/logs"
         workspace["value"] = [selected]
         rendered = self.module.render_workbook(existing=workbook)
-        restored = next(p for p in rendered["items"][1]["content"]["parameters"] if p["name"] == "Workspaces")
+        restored = next(p for p in all_parameters(rendered) if p["name"] == "Workspaces")
         self.assertEqual(restored["value"], [selected])
         self.assertEqual(restored["crossComponentResources"], ["value::all"])
-        for item in rendered["items"]:
+        for item in all_items(rendered["items"]):
             if item["type"] == 3 and item["content"].get("queryType") == 0:
                 self.assertEqual(item["content"]["crossComponentResources"], ["{Workspaces}"])
                 self.assertIn("noDataMessage", item["content"])
@@ -388,7 +400,7 @@ class FinOpsTests(unittest.TestCase):
 
     def test_requester_workbook_has_native_tree_and_explicit_no_data_coverage(self):
         workbook = self.module.build_workbook()
-        sections = {item["name"]: item["content"] for item in workbook["items"]}
+        sections = {item["name"]: item["content"] for item in all_items(workbook["items"])}
         for name in ("requester-coverage", "requester-totals", "requester-daily",
                      "requester-daily-trend", "requester-hierarchy"):
             self.assertIn(name, sections)
@@ -400,7 +412,7 @@ class FinOpsTests(unittest.TestCase):
         for column in ("InputCost", "OutputCost", "CachedInputCost", "EstimatedSubtotal", "UnpricedRequests"):
             self.assertIn(column, tree["query"])
         self.assertIn("pack_array", tree["query"])
-        self.assertIn("NO TRUSTED REQUESTER DATA", sections["requester-coverage"]["query"])
+        self.assertIn("Collection not configured", sections["requester-coverage"]["query"])
         self.assertIn("not an invoice", sections["overview"]["json"])
 
     def test_responses_usage_supported(self):
@@ -525,20 +537,20 @@ class FinOpsTests(unittest.TestCase):
         query = (FINOPS / "ai-gateway-finops.kql").read_text(encoding="utf-8")
         self.assertIn("Currency", query)
         workbook = self.module.build_workbook(card)
-        costs = next(i["content"]["query"] for i in workbook["items"] if i["name"] == "cost-by-currency")
+        costs = next(i["content"]["query"] for i in all_items(workbook["items"]) if i["name"] == "cost-by-currency")
         self.assertIn("by Currency", costs)
 
     def test_generated_configuration_is_not_interpolated_into_kql(self):
         card = config()
         card["applications"][0]["applicationId"] = "app'\\\n| union secrets //"
         workbook = self.module.build_workbook(card)
-        for item in workbook["items"]:
+        for item in all_items(workbook["items"]):
             if item["type"] == 3:
                 self.assertNotIn(card["applications"][0]["applicationId"], item["content"]["query"])
 
     def test_redeployment_preserves_saved_configuration_without_explicit_file(self):
         existing = self.module.build_workbook(config())
-        parameters = {p["name"]: p for p in existing["items"][1]["content"]["parameters"]}
+        parameters = {p["name"]: p for p in all_parameters(existing)}
         parameters["GroupBy"]["value"] = "User"
         parameters["TimeRange"]["value"] = {"durationMs": 86400000}
         parameters["Workspaces"]["value"] = [
@@ -568,7 +580,7 @@ class FinOpsTests(unittest.TestCase):
             ("GroupBy", "injected group"),
         ]:
             existing = self.module.build_workbook(config())
-            next(p for p in existing["items"][1]["content"]["parameters"]
+            next(p for p in all_parameters(existing)
                  if p["name"] == name)["value"] = value
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.module.render_workbook(existing_serialized_data=json.dumps(existing))
@@ -585,15 +597,17 @@ class FinOpsTests(unittest.TestCase):
     def test_existing_missing_invalid_or_duplicate_configuration_fails_closed(self):
         existing = self.module.build_workbook(config())
         missing = copy.deepcopy(existing)
-        missing["items"][1]["content"]["parameters"] = []
+        for item in all_items(missing["items"]):
+            if item["type"] == 9:
+                item["content"]["parameters"] = [p for p in item["content"]["parameters"] if p["name"] != "Configuration"]
         duplicate = copy.deepcopy(existing)
         duplicate["items"].append(copy.deepcopy(duplicate["items"][1]))
         invalid = copy.deepcopy(existing)
-        parameter = next(p for p in invalid["items"][1]["content"]["parameters"]
+        parameter = next(p for p in all_parameters(invalid)
                          if p["name"] == "Configuration")
         parameter["value"] = '{"applications":[],"applications":[],"rates":[],"trustedTelemetryResourceIds":[]}'
         null_value = copy.deepcopy(existing)
-        next(p for p in null_value["items"][1]["content"]["parameters"]
+        next(p for p in all_parameters(null_value)
              if p["name"] == "Configuration")["value"] = "null"
         for content in ("", "not-json", "null", json.dumps(missing), json.dumps(duplicate),
                         json.dumps(invalid), json.dumps(null_value)):
@@ -607,6 +621,43 @@ class FinOpsTests(unittest.TestCase):
         with patch.object(Path, "read_text", return_value='{"rates": [], "rates": []}'):
             with self.assertRaises(ValueError):
                 self.module.load_config("duplicate.json")
+
+    def test_compact_views_keep_billing_out_of_requester_report(self):
+        wb = self.module.build_workbook()
+        sections = {item["name"]: item for item in wb["items"]}
+        parameters = {p["name"]: p for p in all_parameters(wb)}
+        self.assertEqual(parameters["ReportView"]["value"], "Billed costs")
+        for name, view in (("billed-view", "Billed costs"), ("requester-view", "Requester costs"),
+                           ("usage-view", "Usage details")):
+            self.assertEqual(sections[name]["conditionalVisibility"],
+                             {"parameterName": "ReportView", "comparison": "isEqualTo", "value": view})
+        requester = list(all_items(sections["requester-view"]["content"]["items"]))
+        self.assertFalse(any(i.get("content", {}).get("queryType") == 12 for i in requester))
+        self.assertTrue(parameters["Configuration"]["isHiddenWhenLocked"])
+        daily = next(i for i in requester if i["name"] == "requester-daily")
+        for label in ("Requester", "FoundryResourceId", "Deployment"):
+            self.assertIn(label, daily["content"]["query"])
+        self.assertLessEqual(len(sections["overview"]["content"]["json"]), 500)
+        coverage = next(i for i in requester if i["name"] == "requester-coverage")
+        self.assertEqual(coverage["content"]["size"], 4)
+        self.assertIn("project Status", coverage["content"]["query"])
+        for item in requester:
+            if item.get("type") == 3:
+                self.assertIn(item["content"]["size"], (1, 4))
+
+    def test_report_view_persists_but_fetched_billing_data_does_not(self):
+        wb = self.module.build_workbook()
+        params = {p["name"]: p for p in all_parameters(wb)}
+        params["ReportView"]["value"] = "Requester costs"
+        producer = next(p for p in params.values() if p["name"].startswith("BillingData_"))
+        producer["value"] = '{"rows":[["STALE COST"]]}'
+        rendered = self.module.render_workbook(existing=wb)
+        params = {p["name"]: p for p in all_parameters(rendered)}
+        self.assertEqual(params["ReportView"]["value"], "Requester costs")
+        self.assertNotIn("STALE COST", json.dumps(rendered))
+        params["ReportView"]["value"] = "unexpected"
+        with self.assertRaises(ValueError):
+            self.module.render_workbook(existing=rendered)
 
 
 if __name__ == "__main__":
