@@ -6397,13 +6397,21 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt, 
     readiness = foundry_readiness_observations(document, receipt)
     identifiers = {row["resource_id"] for row in phase["changes"]} | set(previous) | set(readiness)
     written = {row["resource_id"] for row in execution if row["change_type"] in ("Create", "Modify")}
+    # Rule S, children of an earlier phase's resource (aif92 worker 2681, 2026-11-30): the account phase created the
+    # Foundry account, whose project-phase what-if row is NoChange, so it is not in this phase's written set. Azure then
+    # added account-level connections (mirrors of the project connections) and private endpoint connections under it,
+    # and all three observation attempts refused exactly those eight ids. A resource an earlier phase of this run
+    # created (Create in its executed changes) anchors nested children like one this phase wrote; the hash check
+    # below still holds the anchor itself to its previous observation.
+    anchors = written | {row["resource_id"] for record in receipt.get("foundry_phase_observations", [])
+                         for row in record.get("executed_changes", []) if row.get("change_type") == "Create"}
     for attempt in range(1, FOUNDRY_OBSERVATION_ATTEMPTS + 1):
         closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
                                                    foundry_closure_versions(document, previous, readiness))
         snapshot = foundry_inventory_observations(document, closure, bodies)
         created = azure_created_tables(snapshot, identifiers)
         unread = foundry_unread_planned(identifiers, snapshot)
-        side = foundry_side_resources(cloud, receipt, phase, snapshot, bodies, identifiers | created, written)
+        side = foundry_side_resources(cloud, receipt, phase, snapshot, bodies, identifiers | created, anchors)
         explained = (identifiers - unread) | created | set(side)
         if explained == set(snapshot):
             break
