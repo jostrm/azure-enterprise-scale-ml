@@ -3001,3 +3001,65 @@ def test_diagnostic_setting_fingerprints_leave_out_the_retired_retention_policy(
     changed = setting("what-if")
     changed["properties"]["logs"][0]["enabled"] = False
     assert fl.resource_digest(changed) != created
+
+
+# aif89 worker 2660 (2026-11-30): the project phase created the Foundry project, its private endpoint and AI Search's
+# shared private links, so Azure filled in the account's associatedProjects and defaultProject, listed four
+# privateEndpointConnections and changed its etag. The account itself was not written again (lastModifiedAt stayed
+# its createdAt), yet the readiness proof hashed its raw body, so the phase observation stopped with
+# native-foundry-readiness-instance-changed. Those fields only mirror child resources the closure inventories on
+# their own; the account's fingerprint leaves them out, as it is used for the readiness proof and every later check.
+# Any change of the account's own configuration still blocks.
+def account_derived_change(body):
+    body["etag"] = '"after-project"'
+    body.setdefault("properties", {}).update(
+        associatedProjects=["project"], defaultProject="project",
+        privateEndpointConnections=[{"id": ACCOUNT + "/privateendpointconnections/pe.1", "name": "pe.1",
+                                     "properties": {"privateLinkServiceConnectionState": {"status": "Approved"}}}])
+
+
+def test_foundry_account_fingerprint_leaves_out_what_its_children_mirror():
+    body = {"id": ACCOUNT, "type": "Microsoft.CognitiveServices/accounts", "etag": '"1"', "kind": "AIServices",
+            "identity": {"principalId": "p"}, "properties": {"publicNetworkAccess": "Disabled",
+                                                             "privateEndpointConnections": []}}
+    changed = copy.deepcopy(body)
+    account_derived_change(changed)
+    assert fl.observed_digest(ACCOUNT, changed) == fl.observed_digest(ACCOUNT, body)
+    for field, value in (("publicNetworkAccess", "Enabled"), ("disableLocalAuth", False)):
+        configured = copy.deepcopy(changed)
+        configured["properties"][field] = value
+        assert fl.observed_digest(ACCOUNT, configured) != fl.observed_digest(ACCOUNT, body)
+    swapped = copy.deepcopy(changed)
+    swapped["identity"]["principalId"] = "other"
+    assert fl.observed_digest(ACCOUNT, swapped) != fl.observed_digest(ACCOUNT, body)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_foundry_project_phase_keeps_readiness_when_azure_mirrors_new_children(monkeypatch, configured):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    served, writes = cloud.request, []
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        existed = ACCOUNT in cloud.bodies
+        answer = served(method, url, audience, data, headers, allowed)
+        path = unquote(urlsplit(url).path).lower()
+        if method == "PUT" and "/providers/microsoft.resources/deployments/" in path and existed:
+            writes.append(path)
+            if len(writes) == 1:
+                account_derived_change(cloud.bodies[ACCOUNT])
+                if configured:
+                    cloud.bodies[ACCOUNT]["properties"]["publicNetworkAccess"] = "Enabled"
+        return answer
+
+    cloud.request = request
+    run = lambda: fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt,
+                                        Mock(), Mock())
+    if configured:
+        with pytest.raises(fl.Blocked, match="native-foundry-(phase|readiness)-instance-changed"):
+            run()
+        return
+    run()
+    assert writes and len(receipt["foundry_phase_observations"]) == 3
+    fl.verify_foundry_observation_history(document, receipt)
+    fl.verify_foundry_live_readiness(cloud, Mock(spec=["assert_held", "authorize"]), document, receipt,
+                                     lambda seconds: None)

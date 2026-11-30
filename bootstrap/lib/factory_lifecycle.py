@@ -425,6 +425,13 @@ VOLATILE_FIELDS = {
     # and enabled flags still count.
     "microsoft.insights/diagnosticsettings": (
         ("properties", "logs", "*", "retentionPolicy"), ("properties", "metrics", "*", "retentionPolicy")),
+    # A Foundry account mirrors children the closure inventories on their own: creating its project fills in
+    # associatedProjects and defaultProject, every private endpoint (its own, AI Search's shared private links) adds a
+    # privateEndpointConnections entry, and the etag rolls with them while the account itself is not written
+    # (aif89 worker 2660, 2026-11-30: native-foundry-readiness-instance-changed). Identity, network and the rest count.
+    "microsoft.cognitiveservices/accounts": (
+        ("etag",), ("properties", "associatedProjects"), ("properties", "defaultProject"),
+        ("properties", "privateEndpointConnections")),
     # A Bot Service channel's etag embeds the time it was read (W/"...11/4/2026 5:46:27 PM"), so every read differs
     # (aif-144 2026-11-04 delete_factory run7: confirmation looped on DirectLineChannel). Its settings still count.
     "microsoft.botservice/botservices/channels": (("etag",), ("properties", "etag")),
@@ -554,6 +561,12 @@ def fingerprint_body(body, kind=None):
             if isinstance(parent, dict):
                 parent.pop(path[-1], None)
     return result
+
+
+def resource_provisioned(body):
+    """No provisioningState, or Succeeded in any casing: AI Search spells it "succeeded" (aif89 rehearsal, 2026-11-30)."""
+    state = (body.get("properties") or {}).get("provisioningState") if isinstance(body, dict) else None
+    return state is None or str(state).lower() == "succeeded"
 
 
 def resource_digest(body, kind=None):
@@ -1881,6 +1894,14 @@ class ClosureReads:
 # spelling "services" stays accepted so closures recorded with it still compare.
 SEARCH_SERVICE_TYPES = frozenset({"microsoft.search/searchservices", "microsoft.search/services"})
 SEARCH_LINK_TYPES = frozenset(kind + "/sharedprivatelinkresources" for kind in SEARCH_SERVICE_TYPES)
+# Documented ARM children that provider discovery leaves out: (child, api-version) per parent type. They are listed
+# even when the schema omits them; a failed list never means an empty list. aif89 worker 2660 (2026-11-30): the
+# Microsoft.CognitiveServices registration names no accounts/deployments, so the Foundry project phase's model
+# deployments were never inventoried (native-foundry-phase-observation-incomplete).
+DOCUMENTED_CHILDREN = {**{kind: (("sharedPrivateLinkResources", "2025-05-01"),) for kind in SEARCH_SERVICE_TYPES},
+                       "microsoft.cognitiveservices/accounts": (("deployments", "2024-10-01"),)}
+DOCUMENTED_CHILD_TYPES = frozenset(kind + "/" + child.lower() for kind, children in DOCUMENTED_CHILDREN.items()
+                                   for child, _ in children)
 
 
 def collect_resource_closure(cloud, scopes, resource_versions=None):
@@ -2033,16 +2054,15 @@ def _collect_resource_closure(reader, scopes, resource_versions):
         """The walk's child-inventory steps for one resource, planned lazily in serial order."""
         namespace, relative = kind.split("/", 1)
         key = resource_id.lower()
-        if kind in SEARCH_SERVICE_TYPES:
-            # This documented ARM child must be inventoried even when omitted
-            # from provider discovery; a failed list never means an empty list.
-            yield "collection", resource_id + "/sharedPrivateLinkResources", "2025-05-01", None, None
+        for child, api in DOCUMENTED_CHILDREN.get(kind.lower(), ()):
+            # A documented ARM child is inventoried even when omitted from provider discovery (DOCUMENTED_CHILDREN).
+            yield "collection", resource_id + "/" + child, api, None, None
         for child in sorted(provider(namespace)):
             tail = child.removeprefix(relative + "/")
             if not child.startswith(relative + "/") or "/" in tail:
                 continue
             full_type = namespace + "/" + child
-            if full_type in SEARCH_LINK_TYPES:
+            if full_type.lower() in DOCUMENTED_CHILD_TYPES:
                 continue
             if full_type in inline:
                 yield "inline", key + "/" + tail, None, None, None
@@ -6670,7 +6690,7 @@ def foundry_readiness(cloud, locks, document, receipt, persist, account_result, 
     verify_foundry_account_agent(document, account, receipt)
     principal = account["identity"]["principalId"].lower()
     proof = {"contract": FOUNDRY_CONTRACT, "account_resource_id": identifier,
-             "principal_id": principal, "account_body_hash": digest(account),
+             "principal_id": principal, "account_body_hash": observed_digest(identifier, account),
              "principal_binding_hash": digest(data["principal_binding"]),
              "completed_gates": ["account-identity"]}
     receipt["foundry_readiness"] = proof
@@ -6708,7 +6728,8 @@ def verify_foundry_live_readiness(cloud, locks, document, receipt, sleep, *, obs
     proof = receipt["foundry_readiness"]
     account = read_foundry_evidence(cloud, locks, document, proof["account_resource_id"], FOUNDRY_API, sleep, observe)
     require(account.get("properties", {}).get("provisioningState") == "Succeeded"
-            and digest(account) == proof["account_body_hash"], "native-foundry-account-instance-changed")
+            and observed_digest(proof["account_resource_id"], account) == proof["account_body_hash"],
+            "native-foundry-account-instance-changed")
     verify_foundry_account_agent(document, account, receipt)
     if "capability_host" in proof:
         host = proof["capability_host"]
@@ -7819,7 +7840,7 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
             require(owner.get("factory_id") == document["target"]["factory_id"]
                     and owner.get("scaleset_id") == document["target"]["scaleset_id"],
                     "post-deployment-resource-ownership-unverified")
-            require((body.get("properties") or {}).get("provisioningState") in (None, "Succeeded"),
+            require(resource_provisioned(body),
                     "post-deployment-resource-not-ready")
             receipt["ownership"].append({"resource_id": resource_id, "owner": owner,
                                          **closure["resources"][resource_id]})
