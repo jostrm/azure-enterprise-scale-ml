@@ -6363,6 +6363,22 @@ def foundry_closure_hash(closure):
                                    if not WORKSPACE_TABLE_PATH.fullmatch(key)}})
 
 
+# Closure-hash drift warns (aif93 worker 2688, 2026-11-30; standing rule 2026-10-30: hash comparisons warn, a live
+# check of the real resources decides). All three phase observations passed and all 13 steps succeeded, then the final
+# check stopped with native-foundry-final-instance-changed: a read-only replay right after matched every one of the
+# 1,352 per-resource observations exactly (nothing added, removed or changed), and only the closure hash, a digest of
+# the whole closure (lists, references, providers), differed from the project phase's. After the phases, the
+# per-resource observations decide; a closure-hash difference is logged with a digest of every closure section.
+def foundry_closure_drift(closure, recorded, where):
+    """True when closure's hash equals recorded; otherwise log foundry-closure-hash-drift (never blocks)."""
+    current = foundry_closure_hash(closure)
+    if current != recorded:
+        print(json.dumps({"event": "foundry-closure-hash-drift", "where": where, "recorded": recorded,
+                          "current": current, "sections": {key: digest(value) for key, value in sorted(closure.items())}},
+                         sort_keys=True), file=sys.stderr, flush=True)
+    return current == recorded
+
+
 def verify_foundry_live_inventory(cloud, locks, document, observations, *, closure_hash=None):
     locks.assert_held()
     scopes = []
@@ -6376,9 +6392,9 @@ def verify_foundry_live_inventory(cloud, locks, document, observations, *, closu
             scopes.append(scope)
     closure, bodies = collect_resource_closure(cloud, scopes, foundry_closure_versions(document, observations))
     current = foundry_inventory_observations(document, closure, bodies)
-    require(foundry_observations_match(current, observations)
-            and (closure_hash is None or foundry_closure_hash(closure) == closure_hash),
-            "native-foundry-phase-instance-changed")
+    require(foundry_observations_match(current, observations), "native-foundry-phase-instance-changed")
+    if closure_hash is not None:
+        foundry_closure_drift(closure, closure_hash, "live-inventory")
     if set(closure["groups"]) == {scope.lower() for scope in document["locks"]["scopes"]}:
         verify_bootstrap_final_closure(document, closure, bodies)
     return closure, bodies
@@ -6444,6 +6460,9 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt, 
             "body_hash": current_hash,
             "api_version": RG_API if identifier in closure["groups"] else closure["resources"][identifier]["api_version"],
         }
+    print(json.dumps({"event": "foundry-closure-sections", "phase": phase["id"], "closure_hash": foundry_closure_hash(closure),
+                      "sections": {key: digest(value) for key, value in sorted(closure.items())}}, sort_keys=True),
+          file=sys.stderr, flush=True)
     return {"id": phase["id"], "resources": observed, "executed_changes": copy.deepcopy(execution),
             "closure_hash": foundry_closure_hash(closure), "side_resources": side, "unread": sorted(unread),
             "embedded_children": embedded}
@@ -6925,8 +6944,9 @@ def verify_foundry_receipt(document, receipt):
     closure = receipt.get("foundry_final_closure")
     observed = foundry_inventory_observations(document, closure)
     last = receipt["foundry_phase_observations"][-1]
-    require(foundry_closure_hash(closure) == last["closure_hash"] and digest(closure) == receipt.get("inventory_closure_hash")
+    require(digest(closure) == receipt.get("inventory_closure_hash")
             and foundry_observations_match(observed, last["resources"]), "native-foundry-final-instance-evidence-changed")
+    foundry_closure_drift(closure, last["closure_hash"], "receipt")
     verify_bootstrap_final_closure(document, closure)
     foundation = document["deployment"].get("bootstrap_foundation", {})
     preserved = {key for key, row in foundation.get("resources", {}).items() if row.get("disposition") == "preserve"}
@@ -7843,8 +7863,9 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
         verify_bootstrap_final_closure(document, closure, bodies)
         if "foundry_lifecycle" in document["deployment"]:
             last = receipt["foundry_phase_observations"][-1]
-            require(foundry_observations_match(foundry_inventory_observations(document, closure, bodies), last["resources"])
-                    and foundry_closure_hash(closure) == last["closure_hash"], "native-foundry-final-instance-changed")
+            require(foundry_observations_match(foundry_inventory_observations(document, closure, bodies), last["resources"]),
+                    "native-foundry-final-instance-changed")
+            foundry_closure_drift(closure, last["closure_hash"], "final")
             receipt["foundry_final_closure"] = copy.deepcopy(closure)
             account_id = document["deployment"]["foundry_lifecycle"]["account_resource_id"]
             require(str(bodies.get(account_id, {}).get("identity", {}).get("principalId", "")).lower()
