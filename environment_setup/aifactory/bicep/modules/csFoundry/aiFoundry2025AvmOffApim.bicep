@@ -426,6 +426,10 @@ module projectModule 'aiFoundry2025project.bicep' = if (enableProject) {
     // When foundryV22AccountOnly=false with CMK: depends on aiAccountUpdateWithCMK
     // When foundryV22AccountOnly=false without CMK: depends on aiAccountExisting
     ...(foundryV22AccountOnly ? [aiAccountCreate] : (cmk ? [aiAccountUpdateWithCMK] : [aiAccountExisting]))
+    // One write per account at a time: a project write next to a model deployment write fails with RequestConflict
+    // ("Another operation is in progress"), aif88 worker 2653.
+    ...(deployDefaultModel ? [aiAccountDeployment] : [])
+    aiAccountDeploymentsAdditional
   ]
 }
 
