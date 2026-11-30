@@ -52,6 +52,14 @@ snapshot, retail price list or inferred token price is embedded in the workbook.
 The pure-stdlib `foundry_billing.py` builder only generates workbook fragments;
 Azure queries execute in the portal under the workbook reader's identity.
 
+**GroupBy** controls the telemetry breakdown, not the billed subscription overview.
+That overview uses the subscription picker's resolved `/subscriptions/<id>` scope
+directly, without adding another `/subscriptions/` prefix. Saved GUIDs are also
+resolved by the native subscription picker.
+If an older saved workbook reports `InvalidSubscriptionId` for `subscriptions`,
+refresh its definition through the dashboard deployment, then reload the browser
+page to load the corrected queries; changing GroupBy is not a workaround.
+
 1. Select the subscription and an accessible `AIServices`/`OpenAI` account. The
    optional subscription overview shows billed costs by resource ID and currency
    for **all Cognitive Services accounts**, including other kinds and historical

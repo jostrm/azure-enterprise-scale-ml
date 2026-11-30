@@ -10,7 +10,7 @@ import json
 
 API_VERSION = "2025-03-01"
 RESOURCE_SCOPE = "/subscriptions/{BillingResource:subscription}"
-SUBSCRIPTION_SCOPE = "/subscriptions/{BillingSubscription}"
+SUBSCRIPTION_SCOPE = "{BillingSubscription}"
 RESOURCE_FILTER = {"dimensions": {
     "name": "ResourceId", "operator": "In", "values": ["{BillingResource:escapejson}"]}}
 DEPLOYMENT_GROUP = {"type": "TagKey", "name": "deployment"}

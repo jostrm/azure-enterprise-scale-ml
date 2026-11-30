@@ -144,6 +144,12 @@ retaining daily raw meters (including cache read/write and non-token charges)
 and separate currencies. Its POST results expose pagination and column-schema
 status instead of claiming an incomplete page is the entire bill.
 
+Subscription-overview ARM paths use `{BillingSubscription}` directly. The portal
+resolves the type-6 picker to an ARM subscription ID; adding `/subscriptions/`
+to that value duplicates the path segment and
+fails with `InvalidSubscriptionId`. Both the overview and its status query share
+the resolved scope, independent of the telemetry GroupBy selector.
+
 Requester estimates support explicit validated Entra tenant/object/kind identity
 across gateways and direct Foundry calls. Direct calls require a validated
 Foundry target and exact reviewed direct-scope rates. Scope-local pseudonyms

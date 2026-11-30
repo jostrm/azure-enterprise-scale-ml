@@ -92,7 +92,8 @@ class FoundryBillingTests(unittest.TestCase):
         self.assertEqual(overview["dataset"]["grouping"],
                          [{"type": "Dimension", "name": "ResourceId"}])
         self.assertEqual(overview["dataset"]["filter"]["dimensions"]["name"], "ResourceType")
-        self.assertIn("{BillingSubscription}", self.endpoint("billing-resources")["path"])
+        self.assertEqual(self.endpoint("billing-resources")["path"],
+                         "{BillingSubscription}/providers/Microsoft.CostManagement/query")
         for name in ("billing-resource-meters", "billing-deployments",
                      "billing-deployment-daily", "billing-all-deployments-daily"):
             with self.subTest(item=name):
@@ -101,6 +102,28 @@ class FoundryBillingTests(unittest.TestCase):
                 body = json.loads(endpoint["data"])
                 self.assertIn('"ResourceId"', json.dumps(body))
                 self.assertIn("{BillingResource:escapejson}", json.dumps(body))
+
+    def test_subscription_overview_formats_the_picker_id_once_on_every_refresh(self):
+        subscription = "11111111-1111-4111-8111-111111111111"
+        expected = f"/subscriptions/{subscription}/providers/Microsoft.CostManagement/query"
+        for saved_value in (subscription, f"/subscriptions/{subscription}"):
+            # Type-6 pickers resolve saved GUIDs and ARM IDs to the full ARM
+            # subscription scope. Unlike type-5 resource pickers, :subscription
+            # does not extract a GUID from this picker.
+            formatting = {
+                "{BillingSubscription}": f"/subscriptions/{subscription}",
+                "{BillingSubscription:subscription}": f"/subscriptions/{subscription}",
+            }
+            for group in ("Application", "User"):
+                for name in ("billing-resources", "billing-resources-status"):
+                    with self.subTest(saved_value=saved_value, group=group, query=name):
+                        endpoint = self.endpoint(name)
+                        self.assertNotIn("{GroupBy", json.dumps(endpoint))
+                        path = endpoint["path"]
+                        for token, value in formatting.items():
+                            path = path.replace(token, value)
+                        self.assertEqual(path, expected)
+                        self.assertNotIn("/subscriptions/subscriptions/", path)
 
     def test_real_deployment_tag_drills_not_meter_or_model_name_inference(self):
         summary = self.body("billing-deployments")["dataset"]
