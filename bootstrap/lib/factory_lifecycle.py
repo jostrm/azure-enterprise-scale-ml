@@ -6383,17 +6383,39 @@ def verify_foundry_live_inventory(cloud, locks, document, observations, *, closu
         verify_bootstrap_final_closure(document, closure, bodies)
     return closure, bodies
 
-def observe_foundry_phase(cloud, document, phase, execution, previous, receipt):
+# Settling (aif91 worker 2674, 2026-11-30): every step of the project phase succeeded by 12:40 UTC, but Azure was still
+# finishing asynchronous updates of the Foundry project and of an endpoint NIC at 12:42-12:43 while the phase took its
+# inventory, and the worker stopped with native-foundry-phase-observation-incomplete; the same check passed on the live
+# closure an hour later. An incomplete inventory is read again (a failure backoff, not an idle wait) up to
+# FOUNDRY_OBSERVATION_ATTEMPTS times, every gap is logged by id, and the last attempt still blocks.
+FOUNDRY_OBSERVATION_ATTEMPTS = 3
+FOUNDRY_OBSERVATION_RETRY_SECONDS = 30
+FOUNDRY_OBSERVATION_LOGGED_IDS = 50
+
+
+def observe_foundry_phase(cloud, document, phase, execution, previous, receipt, sleep=time.sleep):
     readiness = foundry_readiness_observations(document, receipt)
     identifiers = {row["resource_id"] for row in phase["changes"]} | set(previous) | set(readiness)
-    closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
-                                               foundry_closure_versions(document, previous, readiness))
-    snapshot = foundry_inventory_observations(document, closure, bodies)
-    created = azure_created_tables(snapshot, identifiers)
     written = {row["resource_id"] for row in execution if row["change_type"] in ("Create", "Modify")}
-    unread = foundry_unread_planned(identifiers, snapshot)
-    side = foundry_side_resources(cloud, receipt, phase, snapshot, bodies, identifiers | created, written)
-    require((identifiers - unread) | created | set(side) == set(snapshot), "native-foundry-phase-observation-incomplete")
+    for attempt in range(1, FOUNDRY_OBSERVATION_ATTEMPTS + 1):
+        closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
+                                                   foundry_closure_versions(document, previous, readiness))
+        snapshot = foundry_inventory_observations(document, closure, bodies)
+        created = azure_created_tables(snapshot, identifiers)
+        unread = foundry_unread_planned(identifiers, snapshot)
+        side = foundry_side_resources(cloud, receipt, phase, snapshot, bodies, identifiers | created, written)
+        explained = (identifiers - unread) | created | set(side)
+        if explained == set(snapshot):
+            break
+        unreadable = sorted(key for key, row in closure["collections"].items()
+                            if str(row.get("unsupported") or "").startswith("unreadable-"))
+        print(json.dumps({"event": "foundry-phase-observation-unsettled", "phase": phase["id"], "attempt": attempt,
+                          "missing": sorted(explained - set(snapshot))[:FOUNDRY_OBSERVATION_LOGGED_IDS],
+                          "unexplained": sorted(set(snapshot) - explained)[:FOUNDRY_OBSERVATION_LOGGED_IDS],
+                          "unreadable_lists": unreadable[:FOUNDRY_OBSERVATION_LOGGED_IDS]}, sort_keys=True),
+              file=sys.stderr, flush=True)
+        require(attempt < FOUNDRY_OBSERVATION_ATTEMPTS, "native-foundry-phase-observation-incomplete")
+        sleep(FOUNDRY_OBSERVATION_RETRY_SECONDS)
     verify_bootstrap_final_closure(document, closure, bodies)
     initial = document["deployment"].get("bootstrap_foundation", {}).get("resources", {})
     unchanged = {row["resource_id"]: {"body_hash": row.get("before_hash") or row.get("after_hash")}
@@ -6842,7 +6864,7 @@ def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sl
                 receipt["deployments"].append({"step_id": step["id"], "id": child, "status": "succeeded"})
                 if step["id"] == data["account_step"]:
                     foundry_readiness(cloud, locks, document, receipt, persist, result, sleep)
-        observation = observe_foundry_phase(cloud, document, phase, current, observations, receipt)
+        observation = observe_foundry_phase(cloud, document, phase, current, observations, receipt, sleep)
         receipt["foundry_phases"].append({"id": phase["id"], "status": "succeeded",
                                          "changes_hash": digest(phase["changes"])})
         observations = observation["resources"]
