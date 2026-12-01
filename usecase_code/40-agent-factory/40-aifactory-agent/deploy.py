@@ -14,12 +14,14 @@ from urllib.parse import urlsplit
 from azure.core.exceptions import ResourceNotFoundError
 from azure.storage.blob import BlobServiceClient
 
-from aifactory_agent.config import credential, load_settings
+from aifactory_agent.config import Settings, credential, load_settings, resolve_application_insights
 from aifactory_agent.costs import DEFAULT_VARIABLES_RELATIVE_PATH, default_template_source
 from aifactory_agent.knowledge import _excluded
 from aifactory_agent.workloads import package_sources
+from aifactory_agent.usage_producer import producer_source
 
 BASE = Path(__file__).resolve().parent
+USAGE_PRODUCER = producer_source(BASE.parents[2])
 IMAGE = "mcr.microsoft.com/azure-cli@sha256:e3768dde8142efa45d8f356a317aaac77abd7da15ba3719b0a150e9453f251db"
 
 
@@ -124,13 +126,9 @@ def package(settings, client_id: str, destination: Path) -> dict:
     cloud["costs"]["default_variables_path"] = DEFAULT_VARIABLES_RELATIVE_PATH.as_posix()
     cloud["costs"]["default_variables_sha256"] = actual
     if settings.azure.application_insights_name:
-        scope = next(iter(settings.scopes.values()))
-        monitoring = az("resource", "show", "--subscription", str(scope.subscription_id),
-                        "--resource-group", scope.resource_group,
-                        "--resource-type", "Microsoft.Insights/components",
-                        "--name", settings.azure.application_insights_name,
-                        "--api-version", "2020-02-02")
-        cloud["azure"]["application_insights_connection_string"] = monitoring["properties"]["ConnectionString"]
+        resolved = resolve_application_insights(settings, resource_reader=az, refresh=True)
+        cloud["azure"]["application_insights_connection_string"] = resolved.azure.application_insights_connection_string
+    Settings.model_validate(cloud).require_runtime_usage_sink()
     build = BASE / ".build"
     build.mkdir(exist_ok=True)
     config = build / "config.json"
@@ -147,6 +145,7 @@ def package(settings, client_id: str, destination: Path) -> dict:
     with destination.open("wb") as output, gzip.GzipFile(fileobj=output, mode="wb", mtime=0, filename="") as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
         for relative in ("aifactory_agent", "requirements.lock.txt"):
             archive.add(BASE / relative, arcname=relative, filter=normalize)
+        archive.add(USAGE_PRODUCER, arcname="aifactory_agent/_finops_usage.py", filter=normalize)
         archive.add(config, arcname="config.json", filter=normalize)
         if graph is not None:
             for relative, content in sorted(graph["files"].items()):

@@ -523,7 +523,7 @@ class Knowledge:
         self.embedding_client = embedding_client if embedding_client is not None else OpenAI(
             base_url=azure.openai_endpoint.rstrip("/") + "/",
             api_key=get_bearer_token_provider(self.cred, "https://cognitiveservices.azure.com/.default"),
-            timeout=60, max_retries=2,
+            timeout=60, max_retries=0 if settings.usage_tracking.enabled else 2,
         )
 
     def _index_definition(self, index_name=None) -> SearchIndex:
@@ -839,10 +839,8 @@ class Knowledge:
     def _embeddings(self, texts: list[str]) -> list[list[float]]:
         if any(not text.strip() or len(text.encode("utf-8")) > _embedding_limit(self.settings) for text in texts):
             raise ValueError("Embedding input exceeds the configured safe token cap or is empty.")
-        response = self.embedding_client.embeddings.create(
-            model=self.settings.azure.embedding_deployment, input=texts,
-            dimensions=self.settings.azure.embedding_dimensions, encoding_format="float",
-        )
+        from .model_usage import embedding_request
+        response = embedding_request(self.settings, self.embedding_client, texts)
         rows = sorted(response.data, key=lambda item: item.index)
         if [row.index for row in rows] != list(range(len(texts))):
             raise IndexingError("Embedding response did not acknowledge every input.")

@@ -15,6 +15,8 @@ COMPONENT = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/
 FOUNDRY = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/ai/providers/Microsoft.CognitiveServices/accounts/foundry"
 TENANT = "22222222-2222-2222-2222-222222222222"
 OBJECT = "33333333-3333-3333-3333-333333333333"
+CLIENT = "44444444-4444-4444-4444-444444444444"
+CORRELATION = "55555555-5555-5555-5555-555555555555"
 
 
 def load_helper():
@@ -72,6 +74,185 @@ class FinOpsTests(unittest.TestCase):
 
     def payload(self, **overrides):
         return json.loads(self.event(**overrides)["properties"]["finops"])
+
+    def gateway_config(self):
+        return {**config(), "gatewayApis": [{"gatewayResourceId": GATEWAY, "apiIds": ["model-api"]}]}
+
+    def gateway_log(self, **overrides):
+        identity = {
+            "schema": "aifactory.ai-gateway.identity/v1", "correlation_id": CORRELATION,
+            "gateway_resource_id": GATEWAY, "entra_tenant_id": TENANT, "entra_object_id": OBJECT,
+            "validated_application_id": CLIENT, "requester_kind": "user", "identity_validated": True,
+        }
+        return {
+            "TimeGenerated": "2026-06-01T12:00:00Z", "_ResourceId": GATEWAY,
+            "CorrelationId": CORRELATION, "ApiId": "model-api", "ApimSubscriptionId": "consumer-17",
+            "BackendUrl": "https://example.openai.azure.com/path", "ResponseCode": 200,
+            "IsRequestSuccess": True, "TraceRecords": [{
+                "source": "aifactory.ai-gateway.identity", "message": "aifactory.ai-gateway.identity",
+                "metadata": {"finopsIdentity": json.dumps(identity)},
+            }], **overrides,
+        }
+
+    def test_gateway_api_configuration_is_optional_exact_and_bounded(self):
+        self.assertNotIn("gatewayApis", self.module.validate_config(config()))
+        normalized = self.module.validate_config(self.gateway_config())
+        self.assertEqual(normalized["gatewayApis"][0]["gatewayResourceId"], GATEWAY.lower())
+        for value in (None, {}, [{"gatewayResourceId": "gateway", "apiIds": ["api"]}],
+                      [{"gatewayResourceId": GATEWAY, "apiIds": "api"}],
+                      [{"gatewayResourceId": GATEWAY, "apiIds": ["' | union secrets"]}],
+                      [{"gatewayResourceId": GATEWAY, "apiIds": ["a" * 257]}],
+                      [{"gatewayResourceId": GATEWAY, "apiIds": ["api"], "trustAll": True}]):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.module.validate_config({**config(), "gatewayApis": value})
+        duplicate = self.gateway_config()
+        duplicate["gatewayApis"].append(copy.deepcopy(duplicate["gatewayApis"][0]))
+        with self.assertRaises(ValueError):
+            self.module.validate_config(duplicate)
+
+    def test_gateway_identity_requires_native_scope_and_validated_claims(self):
+        row = self.gateway_log()
+        self.assertEqual(self.module.gateway_identity(row, self.gateway_config())["entra_object_id"], OBJECT)
+        self.assertEqual(self.module.gateway_identity(row, config()), {})
+        for overrides in ({"_ResourceId": GATEWAY + "-foreign"}, {"ApiId": "other-api"},
+                          {"CorrelationId": OBJECT}):
+            self.assertEqual(self.module.gateway_identity({**row, **overrides}, self.gateway_config()), {})
+        for override in ({"identity_validated": "true"}, {"identity_validated": False},
+                         {"entra_tenant_id": "workspace-tenant"}, {"entra_object_id": ""},
+                         {"requester_kind": "owner"}, {"validated_application_id": "arbitrary-app"},
+                         {"gateway_resource_id": GATEWAY + "-foreign"}, {"correlation_id": OBJECT}):
+            candidate = copy.deepcopy(row)
+            trace = candidate["TraceRecords"][0]
+            trace["metadata"]["finopsIdentity"] = json.dumps({
+                **json.loads(trace["metadata"]["finopsIdentity"]), **override})
+            with self.subTest(override=override):
+                self.assertEqual(self.module.gateway_identity(candidate, self.gateway_config()), {})
+
+    def test_gateway_identity_deduplicates_but_rejects_conflicting_or_client_claims(self):
+        row = self.gateway_log()
+        row["TraceRecords"].append(copy.deepcopy(row["TraceRecords"][0]))
+        self.assertEqual(self.module.gateway_identity(row, self.gateway_config())["entra_object_id"], OBJECT)
+        row["TraceRecords"][1]["metadata"]["finopsIdentity"] = json.dumps({
+            **json.loads(row["TraceRecords"][1]["metadata"]["finopsIdentity"]), "entra_object_id": CLIENT})
+        self.assertEqual(self.module.gateway_identity(row, self.gateway_config()), {})
+        spoof = self.gateway_log(TraceRecords=[])
+        spoof["RequestHeaders"] = {"finopsIdentity": json.dumps({"entra_object_id": OBJECT})}
+        self.assertEqual(self.module.gateway_identity(spoof, self.gateway_config()), {})
+        spoof = self.gateway_log()
+        spoof["TraceRecords"][0]["source"] = "client"
+        self.assertEqual(self.module.gateway_identity(spoof, self.gateway_config()), {})
+
+    def test_request_audit_retains_gateway_rejections_and_unknown_usage(self):
+        rejected = self.gateway_log(ResponseCode=401, IsRequestSuccess=False, TraceRecords=[])
+        audit = self.module.request_audit(self.gateway_config(), gateway_logs=[rejected, rejected])
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["RequestStatus"], "error")
+        self.assertEqual(audit[0]["RequesterKind"], "unknown")
+        self.assertIsNone(audit[0]["InputTokens"])
+        self.assertEqual(self.module.request_audit(config(), gateway_logs=[rejected]), [])
+        self.assertEqual(self.module.request_audit(self.gateway_config(), gateway_logs=[
+            self.gateway_log(ApiId="not-a-model-api")]), [])
+
+    def test_kql_tuple_variants_are_serialized_before_set_aggregation(self):
+        query = (FINOPS / "ai-gateway-finops.kql").read_text(encoding="utf-8")
+        for variant in ("NativeUsageVariants", "IdentityVariants", "GatewayVariants"):
+            with self.subTest(variant=variant):
+                self.assertRegex(query, rf"{variant}=make_set(?:_if)?\(tostring\(pack_array\(")
+                self.assertIn(f"parse_json(tostring({variant}[0]))", query)
+                self.assertNotRegex(query, rf"{variant}\[0\]\[\d+\]")
+        self.assertNotRegex(query, r"make_set(?:_if)?\(pack_array\(")
+
+    def test_gateway_six_observations_keep_status_and_single_identity_without_tokens(self):
+        successful = self.gateway_log()
+        rejected = [self.gateway_log(
+            CorrelationId=f"55555555-5555-5555-5555-{index:012d}",
+            ResponseCode=401, IsRequestSuccess=False, TraceRecords=[]) for index in range(5)]
+        audit = self.module.request_audit(self.gateway_config(), gateway_logs=[
+            successful, copy.deepcopy(successful), *rejected])
+        self.assertEqual(len(audit), 6)
+        self.assertEqual(sum(row["HasGatewayIdentity"] for row in audit), 1)
+        self.assertEqual(sum(row["RequesterKind"] != "unknown" for row in audit), 1)
+        self.assertEqual(sum(row["ResponseCode"] == 401 for row in audit), 5)
+        self.assertEqual(sum(row["RequestStatus"] == "error" for row in audit), 5)
+        self.assertEqual(sum(row["RequestStatus"] == "success" for row in audit), 1)
+        self.assertTrue(all(row["ApiId"] == "model-api" for row in audit))
+        self.assertTrue(all(row["InputTokens"] is None and not row["HasEvent"] for row in audit))
+
+    def test_identity_metadata_never_replaces_native_usage(self):
+        native = {**self.gateway_log(), "PromptTokens": 91, "CompletionTokens": 9, "TotalTokens": 100,
+                  "DeploymentName": "deployment-a", "ModelName": "model-version-a", "RequestId": "provider-1"}
+        audit = self.module.request_audit(self.gateway_config(), native_logs=[native, native],
+                                         gateway_logs=[self.gateway_log()])
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["InputTokens"], 91)
+        self.assertEqual(audit[0]["OutputTokens"], 9)
+        self.assertEqual(audit[0]["RequesterKind"], "user")
+        self.assertEqual(audit[0]["ValidatedApplication"], CLIENT)
+        self.assertIsNone(audit[0]["CachedInputTokens"])
+        self.assertFalse(audit[0]["HasEvent"])
+        other = self.gateway_log(_ResourceId=GATEWAY + "-other")
+        card = self.gateway_config()
+        card["gatewayApis"].append({"gatewayResourceId": GATEWAY + "-other", "apiIds": ["model-api"]})
+        self.assertEqual(len(self.module.request_audit(card, gateway_logs=[self.gateway_log(), other])), 2)
+
+    def test_conflicting_native_copies_or_trace_variants_never_invent_usage_or_identity(self):
+        native = {**self.gateway_log(), "PromptTokens": 91, "CompletionTokens": 9, "TotalTokens": 100,
+                  "DeploymentName": "deployment-a", "ModelName": "model-version-a", "RequestId": "provider-1"}
+        audit = self.module.request_audit(self.gateway_config(), native_logs=[
+            native, {**native, "PromptTokens": 90, "TotalTokens": 99}])
+        self.assertEqual(len(audit), 1)
+        self.assertIsNone(audit[0]["InputTokens"])
+        row = self.gateway_log()
+        invalid = copy.deepcopy(row)
+        invalid["TraceRecords"][0]["metadata"]["finopsIdentity"] = "{}"
+        audit = self.module.request_audit(self.gateway_config(), gateway_logs=[row, invalid])
+        self.assertEqual(audit[0]["RequesterKind"], "unknown")
+        self.assertFalse(audit[0]["HasGatewayIdentity"])
+
+    def test_audit_excludes_start_and_preserves_attempt_and_nontext_provider_usage(self):
+        event = {**self.payload(gateway_resource_id=None, apim_subscription_id="",
+                               foundry_resource_id=FOUNDRY, target_validated=True, completed=False),
+                 "phase": "end", "attempt": 2, "outcome": "incomplete", "api_kind": "realtime",
+                 "provider_request_id": "provider-2",
+                 "provider_usage": {"input_tokens": 15, "input_tokens_details": {"audio_tokens": 12},
+                                    "prompt": "must not display"}}
+        raw = {"_ResourceId": COMPONENT, "Properties": {"finops": json.dumps(event)}}
+        start = {**raw, "Properties": {"finops": json.dumps({**event, "phase": "start"})}}
+        audit = self.module.request_audit(config(), events=[start, raw, raw])
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["Attempt"], 2)
+        self.assertEqual(audit[0]["Outcome"], "incomplete")
+        self.assertEqual(audit[0]["Source"], "Foundry")
+        self.assertEqual(audit[0]["ProviderUsage"]["input_tokens_details"]["audio_tokens"], 12)
+        self.assertNotIn("prompt", audit[0]["ProviderUsage"])
+        self.assertIsNone(audit[0]["InputTokens"])
+        self.assertEqual(self.module.request_audit(config(), events=[{**raw, "_ResourceId": COMPONENT + "-other"}]), [])
+
+    def test_start_or_failed_final_event_is_not_priced_and_http_200_does_not_hide_failure(self):
+        payload = self.payload()
+        for mutation in ({"phase": "start"}, {"phase": "end", "outcome": "error"}):
+            with self.subTest(mutation=mutation):
+                self.assertIsNone(self.module.estimate_cost({**payload, **mutation}, config())["amount"])
+        self.assertEqual(self.module.summarize_requesters([{**payload, "phase": "start"}], config())["totals"], [])
+        failed = {**payload, "phase": "end", "outcome": "error", "correlation_id": CORRELATION}
+        audit = self.module.request_audit(self.gateway_config(), gateway_logs=[self.gateway_log()],
+                                         events=[{"_ResourceId": COMPONENT, "Properties": {"finops": json.dumps(failed)}}])
+        self.assertEqual(audit[0]["RequestStatus"], "error")
+        self.assertIsNone(audit[0]["InputTokens"])
+
+    def test_workbook_request_audit_and_coverage_separate_identity_from_usage(self):
+        sections = {item["name"]: item["content"] for item in all_items(self.module.build_workbook()["items"])}
+        for name in ("requester-audit", "usage-request-audit"):
+            self.assertIn(name, sections)
+            for field in ("RequestStatus", "Outcome", "Attempt", "ValidatedApplication", "ProviderUsage"):
+                self.assertIn(field, sections[name]["query"])
+        self.assertIn("NativeIdentityRequests", sections["requester-coverage"]["query"])
+        self.assertIn("TrustedAppEvents", sections["requester-coverage"]["query"])
+        query = (FINOPS / "ai-gateway-finops.kql").read_text(encoding="utf-8")
+        self.assertIn("TrustedGatewayApis", query)
+        self.assertIn("GatewayIdentity", query)
+        self.assertIn("isempty(tostring(E.phase)) or tostring(E.phase) == 'end'", query)
+        self.assertIn("HasNative or HasEvent or GatewayAuditAllowed", query)
 
     def test_static_workbook_is_current_and_has_no_resource_bindings(self):
         path = FINOPS / "ai-gateway-finops.workbook.json"

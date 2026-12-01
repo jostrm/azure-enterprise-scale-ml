@@ -76,6 +76,12 @@
     "enabled": false,
     "chat_enabled": false
   },
+  "usage_tracking": {
+    "enabled": false,
+    "foundry_resource_id": null,
+    "workload_principal": null,
+    "offline_storage_directory": ".telemetry/usage"
+  },
   "auth": {
     "client_id": null,
     "audience": null,

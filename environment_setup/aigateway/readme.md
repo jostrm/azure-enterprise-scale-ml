@@ -184,6 +184,101 @@ This workbook enables no diagnostics or telemetry.
 
 ### Existing telemetry prerequisites (operator-controlled)
 
+Deploying a workbook alone does not collect requests. Use the explicitly approved
+collection paths below, or connect an existing equivalent metadata-only source.
+
+### Enable future identity-linked gateway collection
+
+The reusable, metadata-only runner is
+`automation/coreteam/finops/gateway_telemetry.py`. Configure exact existing
+`gatewayResourceId`, `workspaceResourceId`, `apiIds`, `tenantId` and accepted
+`audiences` in a nonsecret JSON file, then run:
+
+```powershell
+$finops = ".\environment_setup\aifactory\bicep\copy_to_local_settings\automation\coreteam\finops"
+python "$finops\gateway_telemetry.py" plan --config .\gateway-telemetry.json
+python "$finops\gateway_telemetry.py" apply --config .\gateway-telemetry.json
+```
+
+Apply is a deliberate authentication change: listed model APIs require a valid
+Entra token **and** their existing APIM subscription key. Key-only clients must
+be updated. Validation checks the configured tenant and audience, object ID,
+client application ID, and delegated-user versus service-principal kind. Rejected
+claims are never reported as a verified user. Existing routing, rate limits and
+other API policies remain in place.
+
+The runner configures the native Azure Monitor logger and sends `GatewayLogs`
+and `GatewayLlmLogs` to the existing workspace. API diagnostics use 100% sampling,
+zero body bytes, no captured headers/client IP, and secret-query-parameter masking.
+LLM **metadata** is enabled through the diagnostic API; prompt and completion
+message logging remains disabled. No roles, network resources or model hosts are
+created. Existing incompatible settings fail for explicit review rather than
+being silently overwritten.
+
+Each accepted caller's allowlisted identity is emitted as
+`aifactory.ai-gateway.identity/v1` in `TraceRecords.metadata.finopsIdentity`.
+Use response header **`x-aifactory-request-id`** to correlate an application-side
+usage event with `ApiManagementGatewayLogs.CorrelationId`. The backend's
+`apim-request-id` is a different ID and must not be used for that join.
+
+Add the runner's exact gateway/API scope to optional workbook configuration
+`gatewayApis`, alongside the existing three required configuration arrays:
+
+```json
+{
+  "gatewayResourceId": "/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.ApiManagement/service/<gateway>",
+  "apiIds": ["<model-api-id>"]
+}
+```
+
+`gatewayApis` is an array of these objects. The workbook retains every observed
+request in those APIs, including rejected requests with unknown identity. Identity
+traces join existing usage; they are not extra billable/token events. Requests
+without complete token evidence remain unpriced, never free.
+
+Re-run the overlay after a publisher redeploys API policies. Persist the approved
+tenant/audiences in the publisher's configuration and run the collector after
+publication so a later deployment cannot silently remove enforcement or logging.
+API operation policies must inherit the API inbound policy; independently
+published operations can otherwise bypass API-level enforcement.
+
+### Instrument the AI Factory Agent's direct model calls
+
+Agent deployments opt in through `usage_tracking.enabled=true` and an explicitly
+verified `usage_tracking.foundry_resource_id`. Use the existing workspace-based
+Application Insights component; include its resource ID in
+`trustedTelemetryResourceIds`. The deployment packager resolves a configured
+Insights resource name to its connection string; runtime collection requires the
+resolved sink and fails closed if it is missing.
+
+The Agent records an immutable Blob audit start before each instrumented upstream
+request attempt and a terminal audit containing its replayable usage event.
+Responses, embedding calls, retries, errors and supported native-voice response
+lifecycles are covered. Authenticated requests carry their actual validated Entra
+tenant/object/client IDs; anonymous failures remain unknown. Events contain
+allowlisted usage and outcome metadata, not prompts, completions or credentials.
+SDK retries are exposed as explicit attempts rather than hidden extra calls.
+
+For background managed-identity calls without a user context, configure optional
+`usage_tracking.workload_principal` with ARM-verified `tenant_id`, `object_id`
+and `client_id`. The binding must match the effective managed-identity credential
+and tenant; it is emitted as **serviceprincipal**, never as a human. An authenticated
+user context always takes precedence. A refresh job using another identity must
+receive its own binding in `AIFACTORY_WORKLOAD_PRINCIPAL`; otherwise bootstrap
+clears the app's binding and leaves that caller unknown. CLI user calls never
+borrow the managed identity's attribution.
+
+Application telemetry is unsampled and initialized/flushed for serving and CLI
+model-invoking paths. Exporter delivery is not an exactly-once guarantee: the durable
+audit is the reconciliation source, and there is no automatic Blob replay worker.
+Interrupted attempts can retain a pending start. Continuous audio/transcription
+outside observed response lifecycles and uninstrumented callers that bypass the
+gateway are explicit coverage gaps. Server-side tool/audio/embedding meters remain
+unpriced by the text-only rate adapter; reviewed rates are still needed for cost
+estimates. Azure billing remains separate.
+
+### Existing collection settings
+
 1. Use supported managed APIM language-model API logging. Send **Logs related to
    generative AI gateway** (`ApiManagementGatewayLlmLog`) and **Gateway logs**
    (`ApiManagementGatewayLogs`, resource-specific tables) to the **same existing
@@ -254,8 +349,9 @@ inputs before use:
 Rates match **metering scope + actual backend DNS host + deployment + returned model**
 exactly, within `[validFrom, validTo)`, using the response observation's UTC time.
 The metering scope is the gateway ARM ID for APIM calls, or the exact Foundry ARM
-ID for direct calls. The root configuration remains exactly `applications`,
-`rates` and `trustedTelemetryResourceIds`. A rate may additionally include
+ID for direct calls. The root configuration requires `applications`, `rates`
+and `trustedTelemetryResourceIds`, with optional `gatewayApis` for explicitly
+trusted native gateway request/identity collection. A rate may additionally include
 **`foundryResourceId`**, a full `Microsoft.CognitiveServices/accounts` ARM ID, to
 map that exact effective backend/deployment/model to its target. Omit
 `gatewayResourceId` (or set it to `""`) only when `foundryResourceId` is present:
@@ -393,7 +489,7 @@ Use them in the **authenticated server application**, not browser/mobile code:
   `identity_validated=True`. These IDs are emitted to trusted telemetry and allow
   cross-scope aggregation. They cannot be combined with a pseudonym. Do not emit
   names, UPNs, emails, credentials or identities inferred from deployment ownership.
-- For APIM, obtain `correlation_id` from the trusted gateway response's `apim-request-id`,
+- For APIM, obtain `correlation_id` from the trusted gateway response's `x-aifactory-request-id`,
   verified against the native `CorrelationId`; never manufacture one from an
   untrusted client header. If your route does not expose it, an operator must
   review a correlation mechanism. No policy is changed by this package.

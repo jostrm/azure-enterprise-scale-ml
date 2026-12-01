@@ -216,6 +216,10 @@ def create_app(settings: Settings, *, services: AgentServices | None = None,
 
     @app.exception_handler(security.AuthenticationError)
     async def authentication_error(request: Request, exc):
+        if request.url.path == "/api/chat":
+            import asyncio
+            from .model_usage import record_auth_rejection
+            await asyncio.to_thread(record_auth_rejection, request.app.state.settings, "chat")
         return _failure("authentication_required", "Sign in with an Entra delegated access token.", 401,
                         headers={"WWW-Authenticate": "Bearer"})
 

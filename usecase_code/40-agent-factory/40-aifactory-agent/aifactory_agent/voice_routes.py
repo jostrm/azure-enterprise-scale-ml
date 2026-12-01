@@ -156,7 +156,9 @@ def _answerer(app: FastAPI, principal: Principal, scope_key: str, audience: str,
     def work(text: str) -> dict:
         _record_question(app, principal, scope_key, conversation_id)
         services = _services(app)
-        result = services.conversation(services.knowledge()).answer(text, audience, principal, scope_key)
+        from .model_usage import request_context
+        with request_context(services.settings, principal, scope_key, conversation_id):
+            result = services.conversation(services.knowledge()).answer(text, audience, principal, scope_key)
         authorize(_services(app).settings, principal, scope_key, "knowledge.read")
         return result
 
@@ -197,7 +199,9 @@ def _native_handlers(app: FastAPI, principal: Principal, scope_key: str, audienc
     def prepare_work(text):
         _record_question(app, principal, scope_key, conversation_id)
         services = _services(app)
-        prepared = services.conversation(services.knowledge()).prepare(text, audience, principal, scope_key)
+        from .model_usage import request_context
+        with request_context(services.settings, principal, scope_key, conversation_id):
+            prepared = services.conversation(services.knowledge()).prepare(text, audience, principal, scope_key)
         authorize(_services(app).settings, principal, scope_key, "knowledge.read")
 
         def finish(text, response_id, tokens=None):
@@ -217,7 +221,9 @@ def _native_handlers(app: FastAPI, principal: Principal, scope_key: str, audienc
             raise PermissionError("A known read-only tool is required.")
         for permission in read_tool_permissions(name):
             authorize(current, principal, scope_key, permission)
-        result = context.execute(name, identifier, arguments)
+        from .model_usage import request_context
+        with request_context(current, principal, scope_key, conversation_id):
+            result = context.execute(name, identifier, arguments)
         for permission in read_tool_permissions(name):
             authorize(_services(app).settings, principal, scope_key, permission)
         return result
@@ -370,6 +376,8 @@ def register_voice(app: FastAPI) -> None:
                 await _refuse(websocket, channel, "authentication_unavailable")
                 return
             except security.AuthenticationError:
+                from .model_usage import record_auth_rejection
+                await asyncio.to_thread(record_auth_rejection, current, "voice")
                 await _refuse(websocket, channel, "authentication_required")
                 return
             except PermissionError:
@@ -413,6 +421,9 @@ def register_voice(app: FastAPI) -> None:
                 await _refuse(websocket, channel, "voice_unavailable")
                 return
             options = {"session_id": uuid.uuid4().hex, "max_duration": _session_seconds(current.voice, hello.token)}
+            if current.usage_tracking.enabled:
+                from .model_usage import UsageVoiceUpstream
+                upstream = UsageVoiceUpstream(upstream, current, principal, hello.scope_key, options["session_id"])
             if meeting_id is not None:
                 from .teams_meeting_routes import meeting_session_seconds
                 options["max_duration"] = min(

@@ -23,6 +23,8 @@ sources:
   - documentation/v2/20-29/29-factory-AI-Gateways.md
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai_gateway_finops.py
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/foundry_billing.py
+  - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/gateway_telemetry.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/aifactory_agent/model_usage.py
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai-gateway-finops.kql
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai-gateway-finops.workbook.json
   - environment_setup/aifactory/bicep/scripts/deploy-aifactory-dashboard.py
@@ -38,6 +40,8 @@ tests:
   - environment_setup/unit-tests/test-bicep/unit/test_mcp_ai_gateway_flags.py
   - environment_setup/unit-tests/test-bicep/test_ai_gateway_finops.py
   - environment_setup/unit-tests/test-bicep/test_foundry_billing.py
+  - environment_setup/unit-tests/test-bicep/test_gateway_telemetry.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_model_usage.py
   - environment_setup/unit-tests/test-bicep/test_aifactory_dashboard.py
   - environment_setup/unit-tests/test-bicep/test_dashboard_only.py
 graph_symbols:
@@ -188,3 +192,39 @@ bypass entity, tenant or QPU quotas or authorize a different caller. Optional
 details remain on demand and compact grids retain their underlying result sets.
 Missing caller telemetry remains visibly unavailable; no collection or identity
 mapping is enabled by changing report layout.
+
+### Explicit identity-linked collection
+
+The separate `gateway_telemetry.py` plan/apply runner configures an existing
+APIM service's exact selected APIs, native Azure Monitor logger and Log Analytics
+destination. It retains subscription-key requirements, adds Entra tenant/audience
+and verified caller-claim validation, and emits allowlisted identity metadata into
+native request traces. Diagnostics use 100% sampling, no captured HTTP headers or
+bodies, no client IP and no LLM prompt/completion messages. API diagnostic metadata
+uses the explicitly versioned LLM logging API; other APIM operations remain on
+their stable API. The overlay must follow API publication so redeployment cannot
+remove collection. Operation-level policy inheritance is a separate boundary.
+
+Native identity joins require optional reviewed `gatewayApis` scopes and an exact
+gateway/correlation match. Identity traces are not token-usage events. Native
+gateway failures without LLM usage remain audited and unpriced. Tuple-valued
+observations are serialized before Kusto `make_set` aggregation, preventing array
+flattening from turning one observation into a false conflict. The authoritative
+client join header is `x-aifactory-request-id`; backend `apim-request-id` differs.
+
+The Agent's opt-in direct-call adapter records immutable Blob starts before
+physical model attempts and terminal records containing replayable usage events.
+It forwards actual validated caller identity, scopes concurrent contexts, exposes
+retries, initializes telemetry for serving/CLI ingestion/operator queries, and
+flushes before process exit. The canonical producer is copied into deployed
+bundles and resolved from the configured repository for source-side ingestion.
+Exporter delivery is not acknowledged by a logger call; no automatic Blob replay
+is implied. Unmatched starts and unsupported voice/tool meter coverage remain gaps.
+
+Observed live on Spider on 2026-12-01: key-only, malformed-token, wrong-audience
+and missing-key model-gateway requests were rejected, while an authenticated
+request succeeded. Native logs recorded every acceptance-test attempt with no
+body/header payloads and an identity trace on the accepted request. Authenticated
+Agent calls produced identity-linked embedding and Responses events with token
+usage and cached-input details. These observations establish those tested paths,
+not universal coverage of callers bypassing both the gateway and instrumented app.

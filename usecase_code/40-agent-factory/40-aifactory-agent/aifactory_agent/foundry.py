@@ -109,14 +109,16 @@ def live_state(settings: Settings, scope_key: str) -> dict:
 
 def create_response(client, settings, messages, reference):
     from openai import RateLimitError
+    from .model_usage import tracked_request
     waited = 0.0
     for attempt in range(3):
         try:
-            return client.responses.create(
+            return tracked_request(settings, lambda request_id: client.responses.create(
                 input=messages, store=False,
                 include=["reasoning.encrypted_content"], max_output_tokens=settings.max_output_tokens,
                 **({"extra_body": {"agent_reference": reference}} if reference is not None else {}),
-            )
+                **({"extra_headers": {"x-ms-client-request-id": request_id}} if request_id else {}),
+            ), messages=messages, reference=reference or {"type": "agent_endpoint"}, attempt=attempt + 1)
         except RateLimitError as exc:
             # HTTP 429 rejected inference; no client-side tool executed. Never retry
             # unknown/lost inference replies or replay any external write.
@@ -203,6 +205,12 @@ class Conversation:
         self.live_state_reader = live_state_reader if live_state_reader is not None else live_state
 
     def answer(self, question: str, audience: str, principal: Principal, scope_key: str) -> dict:
+        from .model_usage import request_context
+        authorize(self.settings, principal, scope_key, "knowledge.read")
+        with request_context(self.settings, principal, scope_key):
+            return self._answer(question, audience, principal, scope_key)
+
+    def _answer(self, question: str, audience: str, principal: Principal, scope_key: str) -> dict:
         turn = self.prepare(question, audience, principal, scope_key)
         messages = turn.messages
         tokens = {"input_tokens": 0, "output_tokens": 0}
@@ -248,7 +256,8 @@ class Conversation:
         knowledge_status = knowledge.status()
         if not knowledge_available(knowledge_status):
             raise IndexingError("No verified complete committed knowledge snapshot is available.")
-        correlation = str(uuid4())
+        from .model_usage import conversation_id
+        correlation = conversation_id() or str(uuid4())
         audit = self.audit_factory(self.settings, principal, scope_key, correlation)
         started = time.monotonic()
         citations: list[dict] = []

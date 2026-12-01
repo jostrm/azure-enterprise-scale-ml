@@ -6,7 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
-from .config import load_settings
+from .config import load_settings, resolve_application_insights
 from .services import AgentServices
 
 
@@ -42,6 +42,12 @@ def main(argv=None, *, services: AgentServices | None = None, principal_provider
     settings = load_settings(args.config)
     if services is not None and services.settings != settings:
         raise ValueError("Injected agent services must match the selected settings.")
+    invoking = args.command in {"serve", "ingest", "ask"}
+    if invoking and settings.usage_tracking.enabled and settings.azure.credential == "cli":
+        resolved = resolve_application_insights(settings)
+        if services is not None and resolved != settings:
+            services = AgentServices(resolved, dependencies=services.dependencies)
+        settings = resolved
     services = services if services is not None else AgentServices(settings)
     sys.path.insert(0, str(settings.knowledge.repository_root / "environment_setup" / "azurefactory-cli" / "src"))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
@@ -49,6 +55,20 @@ def main(argv=None, *, services: AgentServices | None = None, principal_provider
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("openai").setLevel(logging.WARNING)
+    configured = False
+    if args.command == "serve" or (invoking and settings.usage_tracking.enabled):
+        from .telemetry import configure
+        configure(settings)
+        configured = bool(settings.azure.application_insights_connection_string)
+    try:
+        return _execute(args, settings, services, principal_provider)
+    finally:
+        if configured:
+            from .telemetry import flush
+            flush(required=settings.usage_tracking.enabled)
+
+
+def _execute(args, settings, services, principal_provider):
     if args.command == "deploy-agent":
         from .foundry import deploy
         result = deploy(settings)
@@ -64,9 +84,7 @@ def main(argv=None, *, services: AgentServices | None = None, principal_provider
             result = services.conversation(knowledge).answer(args.question, args.audience, principal, args.scope)
     else:
         import uvicorn
-        from .telemetry import configure
         from .web import create_app
-        configure(settings)
         uvicorn.run(create_app(settings, services=services), host="0.0.0.0", port=args.port, proxy_headers=False,
                     ws_max_size=1 << 20)
         return

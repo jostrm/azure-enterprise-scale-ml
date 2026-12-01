@@ -21,6 +21,8 @@ import re
 HERE = Path(__file__).resolve().parent
 EVENT_NAME = "aifactory.ai-gateway.usage"
 SCHEMA = "aifactory.ai-gateway.usage/v1"
+IDENTITY_EVENT = "aifactory.ai-gateway.identity"
+IDENTITY_SCHEMA = "aifactory.ai-gateway.identity/v1"
 DISPLAY_NAME = "AI Gateway - Usage and Cost by App and User"
 MAX_EXACT_INT = 9007199254740991
 EMPTY_CONFIG = {"applications": [], "rates": [], "trustedTelemetryResourceIds": []}
@@ -28,6 +30,7 @@ GROUPS = ["Application", "APIM subscription", "User", "Team", "Deployment", "Mod
 REPORT_VIEWS = ["Billed costs", "Requester costs", "Usage details"]
 _UNSET = object()
 GUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+API_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}"
 RESOURCE_PATTERN = (
     r"/subscriptions/[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}/resourceGroups/[^/]+/providers/"
     r"{provider}/{kind}/[^/]+"
@@ -95,12 +98,29 @@ def _rate(value):
 def validate_config(configuration):
     """Validate exact mappings and half-open, nonoverlapping rate intervals."""
     config = copy.deepcopy(configuration)
-    if not isinstance(config, dict) or set(config) != set(EMPTY_CONFIG):
-        raise ValueError(f"Configuration requires exactly these keys: {', '.join(EMPTY_CONFIG)}")
-    if any(not isinstance(config[key], list) for key in EMPTY_CONFIG):
+    if not isinstance(config, dict) or not set(EMPTY_CONFIG) <= set(config) or set(config) - (
+            set(EMPTY_CONFIG) | {"gatewayApis"}):
+        raise ValueError(f"Configuration requires {', '.join(EMPTY_CONFIG)}; gatewayApis is optional")
+    if any(not isinstance(config[key], list) for key in config):
         raise ValueError("Configuration values must be arrays")
-    if any(len(config[key]) > 1000 for key in EMPTY_CONFIG):
+    if any(len(config[key]) > 1000 for key in config):
         raise ValueError("Configuration supports at most 1000 entries per array")
+    gateway_keys = set()
+    for gateway in config.get("gatewayApis", []):
+        if not isinstance(gateway, dict) or set(gateway) != {"gatewayResourceId", "apiIds"}:
+            raise ValueError("gatewayApis entries require exactly gatewayResourceId/apiIds")
+        gateway["gatewayResourceId"] = _resource(
+            gateway["gatewayResourceId"], "Microsoft.ApiManagement", "service")
+        if not isinstance(gateway["apiIds"], list) or not 1 <= len(gateway["apiIds"]) <= 1000:
+            raise ValueError("apiIds must contain 1 to 1000 explicit API identifiers")
+        for api in gateway["apiIds"]:
+            if not isinstance(api, str) or not re.fullmatch(API_ID_PATTERN, api):
+                raise ValueError("API identifiers require 1 to 256 letters, numbers, dots, underscores or hyphens")
+            key = (gateway["gatewayResourceId"], api.lower())
+            if key in gateway_keys:
+                raise ValueError("Duplicate gateway/API scope")
+            gateway_keys.add(key)
+        gateway["apiIds"] = [api.lower() for api in gateway["apiIds"]]
     config["trustedTelemetryResourceIds"] = [
         _resource(value, "Microsoft.Insights", "components")
         for value in config["trustedTelemetryResourceIds"]
@@ -282,6 +302,162 @@ def emit_usage_event(logger, event):
     })
 
 
+def _gateway_api_keys(config):
+    return {(entry["gatewayResourceId"], api)
+            for entry in config.get("gatewayApis", []) for api in entry["apiIds"]}
+
+
+def _gateway_identity(row, allowed):
+    gateway, correlation = str(row.get("_ResourceId", "")).lower(), str(row.get("CorrelationId", "")).lower()
+    if (gateway, str(row.get("ApiId", "")).lower()) not in allowed:
+        return {}
+    variants = {}
+    traces = row.get("TraceRecords")
+    if not isinstance(traces, list):
+        return {}
+    for trace in traces:
+        if not isinstance(trace, dict) or trace.get("source") != IDENTITY_EVENT or trace.get("message") != IDENTITY_EVENT:
+            continue
+        try:
+            payload = trace["metadata"]["finopsIdentity"]
+            payload = json.loads(payload) if isinstance(payload, str) else payload
+            if (not isinstance(payload, dict) or payload.get("schema") != IDENTITY_SCHEMA
+                    or payload.get("identity_validated") is not True
+                    or payload.get("requester_kind") not in ("user", "serviceprincipal")
+                    or _resource(payload.get("gateway_resource_id"), "Microsoft.ApiManagement", "service") != gateway
+                    or _guid(payload.get("correlation_id"), "correlation") != correlation):
+                return {}
+            identity = {key: _guid(payload.get(key), key) for key in (
+                "entra_tenant_id", "entra_object_id", "validated_application_id")}
+            identity.update(requester_kind=payload["requester_kind"], identity_validated=True)
+            variants[json.dumps(identity, sort_keys=True)] = identity
+        except (ValueError, KeyError, TypeError):
+            return {}
+    return next(iter(variants.values())) if len(variants) == 1 else {}
+
+
+def gateway_identity(gateway_log, configuration):
+    """Offline trace-contract fixture; accepts only scoped server trace metadata, never token claims."""
+    return _gateway_identity(gateway_log, _gateway_api_keys(validate_config(configuration)))
+
+
+def _provider_usage(value):
+    if not isinstance(value, dict):
+        return {}
+    result = {key: value[key] for key in ("input_tokens", "output_tokens", "total_tokens", "prompt_tokens",
+                                         "completion_tokens") if _token(value.get(key))}
+    for key in ("input_tokens_details", "output_tokens_details", "prompt_tokens_details", "completion_tokens_details"):
+        if isinstance(value.get(key), dict):
+            result[key] = {field: value[key][field] for field in (
+                "cached_tokens", "reasoning_tokens", "audio_tokens", "text_tokens", "image_tokens")
+                if _token(value[key].get(field))}
+    return result
+
+
+def request_audit(configuration, *, gateway_logs=(), native_logs=(), events=()):
+    """Offline reference for audit correlation/trust; not an ingestion or pricing adapter."""
+    config = validate_config(configuration)
+    allowed = _gateway_api_keys(config)
+    observations = {}
+    for source, rows in (("native", native_logs), ("event", events), ("gateway", gateway_logs)):
+        for row in rows:
+            try:
+                if source == "event":
+                    if str(row.get("_ResourceId", "")).lower() not in config["trustedTelemetryResourceIds"]:
+                        continue
+                    payload = row["Properties"]["finops"]
+                    payload = json.loads(payload) if isinstance(payload, str) else payload
+                    if payload.get("schema") != SCHEMA or payload.get("phase", "") not in ("", "end"):
+                        continue
+                    key = (_scope(payload), payload["correlation_id"].lower())
+                    row = payload
+                else:
+                    key = (_resource(row.get("_ResourceId"), "Microsoft.ApiManagement", "service"),
+                           row["CorrelationId"].lower())
+                    if source == "gateway" and key not in observations and (
+                            key[0], str(row.get("ApiId", "")).lower()) not in allowed:
+                        continue
+                if key[1]:
+                    observations.setdefault(key, {}).setdefault(source, {})[json.dumps(row, sort_keys=True)] = row
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+    result = []
+    for (scope, correlation), sources in sorted(observations.items()):
+        native = next(iter(sources.get("native", {}).values()), {})
+        event = next(iter(sources.get("event", {}).values()), {})
+        gateways = list(sources.get("gateway", {}).values())
+        gateway = gateways[0] if gateways else {}
+        variants = {(row.get("PromptTokens"), row.get("CompletionTokens"), row.get("TotalTokens"),
+                     row.get("DeploymentName"), row.get("ModelName"))
+                    for row in sources.get("native", {}).values()
+                    if all(_token(row.get(field)) for field in ("PromptTokens", "CompletionTokens", "TotalTokens"))
+                    and row["TotalTokens"] > 0 and row["TotalTokens"] == row["PromptTokens"] + row["CompletionTokens"]}
+        native_known = len(variants) == 1
+        event_known = event.get("usage_complete") is True and all(
+            _token(event.get(field)) for field in ("input_tokens", "output_tokens", "total_tokens"))
+        event_known = event_known and event["total_tokens"] == event["input_tokens"] + event["output_tokens"]
+        event_known = event_known and event.get("outcome", "") in ("", "success")
+        cached = event.get("cached_input_tokens")
+        event_known = event_known and (cached is None or (
+            _token(cached) and cached <= event["input_tokens"]))
+        event_conflict = len(sources.get("event", {})) > 1
+        gateway_conflict = len({(row.get("ApiId"), row.get("ResponseCode"), row.get("IsRequestSuccess"),
+                                row.get("ApimSubscriptionId"), row.get("BackendUrl")) for row in gateways}) > 1
+        conflict = (event_conflict or len(variants) > 1
+                    or len({row.get("RequestId") for row in sources.get("native", {}).values()
+                            if row.get("RequestId")}) > 1
+                    or gateway_conflict)
+        if native_known and event_known:
+            conflict = conflict or tuple(event[key] for key in (
+                "input_tokens", "output_tokens", "total_tokens")) != next(iter(variants))[:3]
+        identity = _gateway_identity({**gateway, "TraceRecords": [
+            trace for row in gateways for trace in (
+                row["TraceRecords"] if isinstance(row.get("TraceRecords"), list) else [])
+        ]}, allowed) if gateways and not gateway_conflict else {}
+        identity_conflict = identity and not event_conflict and event.get("identity_validated") is True and any(
+                event.get(key) and str(event[key]).lower() != str(identity[key]).lower()
+                for key in ("entra_tenant_id", "entra_object_id", "validated_application_id", "requester_kind"))
+        if identity_conflict:
+            identity = {}
+        requester_payload = {**event, **identity}
+        if scope == str(event.get("foundry_resource_id", "")).lower():
+            requester_payload.update(foundry_resource_id=scope, target_validated=True)
+        else:
+            requester_payload["gateway_resource_id"] = scope
+        if identity_conflict or (event_conflict and not identity):
+            requester_payload.update(identity_validated=False)
+        requester = requester_identity(requester_payload)
+        code = gateway.get("ResponseCode")
+        outcome = event.get("outcome", "") if not event_conflict else ""
+        status = ("unknown" if gateway_conflict
+                  else "error" if (isinstance(code, int) and code >= 400) or gateway.get("IsRequestSuccess") is False
+                  else outcome if outcome in ("success", "error", "incomplete", "cancelled")
+                  else "success" if isinstance(code, int) and 200 <= code <= 299 else "unknown")
+        known = not conflict and (code is None or 200 <= code <= 299) and (
+            event_known if event else native_known)
+        inputs, outputs, total = ((event.get("input_tokens"), event.get("output_tokens"), event.get("total_tokens"))
+                                  if event else next(iter(variants))[:3] if native_known else (None, None, None))
+        result.append({
+            "TimeGenerated": gateway.get("TimeGenerated") or event.get("observed_at") or native.get("TimeGenerated"),
+            "CorrelationId": correlation, "MeteringScope": scope,
+            "Source": "Foundry" if not native and not gateway and not event.get("gateway_resource_id") else "Gateway",
+            "ApiId": str(gateway.get("ApiId", "")).lower(),
+            "RequestStatus": status, "ResponseCode": code, "Outcome": outcome or status,
+            "Attempt": event.get("attempt") if _token(event.get("attempt")) and event["attempt"] > 0 else None,
+            "HasEvent": bool(event), "HasNative": bool(native), "HasGatewayIdentity": bool(identity),
+            "Requester": requester["label"], "RequesterKind": requester["kind"],
+            "ValidatedApplication": requester_payload.get("validated_application_id", "")
+                if requester["kind"] != "unknown" else "",
+            "Deployment": native.get("DeploymentName") or event.get("deployment") or "Unknown",
+            "InputTokens": inputs if known else None, "OutputTokens": outputs if known else None,
+            "TotalTokens": total if known else None,
+            "CachedInputTokens": event.get("cached_input_tokens") if known else None,
+            "ProviderRequestId": event.get("provider_request_id") or native.get("RequestId") or "",
+            "ProviderUsage": _provider_usage(event.get("provider_usage")) if not event_conflict else {},
+        })
+    return result
+
+
 def requester_identity(payload):
     """Resolve trusted metadata only; never infer a person from application ownership."""
     scope = _scope(payload)
@@ -334,7 +510,8 @@ def _estimate_cost(payload, config):
                "foundry_resource_id": "Unknown" if target_conflict else producer_target or mapped_target or "Unknown"}
     if target_conflict:
         return {**missing, "status": "Conflicting Foundry target"}
-    if payload.get("schema") != SCHEMA or payload.get("usage_complete") is not True:
+    if (payload.get("schema") != SCHEMA or payload.get("usage_complete") is not True
+            or payload.get("phase", "") not in ("", "end") or payload.get("outcome", "") not in ("", "success")):
         return {**missing, "status": "Incomplete usage"}
     if payload.get("text_only") is not True or payload.get("api_kind") not in ("chat", "responses"):
         return {**missing, "status": "Unsupported meter"}
@@ -379,6 +556,8 @@ def summarize_requesters(payloads, configuration):
     config = validate_config(configuration)
     correlations = {}
     for payload in payloads:
+        if payload.get("schema") != SCHEMA or payload.get("phase", "") not in ("", "end"):
+            continue
         key = (_scope(payload), payload["correlation_id"].lower())
         correlations.setdefault(key, {})[json.dumps(payload, sort_keys=True)] = payload
     leaves = {}
@@ -467,6 +646,17 @@ union RequesterNodes, FoundryNodes, DeploymentNodes, (
 """)
 
 
+def _request_audit_query():
+    return """Usage
+| project TimeGenerated, CorrelationId, Source, TelemetryResourceId, GatewayResourceId, ApiId,
+    ValidatedApplication, Requester, RequesterKind, RequestStatus, ResponseCode,
+    Deployment, Model, ApiKind, InputTokens, OutputTokens, CachedInputTokens,
+    Outcome, Attempt, ProviderRequestId, ProviderUsage, PricingStatus
+| order by TimeGenerated desc
+| take 500
+"""
+
+
 def build_workbook(configuration=None):
     config = validate_config(EMPTY_CONFIG if configuration is None else configuration)
     query = (HERE / "ai-gateway-finops.kql").read_text(encoding="utf-8")
@@ -534,23 +724,47 @@ def build_workbook(configuration=None):
         "the metadata producer, import steps and rate configuration. Empty results: check the time "
         "range, selected workspace, collection, RBAC and private-network access. This workbook "
         "does not turn on diagnostics or change gateway policies."
+        "\n\nThe optional **gatewayApis** allowlist includes all observed requests to those exact gateway/API "
+        "pairs, including authentication and backend failures. Only matching validated server identity traces "
+        "are attributed; authentication failures remain Unknown. These identity records never supply tokens "
+        "or establish pricing completeness. NativeIdentityRequests and TrustedAppEvents are separate. "
+        "The request audit shows at most 500 recent correlations; summary counts use all observations. "
+        "ProviderUsage is a numeric allowlist for unsupported embeddings/audio meters, not priced text usage. "
+        "App admission rejections are listed separately because no upstream model request was sent. "
+        "Neither this report nor newly enabled collection reconstructs missing history."
     )
     sections = [
         ("requester-coverage", "Requester estimates — telemetry and attribution coverage", "table", """
 Usage
-| summarize ObservedRequests=count(), TrustedUsageEvents=countif(HasEvent),
+| summarize ObservedRequests=count(), TrustedAppEvents=countif(HasEvent),
+    NativeIdentityRequests=countif(NativeIdentityKnown),
     KnownRequesters=countif(RequesterKind != 'unknown'), KnownFoundryTargets=countif(FoundryResourceId != 'Unknown'),
     PricedRequests=countif(isnotnull(EstimatedCost)), UnpricedRequests=countif(isnull(EstimatedCost)),
-    UnknownCategoryRequests=countif(isnotnull(EstimatedCost) and isnull(InputCost))
-| extend Status=case(TrustedUsageEvents == 0,
-        'Collection not configured: no trusted caller-usage events in this period. App/user costs are unavailable, not zero.',
-    KnownRequesters == 0, 'UNKNOWN REQUESTERS: trusted usage exists but no validated Entra or scoped pseudonym identity is present.',
+    UnknownCategoryRequests=countif(isnotnull(EstimatedCost) and isnull(InputCost)),
+    FailedRequests=countif(RequestStatus in ('error', 'authentication_failed')),
+    IncompleteRequests=countif(RequestStatus in ('incomplete', 'cancelled'))
+| extend Status=case(ObservedRequests == 0,
+        'Collection not configured or no observed requests in this period. Missing history and costs are unavailable, not zero.',
+    KnownRequesters == 0, 'UNKNOWN REQUESTERS: request observations exist but no validated Entra or scoped pseudonym identity is present.',
+    TrustedAppEvents == 0, 'IDENTITY-LINKED REQUESTS: native gateway identity is available; complete text/cache pricing evidence is not.',
     'INCOMPLETE OBSERVED ESTIMATES: only trusted unsampled completed supported usage with reviewed rates is priced; not billed user cost.'),
     DirectFoundryCoverage='Only explicit trusted direct-Foundry events; no claim to cover uninstrumented calls',
     IdentityCoverage='Cross-scope totals only for validated tenant/object/kind; pseudonyms remain scoped',
     TargetCoverage='Unknown remains unknown; no owner/deployer attribution or hostname-to-ARM inference',
     IgnoredUntrustedEvents=UntrustedEventCount
-| project Status, ObservedRequests, TrustedUsageEvents, KnownRequesters, PricedRequests
+| project Status, ObservedRequests, NativeIdentityRequests, TrustedAppEvents, KnownRequesters,
+    FailedRequests, IncompleteRequests, PricedRequests
+"""),
+        ("requester-audit", "Request audit — most recent 500 observed correlations; blanks are unknown", "table",
+         _request_audit_query()),
+        ("usage-request-audit", "Request audit — gateway and direct Foundry outcomes / attempts", "table",
+         _request_audit_query()),
+        ("admission-audit", "App admission rejections — no upstream model request; excluded from usage totals", "table", """
+Admissions
+| project TimeGenerated, TelemetryResourceId, CorrelationId, Source, Requester, RequestStatus,
+    Outcome, Attempt, UpstreamRequestSent
+| order by TimeGenerated desc
+| take 500
 """),
         ("requester-totals", "Requester TOTAL across observed Foundry resources and deployments — separate currencies", "table",
          _requester_rollup() + """
@@ -578,6 +792,9 @@ RequesterLeaves
 Usage
 | summarize ObservedRequests=count(), KnownUsage=countif(UsageKnown),
     WithNativeLogs=countif(HasNative), WithTrustedEvents=countif(HasEvent),
+    NativeIdentityRequests=countif(NativeIdentityKnown),
+    FailedRequests=countif(RequestStatus in ('error', 'authentication_failed')),
+    IncompleteRequests=countif(RequestStatus in ('incomplete', 'cancelled')),
     WithApplication=countif(Application != 'Unknown'), WithUser=countif(User != 'Unknown'),
     PricedRequests=countif(isnotnull(EstimatedCost)), UnknownUsage=countif(not(UsageKnown)),
     InputTokens=sum(InputTokens), OutputTokens=sum(OutputTokens), TotalTokens=sum(TotalTokens)
@@ -682,11 +899,11 @@ Usage
             }
     requester_note = {"type": 1, "name": "requester-note", "content": {"json":
         "### Requester costs\n"
-        "**Entra identity and model deployment** are shown below when trusted usage exists. "
+        "**Entra identity and model deployment** are shown below when trusted request metadata exists. "
         "User display names are not collected. Empty history means unavailable, not free. "
-        "Setup requires authenticated caller telemetry, approved identity mapping and reviewed rates."}}
+        "Identity-only and failed requests count as observations, not token usage or priced calls."}}
     items.append(group("requester-view", [
-        requester_note, queries["requester-coverage"], queries["requester-daily"],
+        requester_note, queries["requester-coverage"], queries["requester-audit"], queries["requester-daily"],
         group("requester-more", [queries[name] for name in (
             "requester-totals", "requester-hierarchy", "requester-daily-trend")],
               button="Show requester totals, hierarchy and trend"),
@@ -694,9 +911,9 @@ Usage
               button="Setup, identity and pricing details"),
     ], "Requester costs"))
     items.append(group("usage-view", [
-        queries["coverage"], queries["breakdown"],
+        queries["coverage"], queries["usage-request-audit"], queries["breakdown"],
         group("usage-more", [queries[name] for name in (
-            "cost-by-currency", "token-trend", "cost-trend", "gaps")],
+            "admission-audit", "cost-by-currency", "token-trend", "cost-trend", "gaps")],
               button="Show usage trends and attribution gaps"),
     ], "Usage details"))
     return {"version": "Notebook/1.0", "items": items, "fallbackResourceIds": ["Azure Monitor"], "isLocked": False}

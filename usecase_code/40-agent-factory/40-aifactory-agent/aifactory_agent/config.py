@@ -137,6 +137,23 @@ class TelemetrySettings(ClosedModel):
         return value
 
 
+class WorkloadPrincipal(ClosedModel):
+    """Operator-verified managed-identity metadata; never an authentication or authorization grant."""
+
+    tenant_id: UUID
+    object_id: UUID
+    client_id: UUID
+
+
+class UsageTrackingSettings(ClosedModel):
+    """Explicit opt-in to authenticated per-request Entra usage and durable audit."""
+
+    enabled: bool = False
+    foundry_resource_id: str | None = None
+    offline_storage_directory: Path = Path(".telemetry") / "usage"
+    workload_principal: WorkloadPrincipal | None = None
+
+
 AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
 # Reviewed public clients that may call this API for the same user, audience and delegated scope.
 # Adding an entry is a security review decision: it also needs Entra pre-authorization (browser_auth.py).
@@ -178,6 +195,7 @@ class Settings(ClosedModel):
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     teams_meetings: TeamsMeetingSettings = Field(default_factory=TeamsMeetingSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
+    usage_tracking: UsageTrackingSettings = Field(default_factory=UsageTrackingSettings)
     agent_name: str = Field(default="enterprise-scale-ai-factory", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9-]{1,62}$")
     agent_version: str | None = None
     agent_invocation: Literal["project_reference", "agent_endpoint"] = "project_reference"
@@ -187,6 +205,30 @@ class Settings(ClosedModel):
 
     @model_validator(mode="after")
     def valid_grants(self):
+        if self.usage_tracking.enabled:
+            target = self.usage_tracking.foundry_resource_id or ""
+            match = re.fullmatch(
+                r"/subscriptions/([0-9a-f-]{36})/resourceGroups/([A-Za-z0-9_.()-]{1,90})"
+                r"/providers/Microsoft.CognitiveServices/accounts/([A-Za-z0-9-]+)", target, re.I,
+            )
+            if not match or match[3].lower() != self.azure.foundry_account.lower():
+                raise ValueError("Usage tracking requires the exact configured Foundry account resource ID.")
+            UUID(match[1])
+            endpoint = urlsplit(self.azure.project_endpoint)
+            if (endpoint.hostname != f"{self.azure.foundry_account}.services.ai.azure.com".lower()
+                    or endpoint.path.rstrip("/") != f"/api/projects/{self.azure.foundry_project}"
+                    or endpoint.port not in (None, 443)):
+                raise ValueError("Usage tracking requires a verified account/project endpoint mapping.")
+            if not any((value or "").strip() for value in (
+                    self.azure.application_insights_connection_string, self.azure.application_insights_name)):
+                raise ValueError("Usage tracking requires an Application Insights connection string or deployment resource name.")
+            account = self.azure.foundry_account.lower()
+            hosts = {f"{account}.{suffix}" for suffix in (
+                "openai.azure.com", "services.ai.azure.com", "cognitiveservices.azure.com")}
+            if urlsplit(self.azure.openai_endpoint).hostname not in hosts:
+                raise ValueError("Usage tracking requires embeddings to use the configured Foundry account.")
+            if self.voice.enabled and self.voice.endpoint and urlsplit(self.voice.endpoint).hostname not in hosts:
+                raise ValueError("Usage tracking requires voice to use the configured Foundry account.")
         if self.teams_meetings.enabled and not self.voice.enabled:
             raise ValueError("Teams meeting participation requires the existing live voice relay.")
         if self.agent_invocation == "agent_endpoint" and self.agent_version is not None:
@@ -198,6 +240,7 @@ class Settings(ClosedModel):
         tenants = {s.tenant_id for s in self.scopes.values()}
         if len(tenants) != 1:
             raise ValueError("One tenant per deployment; deploy separately for another tenant.")
+        self.workload_identity()
         for grant in self.auth.grants:
             if any(key not in self.scopes for key in grant.scopes):
                 raise ValueError("An access grant references an unknown scope.")
@@ -213,6 +256,28 @@ class Settings(ClosedModel):
         if any(not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", key) for key in self.scopes):
             raise ValueError("Scope keys must be safe identifiers.")
         return self
+
+    def require_runtime_usage_sink(self) -> None:
+        """Packaging may resolve a named sink; a running producer may not defer it."""
+        if self.usage_tracking.enabled and not (self.azure.application_insights_connection_string or "").strip():
+            raise ValueError("Usage tracking requires a resolved Application Insights connection string at runtime.")
+
+    def workload_identity(self) -> WorkloadPrincipal | None:
+        binding = self.usage_tracking.workload_principal
+        if binding is None:
+            return None
+        if str(binding.tenant_id) != self.tenant_id:
+            raise ValueError("The workload identity tenant must match the configured deployment tenant.")
+        # Source operator configurations may carry deployment metadata, but never borrow its managed identity.
+        if self.azure.credential != "managed_identity":
+            return None
+        try:
+            client_id = UUID(self.azure.managed_identity_client_id or "")
+        except ValueError:
+            raise ValueError("A workload identity binding requires an explicit managed-identity client ID.") from None
+        if client_id != binding.client_id:
+            raise ValueError("The workload identity client ID must match the effective managed-identity credential.")
+        return binding
 
     @property
     def tenant_id(self) -> str:
@@ -245,3 +310,58 @@ def credential(settings: Settings):
     if settings.azure.credential == "cli":
         return AzureCliCredential(tenant_id=settings.tenant_id)
     return ManagedIdentityCredential(client_id=settings.azure.managed_identity_client_id)
+
+
+def configure_refresh_identity(path: str | Path, *, client_id: str, workload_principal_json: str | None = None) -> None:
+    """Replace app identity metadata with the job's explicit binding, or leave attribution unknown."""
+    selected = Path(path)
+    data = json.loads(selected.read_text(encoding="utf-8"))
+    try:
+        if data["azure"]["credential"] != "managed_identity":
+            raise ValueError
+        data["azure"]["managed_identity_client_id"] = str(UUID(client_id))
+        data.setdefault("usage_tracking", {})["workload_principal"] = (
+            json.loads(workload_principal_json) if workload_principal_json is not None else None
+        )
+        configured = Settings.model_validate(data)
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("Refresh workload identity configuration is invalid; existing configuration was not changed.") from None
+    selected.write_text(configured.model_dump_json(indent=2), encoding="utf-8")
+
+
+def _read_insights_resource(*args):
+    import shutil
+    import subprocess
+    executable = shutil.which("az")
+    if not executable:
+        raise RuntimeError("Azure CLI is required to resolve the configured Application Insights resource.")
+    try:
+        response = subprocess.run(
+            [executable, *args, "--output", "json", "--only-show-errors"],
+            check=True, capture_output=True, text=True, timeout=60,
+        )
+        return json.loads(response.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise RuntimeError("The configured Application Insights resource could not be resolved.") from None
+
+
+def resolve_application_insights(settings: Settings, *, resource_reader=None, refresh=False) -> Settings:
+    """Resolve the operator-selected resource without persisting or printing its connection string."""
+    azure = settings.azure
+    if azure.application_insights_name and (refresh or not (azure.application_insights_connection_string or "").strip()):
+        reader = resource_reader or _read_insights_resource
+        targets = {(str(scope.subscription_id), scope.resource_group) for scope in settings.scopes.values()}
+        if len(targets) != 1:
+            raise ValueError("Resolving Application Insights requires one explicitly configured deployment resource group.")
+        subscription, group = next(iter(targets))
+        monitoring = reader("resource", "show", "--subscription", subscription, "--resource-group", group,
+                            "--resource-type", "Microsoft.Insights/components",
+                            "--name", azure.application_insights_name, "--api-version", "2020-02-02")
+        connection = (monitoring.get("properties") or {}).get("ConnectionString")
+        if not isinstance(connection, str) or not connection.strip():
+            raise ValueError("Usage tracking requires a resolved Application Insights connection string at runtime.")
+        settings = settings.model_copy(update={"azure": azure.model_copy(update={
+            "application_insights_connection_string": connection,
+        })})
+    settings.require_runtime_usage_sink()
+    return settings
