@@ -17,6 +17,14 @@ from provider_repository_state import ado_job_name
 
 ORIGIN_FIELDS = ("provider", "repository", "run_id", "attempt", "commit", "ref")
 
+# A completed ancestor run may end red only because of its read-only Complete waiter (aif-199 run 2701, 2026-12-01):
+# ADO abandons the hosted ObserveScenarioCompletion job after about 80 minutes ("We stopped hearing from agent"), and
+# a waiter fails when a later run in the chain fails. The waiter holds no Azure credentials, so its result proves
+# nothing about the ancestor's effect: every mutating job must still have succeeded and carry the native finalization
+# proof, and the waiter must be terminal once the run is.
+GHA_TERMINAL = ("success", "failure", "cancelled", "timed_out")
+ADO_TERMINAL = ("succeeded", "partiallySucceeded", "failed", "canceled", "abandoned", "skipped")
+
 
 def _record(record):
     require(isinstance(record, dict) and record.get("schema") == 1, "ancestor-operation-required")
@@ -100,7 +108,7 @@ def _github(record, origin, proof, request):
             and run.get("repository", {}).get("full_name") == origin["repository"]
             and run.get("event") == "workflow_dispatch" and run.get("path") == ".github/workflows/pipelines-only-gha.yml"
             and (run.get("status") == "in_progress" and run.get("conclusion") is None
-                 or run.get("status") == "completed" and run.get("conclusion") == "success"),
+                 or run.get("status") == "completed" and run.get("conclusion") in GHA_TERMINAL),
             "ancestor-provider-run-mismatch")
     page = _get(request, "gha", base + "/jobs?filter=latest&per_page=100")
     jobs = page.get("jobs")
@@ -124,7 +132,7 @@ def _github(record, origin, proof, request):
     require("self-hosted" not in waiter.get("labels", [])
             and (run["status"] != "completed" or waiter.get("status") == "completed")
             and (waiter.get("status") in ("queued", "in_progress") and waiter.get("conclusion") is None
-                 or waiter.get("status") == "completed" and waiter.get("conclusion") == "success"),
+                 or waiter.get("status") == "completed" and waiter.get("conclusion") in GHA_TERMINAL),
             "ancestor-readonly-completion-required")
     return run
 
@@ -138,7 +146,7 @@ def _ado(record, origin, proof, request):
             and run.get("sourceBranch") == origin["ref"] and run.get("repository", {}).get("url") == origin["repository"]
             and run.get("repository", {}).get("type") == "TfsGit"
             and (run.get("status") == "inProgress" and run.get("result") is None
-                 or run.get("status") == "completed" and run.get("result") == "succeeded"),
+                 or run.get("status") == "completed" and run.get("result") in ADO_TERMINAL),
             "ancestor-provider-run-mismatch")
     definition = run.get("definition", {})
     require(type(definition.get("id")) is int and type(definition.get("revision")) is int,
@@ -175,7 +183,7 @@ def _ado(record, origin, proof, request):
         else:
             require((run["status"] != "completed" or row.get("state") == "completed")
                     and (row.get("state") in ("pending", "inProgress") and row.get("result") is None
-                         or row.get("state") == "completed" and row.get("result") == "succeeded"),
+                         or row.get("state") == "completed" and row.get("result") in ADO_TERMINAL),
                     "ancestor-readonly-completion-required")
     by_name = {ado_job_name(row): row for row in jobs}
     require(by_name["FinalizeReviewedOperation"]["id"] == proof.get("job_id")
@@ -187,8 +195,9 @@ def _ado(record, origin, proof, request):
 def assert_finalized_run(record, *, state, request):
     """Prove native finalization/release and terminal-success mutating provider jobs.
 
-    The only permitted live work is the fixed hosted Complete waiter. This also
-    accepts an entirely successful terminal workflow; never failed/cancelled runs.
+    The only permitted live work is the fixed hosted Complete waiter. A terminal
+    run is accepted when every mutating job succeeded, whatever its read-only
+    Complete waiter ended with; a failed or cancelled mutating job always blocks.
     """
     try:
         _record(record)
