@@ -886,8 +886,7 @@ class NativeReconciliationEvidence:
                 scope.lower() for scope in document["locks"]["scopes"]},
                 "reconciliation-completed-owned-resource-missing")
             facts = cls._resource_facts(key, body)
-            require(body.get("properties", {}).get("provisioningState") in (None, "Succeeded"),
-                    "reconciliation-completed-resource-not-succeeded")
+            require(fl.resource_provisioned(body), "reconciliation-completed-resource-not-succeeded")
             owner = fl.verified_receipt_owner(receipts, {
                 "run_id": document["run_id"], "receipt_hash": fl.digest(worker)},
                 key, fl.resource_digest(body), cache, drift=outcome["diagnostic_drift"])
@@ -961,8 +960,7 @@ class NativeReconciliationEvidence:
             for section in ("groups", "resources"):
                 for key, metadata in sorted(closure[section].items()):
                     body = bodies[key]
-                    require(body.get("properties", {}).get("provisioningState") in (
-                        None, "Succeeded", "Failed", "Canceled"), "reconciliation-resource-not-terminal")
+                    require(fl.resource_terminal(body), "reconciliation-resource-not-terminal")
                     tags = {name.lower(): value for name, value in (body.get("tags") or {}).items()}
                     owner = {name: tags[tag] for name, tag in fl.TAG_KEYS.items() if tag in tags}
                     item = {"id": key, "present": True, "metadata": copy.deepcopy(metadata),

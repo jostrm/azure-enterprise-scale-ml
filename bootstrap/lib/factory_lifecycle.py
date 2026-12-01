@@ -569,6 +569,12 @@ def resource_provisioned(body):
     return state is None or str(state).lower() == "succeeded"
 
 
+def resource_terminal(body):
+    """No provisioningState, or Succeeded/Failed/Canceled in any casing (AI Search "succeeded", aif-170 run 2708)."""
+    state = (body.get("properties") or {}).get("provisioningState") if isinstance(body, dict) else None
+    return state is None or str(state).lower() in ("succeeded", "failed", "canceled")
+
+
 def resource_digest(body, kind=None):
     return digest(fingerprint_body(body, kind))
 
@@ -3426,9 +3432,7 @@ def verify_full_inventory(cloud, document, removed_groups=(), removed_resources=
         require(managed <= approved_groups,
                 "implicit-managed-group-not-authorized")
         cascades.setdefault(arm_scope(key), set()).update(managed)
-        provisioning = (bodies[key].get("properties") or {}).get("provisioningState")
-        require(provisioning is None or provisioning in ("Succeeded", "Failed", "Canceled"),
-                "active-or-unknown-resource-operation")
+        require(resource_terminal(bodies[key]), "active-or-unknown-resource-operation")
         require(cross_group_references(bodies[key], arm_scope(key)) <= {value.lower() for value in item["depends_on"]},
                 "undeclared-cross-group-resource-dependency")
         verify_fingerprint(item, bodies[key], {"etag": closure["resources"][key]["etag"]})
