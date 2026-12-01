@@ -13,7 +13,7 @@ both. Expand a section for the overview or implementation details.
 
 | Usage model | What the team uses | Who manages it |
 |---|---|---|
-| **Build your own AI solution** | A project-owned Foundry landing zone for agents, model deployments and optional supporting services. | The project team manages its solution within the factory's governance and networking model. |
+| **Your full-stack landingzone with own Foundry** | A project-owned Foundry landing zone for agents, model deployments and optional supporting services. | The project team manages its solution within the factory's governance and networking model. |
 | **Consume a model endpoint** | A shared gateway API backed by centrally managed Foundry / Azure OpenAI model deployments; no team-owned Foundry is required just to consume that API. | The platform team manages gateway routing, backend capacity and shared access controls. |
 
 These are **usage models, not competing factories**. The same factory automation
