@@ -25,6 +25,10 @@ sources:
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/foundry_billing.py
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/gateway_telemetry.py
   - usecase_code/40-agent-factory/40-aifactory-agent/aifactory_agent/model_usage.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/aifactory_agent/config.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/deploy.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/infra/refresh.bicep
+  - usecase_code/40-agent-factory/40-aifactory-agent/infra/bootstrap.sh
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai-gateway-finops.kql
   - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai-gateway-finops.workbook.json
   - environment_setup/aifactory/bicep/scripts/deploy-aifactory-dashboard.py
@@ -42,6 +46,7 @@ tests:
   - environment_setup/unit-tests/test-bicep/test_foundry_billing.py
   - environment_setup/unit-tests/test-bicep/test_gateway_telemetry.py
   - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_model_usage.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_workload_usage_identity.py
   - environment_setup/unit-tests/test-bicep/test_aifactory_dashboard.py
   - environment_setup/unit-tests/test-bicep/test_dashboard_only.py
 graph_symbols:
@@ -50,7 +55,7 @@ graph_symbols:
   - environment_setup/aifactory/bicep/scripts/apim-gateway-deployment.py::function:review_plan
   - environment_setup/aifactory/bicep/scripts/apim_gateway_config.py::function:validate_config
   - environment_setup/aifactory/bicep/scripts/apim_gateway_config.py::function:load_config
-reviewed_source: '1f76c0a0 + managed APIM provisioning working tree; observed 2026-10-21'
+reviewed_source: 'fd844870 + refresh binding persistence working tree; observed 2026-12-02'
 ---
 # AI gateway: reviewed APIM runner and managed provisioning
 
@@ -228,3 +233,25 @@ body/header payloads and an identity trace on the accepted request. Authenticate
 Agent calls produced identity-linked embedding and Responses events with token
 usage and cached-input details. These observations establish those tested paths,
 not universal coverage of callers bypassing both the gateway and instrumented app.
+
+### Refresh-job workload binding persistence
+
+The standard Agent deployer discloses refresh identity binding in its plan and
+passes `usage_tracking.enabled` to `refresh.bicep` as `bindWorkloadIdentity`.
+That template parameter defaults to `false` for direct callers. When enabled,
+the job environment includes `AIFACTORY_WORKLOAD_PRINCIPAL` as JSON with
+`tenant_id`, `object_id` and `client_id` read from the same ARM managed identity
+attached to the refresh job and selected by `AZURE_CLIENT_ID`. No app principal
+or caller-supplied identity metadata is copied into that binding.
+
+Every standard deployment re-materializes this job-specific binding, so a later
+deployment with usage tracking still enabled does not erase it. An explicit
+opt-out omits the environment variable. The existing bootstrap then clears the
+app's packaged binding rather than misattributing refresh work to the app.
+With a binding present, the existing configuration validator requires the
+deployment tenant and effective managed-identity client ID to match. Invalid
+metadata fails before rewriting runtime configuration.
+
+This is a source-only persistence correction, not a rollout or proof of a
+scheduled execution. It changes no role assignments, authentication grants,
+FinOps producer files or foreground caller-attribution behavior.

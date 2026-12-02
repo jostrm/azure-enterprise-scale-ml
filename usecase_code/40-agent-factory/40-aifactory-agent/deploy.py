@@ -215,6 +215,7 @@ def main():
             "image": IMAGE, "network_changes": False,
             "identity_permissions": identity_permissions(settings),
             "refresh_job": {"schedule_utc": args.refresh_schedule, "source": "approved immutable repository snapshot",
+                            "bind_workload_identity": settings.usage_tracking.enabled,
                             "permissions": ["Search schema read/documents write", "Owned Blob state", "Embeddings"]},
             "entra_changes": False, "factory_api_host": False,
             "application_scale": application_scale_parameters(settings),
@@ -276,6 +277,7 @@ def main():
         "storageAccount": names["storageName"], "storageContainer": names["storageContainer"],
         "bundleBlob": blob_name, "bundleSha256": result["sha256"],
         "bootstrapCommand": parameters["bootstrapCommand"], "schedule": args.refresh_schedule,
+        "bindWorkloadIdentity": settings.usage_tracking.enabled,
     }
     refresh_file = BASE / ".build" / "refresh.parameters.json"
     refresh_file.write_text(json.dumps({

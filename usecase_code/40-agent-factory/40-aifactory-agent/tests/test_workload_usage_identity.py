@@ -1,6 +1,8 @@
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -169,3 +171,115 @@ def test_bundle_revalidates_binding_against_packaged_runtime_client_id(tracked, 
     with pytest.raises(ValidationError, match="workload identity client ID"):
         deploy.package(settings, JOB_CLIENT, destination)
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("apply", [False, True])
+def test_standard_deployment_persists_refresh_binding_opt_in(
+    tracked, tmp_path, monkeypatch, capsys, enabled, apply,
+):
+    data = bound_data(tracked)
+    data["usage_tracking"]["enabled"] = enabled
+    data["voice"]["enabled"] = False
+    settings = Settings.model_validate(data)
+    (tmp_path / ".build").mkdir()
+    (tmp_path / "infra").mkdir()
+    bootstrap = (COMPONENT / "infra/bootstrap.sh").read_text(encoding="utf-8")
+    (tmp_path / "infra/bootstrap.sh").write_text(bootstrap, encoding="utf-8")
+    result = {"sha256": "a" * 64, "bytes": 42}
+    service = MagicMock()
+    service.__enter__.return_value = service
+    blob = service.get_blob_client.return_value
+    blob.get_blob_properties.return_value = SimpleNamespace(
+        metadata={"sha256": result["sha256"]}, size=result["bytes"],
+    )
+    blob_factory = Mock(return_value=service)
+    package = Mock(return_value=result)
+    writes = []
+    refresh_parameters = []
+    reads = []
+
+    def fake_az(*args):
+        if args[:2] == ("resource", "show"):
+            reads.append(args)
+            return {"properties": {"vnetConfiguration": {"internal": True}}}
+        if args[:2] == ("resource", "list"):
+            return []
+        assert args[:3] == ("deployment", "group", "create")
+        name = args[args.index("--name") + 1]
+        assert name in {"aifactory-agent-identity", "aifactory-agent-app", "aifactory-agent-refresh"}
+        writes.append(name)
+        if name == "aifactory-agent-refresh":
+            parameter_file = args[args.index("--parameters") + 1]
+            assert parameter_file.startswith("@")
+            refresh_parameters.append(json.loads(Path(parameter_file[1:]).read_text())["parameters"])
+        return {"properties": {
+            "provisioningState": "Succeeded",
+            "outputs": {"clientId": {"value": APP_CLIENT}},
+        }}
+
+    monkeypatch.setattr(deploy, "BASE", tmp_path)
+    monkeypatch.setattr(deploy, "load_settings", lambda _: settings)
+    monkeypatch.setattr(deploy, "az", fake_az)
+    monkeypatch.setattr(deploy, "package", package)
+    monkeypatch.setattr(deploy, "BlobServiceClient", blob_factory)
+    monkeypatch.setattr(deploy, "credential", Mock(return_value=object()))
+    monkeypatch.setattr(deploy.subprocess, "run", Mock(side_effect=AssertionError("No Azure commands")))
+    monkeypatch.setattr("sys.argv", [
+        "deploy.py", "--config", "unused.json", "--environment", "private-env",
+        "--refresh-identity-name", "mi-distinct-refresh",
+        *(["--apply"] if apply else []),
+    ])
+    for _ in range(2):
+        deploy.main()
+        output = json.loads(capsys.readouterr().out)
+        plan = output["plan"] if apply else output
+        assert plan["refresh_job"]["bind_workload_identity"] is enabled
+        if apply:
+            parameters = refresh_parameters[-1]
+            assert parameters["bindWorkloadIdentity"] == {"value": enabled}
+            assert parameters["identityName"] == {"value": "mi-distinct-refresh"}
+            assert parameters["bootstrapCommand"] == {"value": bootstrap}
+            assert APP_OBJECT not in json.dumps(parameters)
+            assert APP_CLIENT not in json.dumps(parameters)
+    assert len(reads) == 2
+    if apply:
+        assert writes == ["aifactory-agent-identity", "aifactory-agent-app", "aifactory-agent-refresh"] * 2
+        assert refresh_parameters[0] == refresh_parameters[1]
+        assert package.call_count == blob_factory.call_count == 2
+        blob.upload_blob.assert_not_called()
+    else:
+        assert not writes
+        package.assert_not_called()
+        blob_factory.assert_not_called()
+
+
+def test_refresh_template_binds_only_its_attached_arm_identity_when_opted_in():
+    source = (COMPONENT / "infra/refresh.bicep").read_text(encoding="utf-8")
+    assert "param bindWorkloadIdentity bool = false" in source
+    job = source.split("resource job ", 1)[1]
+    assert "userAssignedIdentities: { '${identity.id}': {} }" in job
+    assert "{ name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }" in job
+    assert "env: concat([" in job
+    binding = re.search(
+        r"bindWorkloadIdentity \? \[\{\s*name: 'AIFACTORY_WORKLOAD_PRINCIPAL'\s*"
+        r"value: string\(\{(.*?)\}\)\s*\}\] : \[\]\)",
+        job, re.S,
+    )
+    assert binding, "The default-disabled JSON binding must be included in the job environment"
+    assert dict(re.findall(r"(\w+): identity\.properties\.(\w+)", binding[1])) == {
+        "tenant_id": "tenantId", "object_id": "principalId", "client_id": "clientId",
+    }
+
+
+def test_refresh_repeated_bootstrap_preserves_the_explicit_job_binding(tracked, tmp_path):
+    path = tmp_path / "config.json"
+    original = json.dumps(bound_data(tracked))
+    binding = {"tenant_id": tracked.settings.tenant_id, "object_id": JOB_OBJECT, "client_id": JOB_CLIENT}
+    for _ in range(2):
+        path.write_text(original, encoding="utf-8")
+        config.configure_refresh_identity(path, client_id=JOB_CLIENT, workload_principal_json=json.dumps(binding))
+        settings = Settings.model_validate_json(path.read_text())
+        assert settings.workload_identity().model_dump(mode="json") == binding
+        assert settings.azure.managed_identity_client_id == JOB_CLIENT
+        assert APP_OBJECT not in path.read_text()

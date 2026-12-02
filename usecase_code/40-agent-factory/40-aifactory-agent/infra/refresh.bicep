@@ -14,6 +14,9 @@ param bundleSha256 string
 param bootstrapCommand string
 param schedule string = '0 3 * * *'
 
+@description('Bind usage attribution to this refresh job identity when usage_tracking.enabled is explicitly enabled.')
+param bindWorkloadIdentity bool = false
+
 resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
 }
@@ -101,7 +104,7 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
         image: image
         command: ['/bin/sh', '-c']
         args: [bootstrapCommand]
-        env: [
+        env: concat([
           { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
           { name: 'BUNDLE_ACCOUNT', value: storageAccount }
           { name: 'BUNDLE_CONTAINER', value: storageContainer }
@@ -110,7 +113,14 @@ resource job 'Microsoft.App/jobs@2025-01-01' = {
           { name: 'AGENT_COMMAND', value: 'ingest' }
           { name: 'PYTHONUNBUFFERED', value: '1' }
           { name: 'PIP_DISABLE_PIP_VERSION_CHECK', value: '1' }
-        ]
+        ], bindWorkloadIdentity ? [{
+          name: 'AIFACTORY_WORKLOAD_PRINCIPAL'
+          value: string({
+            tenant_id: identity.properties.tenantId
+            object_id: identity.properties.principalId
+            client_id: identity.properties.clientId
+          })
+        }] : [])
         resources: { cpu: json('0.5'), memory: '1Gi' }
       }]
     }
