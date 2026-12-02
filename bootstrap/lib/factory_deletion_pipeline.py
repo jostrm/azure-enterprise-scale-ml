@@ -104,11 +104,7 @@ def delete_condition(body):
 
 
 def manifest_bodies(bodies):
-    """The bodies a frozen manifest holds: a listed-only child's fingerprint body. Its body_hash is unchanged (the
-    fingerprint is idempotent) and a Log Analytics table drops its schema: aif-144 (2026-11-04 run5) froze 697 tables
-    into a 9.30 MB manifest against the protected worker's 8 MB."""
-    return {key: fl.fingerprint_body(body, fl.resource_type_from_id(key))
-            if fl.resource_type_from_id(key) in fl.LISTED_ONLY_CHILDREN else body for key, body in bodies.items()}
+    return fl.manifest_bodies(bodies)
 
 
 def platform_child(item):

@@ -28,28 +28,24 @@ import pipeline_project_network as project_network
 from pipeline_lifecycle_keyvault import CONTRACT as KEYVAULT_TRANSPORT, is_reference, validate_reference
 
 
-SECRET_KEYS = {"accesstoken", "clientsecret", "serviceprincipalsecret", "password", "adminpassword",
-               "adminpasswordvm", "personalaccesstoken", "pat", "authorization", "privatekey", "accountkey",
-               "connectionstring", "authclientsecret", "sastoken"}
+SECRET_KEYS = fl.SECRET_KEYS
 
 
 def no_secret_material(value):
+    """Durable state holds no secret: a secret-named value is empty, a Key Vault reference or a redacted digest."""
     if isinstance(value, dict):
         for key, child in value.items():
-            normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            sensitive = normalized in SECRET_KEYS or normalized.endswith(
-                ("password", "clientsecret", "accesstoken", "connectionstring", "accountkey", "privatekey"))
+            sensitive = fl.secret_key(key)
             if sensitive and is_reference(child):
                 validate_reference(child)
             else:
-                require(not sensitive or child in ("", None), "secret-material-in-durable-state")
+                require(not sensitive or child in ("", None) or fl.is_redacted(child), "secret-material-in-durable-state")
             no_secret_material(child)
     elif isinstance(value, list):
         for child in value:
             no_secret_material(child)
     elif isinstance(value, str):
-        require("-----BEGIN PRIVATE KEY-----" not in value and not re.search(
-            r"(?i)(?:SharedAccessSignature|AccountKey|sig)=[^;&\s]+", value), "secret-material-in-durable-state")
+        require(not fl.secret_string(value), "secret-material-in-durable-state")
 
 
 class RepositoryJournal:

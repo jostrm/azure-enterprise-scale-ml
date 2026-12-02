@@ -537,10 +537,60 @@ AUTO_UPGRADED_EXTENSION_PUBLISHERS = {
 }
 
 
+# A live ARM body can carry a value durable state must never hold (aif-159 run 2750, 2026-12-02, Scenario 4: the
+# project's Application Insights returns properties.ConnectionString, and Prepare stopped with
+# secret-material-in-durable-state). A frozen body keeps such a value as its digest. The fingerprint of the raw and the
+# redacted body is the same, so a changed value still counts. pipeline_lifecycle_adapters.no_secret_material refuses
+# every other secret in durable state.
+SECRET_KEYS = {"accesstoken", "clientsecret", "serviceprincipalsecret", "password", "adminpassword",
+               "adminpasswordvm", "personalaccesstoken", "pat", "authorization", "privatekey", "accountkey",
+               "connectionstring", "authclientsecret", "sastoken"}
+SECRET_KEY_SUFFIXES = ("password", "clientsecret", "accesstoken", "connectionstring", "accountkey", "privatekey")
+SECRET_STRING = re.compile(r"(?i)(?:SharedAccessSignature|AccountKey|sig)=[^;&\s]+")
+REDACTED_PREFIX = "redacted-sha256:"
+
+
+def secret_key(name):
+    normalized = re.sub(r"[^a-z0-9]", "", str(name).lower())
+    return normalized in SECRET_KEYS or normalized.endswith(SECRET_KEY_SUFFIXES)
+
+
+def is_redacted(value):
+    return isinstance(value, str) and value.startswith(REDACTED_PREFIX) and len(value) == len(REDACTED_PREFIX) + 64
+
+
+def secret_string(value):
+    return isinstance(value, str) and ("-----BEGIN PRIVATE KEY-----" in value or bool(SECRET_STRING.search(value)))
+
+
+def redact_secret_values(value):
+    """The value with each secret-named value and secret-looking string replaced by its digest; idempotent."""
+    if isinstance(value, dict):
+        result = {}
+        for key, child in value.items():
+            keep = child in ("", None) or is_redacted(child) or (isinstance(child, dict) and set(child) == {"reference"})
+            result[key] = (REDACTED_PREFIX + digest(child) if secret_key(key) and not keep
+                           else redact_secret_values(child))
+        return result
+    if isinstance(value, list):
+        return [redact_secret_values(child) for child in value]
+    return REDACTED_PREFIX + digest(value) if secret_string(value) else value
+
+
+def manifest_bodies(bodies):
+    """The bodies a frozen manifest holds: secret values redacted, and a listed-only child's fingerprint body. Each
+    body_hash is unchanged (the fingerprint is idempotent and redaction-invariant), and a Log Analytics table drops its
+    schema: aif-144 (2026-11-04 run5) froze 697 tables into a 9.30 MB manifest against the protected worker's 8 MB."""
+    return {key: fingerprint_body(body, resource_type_from_id(key))
+            if resource_type_from_id(key) in LISTED_ONLY_CHILDREN else redact_secret_values(body)
+            for key, body in bodies.items()}
+
+
 def fingerprint_body(body, kind=None):
-    """The part of an ARM resource body a review fingerprints: everything except VOLATILE_FIELDS."""
+    """The part of an ARM resource body a review fingerprints: everything except VOLATILE_FIELDS, secrets as digests."""
     if not isinstance(body, dict):
         return body
+    body = redact_secret_values(body)
     kind = (kind or str(body.get("type") or "")).lower()
     properties = body.get("properties") if isinstance(body.get("properties"), dict) else {}
     if kind == "microsoft.compute/virtualmachines/extensions" and properties.get("publisher") == DEFENDER_EXTENSION_PUBLISHER:
@@ -3006,7 +3056,7 @@ def freeze_project_deletion(cloud, document, ownership_records):
               "revision": document["manifest_revision"], "project_resource_group": entries[project_group]["id"],
               "resource_groups": [entries[key] for key in sorted({*closure["groups"], *(s.lower() for s in absent)})],
               "resources": [entries[key] for key in sorted(closure["resources"])],
-              "closure": closure, "closure_hash": digest(closure), "bodies": bodies}
+              "closure": closure, "closure_hash": digest(closure), "bodies": manifest_bodies(bodies)}
     result["inventory_hash"] = digest(result["resources"])
     validate_project_deletion({**document, "deletion": result})
     for scope in scopes:
