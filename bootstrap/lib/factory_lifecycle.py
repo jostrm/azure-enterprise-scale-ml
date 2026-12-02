@@ -524,6 +524,10 @@ VOLATILE_FIELDS = {
         ("properties", "resultStatistics"), ("properties", "restoredLogs"), ("properties", "searchResults"),
         ("systemData",)),
 }
+# ARM ids and names are case-insensitive, and Microsoft re-cases a Log Analytics table's name centrally (aif-160 worker
+# 2733, 2026-12-02: ACSCallAutomationStreamingUsage became AcsCallAutomationStreamingUsage mid-run, every setting
+# unchanged, and the phase observation stopped). These kinds fingerprint their id and name in lower case.
+CASE_INSENSITIVE_IDENTITY = {"microsoft.operationalinsights/workspaces/tables"}
 DEFENDER_EXTENSION_PUBLISHER = "Microsoft.Azure.AzureDefenderForServers"
 # The Defender for Cloud compute baseline installs these with enableAutomaticUpgrade, so the platform upgrades them
 # (version, provisioning state) on its own schedule: like Defender's extension, only their identity counts.
@@ -560,6 +564,8 @@ def fingerprint_body(body, kind=None):
         for parent in parents:
             if isinstance(parent, dict):
                 parent.pop(path[-1], None)
+    if kind in CASE_INSENSITIVE_IDENTITY:
+        result.update({field: result[field].lower() for field in ("id", "name") if isinstance(result.get(field), str)})
     return result
 
 
@@ -6456,6 +6462,10 @@ def observe_foundry_phase(cloud, document, phase, execution, previous, receipt, 
         expected_hash = expected.get(identifier, {}).get("body_hash")
         if not (identifier in written or identifier in created or identifier in side or current_hash == expected_hash):
             children = foundry_embedded_children(identifier, bodies[identifier], expected_hash, new)
+            if children is None:
+                print(json.dumps({"event": "foundry-phase-instance-changed", "phase": phase["id"],
+                                  "resource_id": identifier, "expected": expected_hash, "current": current_hash},
+                                 sort_keys=True), file=sys.stderr, flush=True)
             require(children is not None, "native-foundry-phase-instance-changed")
             embedded[identifier] = children
         require(identifier not in readiness or current_hash == readiness[identifier]["body_hash"],
