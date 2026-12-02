@@ -66,6 +66,44 @@ def _default_variables(source_root, spec):
     return values
 
 
+# A new project or scale set takes these from its own definition; every other setting comes from the factory.
+IDENTITY_KEYS = ("admin_aifactoryPrefixRG", "admin_location", "admin_locationSuffix", "admin_aifactorySuffixRG",
+                 "project_number_000", "tenantId", "dev_sub_id", "test_sub_id", "prod_sub_id")
+
+
+def inherited_variables(source_root, factory, settings, scale, project_number):
+    """Variables for a new project, or for the common phase of a scale set without projects.
+
+    The register keeps variables per project only. aif-161 run 2726 (2026-12-02, Scenario 2): the common plan of scale
+    set 002, which had no project yet, got only the factory's top-level settings and stopped at Prepare with
+    resolved-arm-parameter-required:inputKeyvault; a project drafted with upsert_project got the template defaults,
+    where the seed Key Vault, build agent pool and admin secret ids are empty. Both now start from an existing project
+    of the factory (one placed in the same environment first, then the lowest number) and take the new scale set's or
+    project's identity and network by the template rules. A factory without project variables gets the template
+    defaults. project_number None keeps the reference project's number (a common-only phase deploys no project).
+    """
+    inputs.require(settings["factory"].get("network_mode") in ("private", "hybrid", "public"),
+                   "explicit-factory-network-mode-required")
+    spec = {"prefix": factory["prefix"], "region": factory["region"],
+            "region_short": factory.get("region_short_name") or "", "tenant": scale["tenant_id"],
+            "subscription": scale["subscription_id"], "environment": scale["environment"],
+            "scale_set": scale["suffix"], "project": project_number or "000", "cidr": scale["network"]["vnet_cidr"],
+            "version": factory["aifactory_version"], "network_mode": settings["factory"]["network_mode"]}
+    defaults = _default_variables(source_root, spec)
+    stored = settings.get("variables", {})
+    references = sorted((not any(place["environment"] == scale["environment"] for place in project["placements"]),
+                         project["number"], project["id"]) for project in factory["projects"] if project["id"] in stored)
+    if not references:
+        return defaults
+    values = copy.deepcopy(stored[references[0][2]])
+    keys = [key for key in IDENTITY_KEYS if (key != "project_number_000" or project_number)
+            and (key != "admin_locationSuffix" or spec["region_short"])]
+    keys += [key for key in aifactory_scaleset_config.subnet_plan(spec["cidr"]) if key != "cidr_selector"]
+    for section in ("dev", "stage_prod"):
+        values[section].update({key: defaults[section][key] for key in keys if key in defaults[section]})
+    return values
+
+
 def initial_document(source_root, spec, *, variables=None):
     required = {"factory", "prefix", "region", "region_short", "tenant", "subscription", "provider",
                 "environment", "scale_set", "project", "cidr", "max_projects", "version", "network_mode"}
@@ -169,14 +207,7 @@ def upsert_project(source_root, document, factory_key, environment, scale_set, p
         factory["projects"].append(project)
         config["projects"][project["id"]] = {"orchestrator": scale["orchestrator"]}
         if variables is None:
-            inputs.require(config["factory"].get("network_mode") in ("private", "hybrid", "public"),
-                           "explicit-factory-network-mode-required")
-            spec = {"prefix": factory["prefix"], "region": factory["region"],
-                    "region_short": factory["region_short_name"], "tenant": scale["tenant_id"],
-                    "subscription": scale["subscription_id"], "environment": environment,
-                    "scale_set": scale_set, "project": project_number, "cidr": scale["network"]["vnet_cidr"],
-                    "version": factory["aifactory_version"], "network_mode": config["factory"]["network_mode"]}
-            variables = _default_variables(source_root, spec)
+            variables = inherited_variables(source_root, factory, config, scale, project_number)
     config["variables"][project["id"]] = copy.deepcopy(variables)
     inputs.validate_register(updated)
     return updated

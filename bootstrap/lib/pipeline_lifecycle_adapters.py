@@ -20,6 +20,7 @@ from uuid import uuid4
 import factory_enrollment
 import factory_lifecycle as fl
 import github_host
+import pipeline_configuration
 import provider_repository_state
 from pipeline_lifecycle import PipelineError, LifecycleService, bound_plan, digest, identifier, require
 from pipeline_lifecycle_parameters import parameters
@@ -388,6 +389,13 @@ class NativePlanner:
         if common and projects:
             base.update(snapshot["variables"][projects[0]["id"]]["dev"])
             base.update(snapshot["variables"][projects[0]["id"]][section])
+        elif common:
+            # A scale set without projects (Scenario 2) takes the factory's own settings with its identity and
+            # network (aif-161 run 2726: its common plan had no seed Key Vault).
+            inherited = pipeline_configuration.inherited_variables(
+                self.source_root, snapshot["factory"], settings, scale, None)
+            base.update(inherited["dev"])
+            base.update(inherited[section])
         base.update(dev_test_prod="test" if scale["environment"] == "stage" else scale["environment"],
                     dev_test_prod_sub_id=scale["subscription_id"],
                     deployment_random_value=parameter_run["run_id"].replace("-", "")[:10])
