@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import re
+import zlib
 from urllib.parse import quote, unquote, urlsplit
 
 
@@ -22,6 +23,15 @@ WARNING = "Bypassing lock, due to issues, dont do parallell updates on same AI F
 HUB_WARNING = "Do not make concurrent changes to a shared hub, including from other repositories; repository claims do not provide global exclusion."
 # aif-134 (2026-10-27): bootstrap_final_closure alone made state.json 6.4 MB; PROJECT closures add more.
 MAX_BYTES = 32 * 1024 * 1024
+# Azure DevOps refuses a push request above 26,214,400 bytes ("The maximum request size of 26214400 bytes was
+# exceeded", probed 2026-12-02); aif-162 run 2715 stopped there after its project worker left a 20.2 MB plain
+# state.json. A state above COMPRESS_ABOVE_BYTES is stored as a zlib+base64 envelope (that state: 2.2 MB); smaller
+# states stay plain, readable JSON. Readers accept both forms. MAX_BYTES bounds the stored blob, MAX_STATE_BYTES the
+# inflated state.
+ADO_PUSH_MAX_BYTES = 26214400
+COMPRESS_ABOVE_BYTES = 8 * 1024 * 1024
+MAX_STATE_BYTES = 256 * 1024 * 1024
+ENVELOPE_ENCODING = "zlib+base64"
 # Doubled 2026-10-27 (pinned in test_time_budgets.py): restarts of a moving-ref snapshot read.
 STATE_READ_ATTEMPTS = 6
 
@@ -59,6 +69,15 @@ def canonical(value):
 
 def git_blob_id(raw):
     return hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+
+
+def encode(value):
+    """The exact bytes stored as state.json: canonical JSON, or a zlib+base64 envelope above COMPRESS_ABOVE_BYTES."""
+    raw = canonical(value)
+    if len(raw) <= COMPRESS_ABOVE_BYTES:
+        return raw
+    return canonical({"schema": 1, "encoding": ENVELOPE_ENCODING,
+                      "state": base64.b64encode(zlib.compress(raw, 9)).decode("ascii")})
 
 
 def coordinates(repository):
@@ -161,22 +180,39 @@ class ProviderState:
             raw = canonical(stored) if isinstance(stored, dict) else b""
             self.require(git_blob_id(raw) == blob, "single-writer-state-json-invalid")
         self.require(len(raw) <= MAX_BYTES, "single-writer-state-too-large")
-        try:
-            def unique(pairs):
-                result = {}
-                for key, value in pairs:
-                    self.require(key not in result, "single-writer-state-duplicate-key")
-                    result[key] = value
-                return result
-            value = json.loads(raw, object_pairs_hook=unique)
-        except (ValueError, UnicodeError):
-            raise self.error("single-writer-state-json-invalid") from None
+        value = self._parse(raw)
+        if isinstance(value, dict) and set(value) == {"schema", "encoding", "state"}:
+            value = self._parse(self._inflate(value))
         self.require(isinstance(value, dict) and set(value) == {"schema", "repository", "enrollment", "active", "records"}
                      and value["schema"] == 1 and value["repository"] == self.route["repository"]
                      and isinstance(value["records"], dict), "single-writer-state-invalid")
         if self.head() != head:
             return None
         return head, value
+
+    def _parse(self, raw):
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                self.require(key not in result, "single-writer-state-duplicate-key")
+                result[key] = value
+            return result
+        try:
+            return json.loads(raw, object_pairs_hook=unique)
+        except (ValueError, UnicodeError):
+            raise self.error("single-writer-state-json-invalid") from None
+
+    def _inflate(self, envelope):
+        self.require(envelope["schema"] == 1 and envelope["encoding"] == ENVELOPE_ENCODING
+                     and isinstance(envelope["state"], str), "single-writer-state-encoding-invalid")
+        try:
+            inflater = zlib.decompressobj()
+            raw = inflater.decompress(base64.b64decode(envelope["state"], validate=True), MAX_STATE_BYTES + 1)
+        except (ValueError, zlib.error):
+            raise self.error("single-writer-state-encoding-invalid") from None
+        self.require(len(raw) <= MAX_STATE_BYTES and not inflater.unconsumed_tail, "single-writer-state-too-large")
+        self.require(inflater.eof and not inflater.unused_data, "single-writer-state-encoding-invalid")
+        return raw
 
     def empty(self):
         return {"schema": 1, "repository": self.route["repository"], "enrollment": None,
@@ -185,14 +221,22 @@ class ProviderState:
     def replace(self, expected, value):
         """One attempt only. Lost response/CAS conflict requires reconciliation."""
         self.require(not self.write_failed, "single-writer-write-reconciliation-required")
+        raw = encode(value)
+        # Bounded before anything is sent, so a state that cannot be stored names itself instead of a provider 400.
+        self.require(len(raw) <= MAX_BYTES, "single-writer-state-too-large")
+        push = None
+        if self.route["kind"] != "gha":
+            push = {"refUpdates": [{"name": STATE_REF, "oldObjectId": expected or "0" * 40}],
+                    "commits": [{"comment": "AI Factory operational state", "changes": [{
+                        "changeType": "edit" if expected else "add", "item": {"path": "/state.json"},
+                        "newContent": {"content": raw.decode("utf-8"), "contentType": "rawtext"}}]}]}
+            self.require(len(canonical(push)) <= ADO_PUSH_MAX_BYTES, "single-writer-state-too-large")
         self.write_failed = True
-        result = self._replace(expected, value)
+        result = self._replace(expected, value, raw, push)
         self.write_failed = False
         return result
 
-    def _replace(self, expected, value):
-        raw = canonical(value)
-        self.require(len(raw) <= MAX_BYTES, "single-writer-state-too-large")
+    def _replace(self, expected, value, raw, push):
         self.private()
         self.require(self.head() == expected, "single-writer-state-cas-conflict")
         if self.route["kind"] == "gha":
@@ -212,11 +256,7 @@ class ProviderState:
                 self.request("PATCH", "/git/refs/" + STATE_REF.removeprefix("refs/"),
                              {"sha": head, "force": False})
         else:
-            _, _, pushed = self.request("POST", "/pushes", {
-                "refUpdates": [{"name": STATE_REF, "oldObjectId": expected or "0" * 40}],
-                "commits": [{"comment": "AI Factory operational state", "changes": [{
-                    "changeType": "edit" if expected else "add", "item": {"path": "/state.json"},
-                    "newContent": {"content": raw.decode("utf-8"), "contentType": "rawtext"}}]}]}, (201,))
+            _, _, pushed = self.request("POST", "/pushes", push, (201,))
             updates = pushed.get("refUpdates", [])
             self.require(len(updates) == 1 and updates[0].get("name") == STATE_REF,
                          "single-writer-state-write-unverified")
