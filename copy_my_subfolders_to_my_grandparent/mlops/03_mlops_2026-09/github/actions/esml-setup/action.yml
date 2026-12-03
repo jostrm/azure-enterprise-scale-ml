@@ -1,0 +1,44 @@
+name: ESML MLOps setup
+description: >-
+  Install the esml CLI from the accelerator at a pinned ref and sign in to Azure with the job environment's
+  workload identity. One place for every MLOps job (once and only once); run it after actions/checkout.
+inputs:
+  esml_ref:
+    description: Accelerator ref that holds esml-v2 (branch, tag or commit)
+    required: true
+  client_id:
+    description: The job environment's AZURE_CLIENT_ID
+    required: true
+  tenant_id:
+    description: The job environment's AZURE_TENANT_ID
+    required: true
+  subscription_id:
+    description: The job environment's AZURE_SUBSCRIPTION_ID
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check out esml-v2 and its engines (sparse)
+      uses: actions/checkout@v4
+      with:
+        repository: jostrm/azure-enterprise-scale-ml
+        ref: ${{ inputs.esml_ref }}
+        path: .esml
+        sparse-checkout: |
+          esml-v2
+          usecase_code/50-ml-model-factory/accelerator/src
+          usecase_code/50-ml-model-factory/user-config/model
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: pip
+        cache-dependency-path: .esml/esml-v2/pyproject.toml
+    - name: Install the esml CLI
+      shell: bash
+      run: python -m pip install --quiet "./.esml/esml-v2[train,storage]"
+    - name: Sign in to Azure (workload identity federation of this environment)
+      uses: azure/login@v2
+      with:
+        client-id: ${{ inputs.client_id }}
+        tenant-id: ${{ inputs.tenant_id }}
+        subscription-id: ${{ inputs.subscription_id }}
