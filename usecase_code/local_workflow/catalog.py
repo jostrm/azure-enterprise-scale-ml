@@ -16,9 +16,9 @@ ROOTS = {
 }
 
 MOVED_ROOTS = {
-    "esml-v2": "SDK/library and operator teaching examples; moving the package does not create an application entry.",
+    "esml-v2": "SDK/library with conditional offline operator examples; no application server.",
     "mcp": "MCP library/transport/deployment code; conditional operator samples driver covers the four actual scripts, not an invented HTTP application.",
-    "healthmodel": "Health-model library/infrastructure and operator examples; deployment and live health operations are not automatically launched.",
+    "healthmodel": "Health-model library/infrastructure with conditional operator samples; no automatic deployment or live health operations.",
     "copy_my_subfolders_to_my_grandparent": "Mutating bootstrap/copy teaching notebooks, not application leaves; never execute them automatically.",
 }
 
@@ -159,7 +159,7 @@ def build(root: Path) -> dict:
 
     if (root / "mcp/usecase_code").is_dir():
         add("mcp-operator-samples", "mcp/usecase_code", "MCP operator examples",
-            kind="mcp-samples", requirements="..", run=["mcp-samples"],
+            kind="mcp-samples", requirements="..", run=["mcp-samples"], python=">=3.11",
             source=["foundry_connection_plan.py", "foundry_readonly.py",
                     "read_only_client.py", "health_models.py", "../pyproject.toml"],
             notes="EntryScript explicitly selects one of four real source examples. The default is an offline "
@@ -169,6 +169,35 @@ def build(root: Path) -> dict:
                   "against the original stdio extension and closes that child; no HTTP Start/Stop is invented. "
                   "Use a reviewed full repository and separately installed shared agent dependencies for runtime "
                   "examples. Management access is not source-data permission.")
+
+    if (root / "healthmodel/usecase_code").is_dir():
+        add("healthmodel-operator-samples", "healthmodel/usecase_code", "Health Model operator examples",
+            kind="healthmodel-samples", requirements="..", run=["healthmodel-samples"], python=">=3.10",
+            source=["01_read_health.py", "02_alerts.py", "03_external_signals.py", "04_ai_triage.py",
+                   "05_mcp_tools.py", "06_multiple_models.py", "_common.py", "../pyproject.toml",
+                   "../tests/fixtures/test-env-resources.json"],
+            notes="Run defaults to the existing 06_multiple_models.py --demo with anonymized offline inventory. "
+                  "EntryScript selects read-only health/alert/tool observations, a local annotation preview, "
+                  "or explicitly billed AI triage. No apply, external URL probing, alert changes, deployment, "
+                  "or invented HTTP server. Live reads/triage require AllowAzure, separately approved identity "
+                  "and private networking; triage also requires the documented Foundry dependencies.")
+    if (root / "esml-v2/examples/app_layer").is_dir():
+        item = add("esml-operator-samples", "esml-v2/examples/app_layer", "ESML offline operator preparation",
+            kind="esml-samples", requirements="../..", run=["esml-samples"], python=">=3.10,<3.14",
+            source=["plan_azureml_scenarios.py", "azureml_rollout.py", "../../pyproject.toml"],
+            notes="Run compiles reviewed model scenarios through the existing offline AppLayer script. "
+                  "Alternatively select azureml_rollout.py for its prepare action only. No execute, submit, "
+                  "register, publish or deploy action is forwarded. Existing notebooks and imported "
+                  "composition helpers remain teaching content and are never executed by this driver.")
+        item["editable"] = False  # Native esml_build exposes wheel builds, not editable builds.
+    for name, reason in (
+        ("healthmodel", "Library, bicep, definitions, catalog and tests support its operator samples; not separate runnable application leaves."),
+        ("esml-v2", "SDK and imported AppLayer composition helpers support offline operator preparation and ML leaves. Original teaching notebooks are preserved, never automatically executed."),
+        ("mcp", "Library, runtime transports and deployment tooling support the four operator scripts; no inferred daemon."),
+        ("copy_my_subfolders_to_my_grandparent", "Mutating copy/bootstrap teaching notebooks, not application leaves; execute only through the separately reviewed bootstrap workflow."),
+    ):
+        if (root / name).is_dir():
+            exclusions.append({"path": name + " (non-entry helper surfaces)", "reason": reason})
 
     mlroot = root / "50-ml-model-factory"
     module_path = mlroot / "accelerator" / "src" / "ml_model_factory" / "usecases.py"
