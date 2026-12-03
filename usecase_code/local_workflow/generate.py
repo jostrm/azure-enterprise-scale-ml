@@ -8,7 +8,7 @@ from pathlib import Path
 from catalog import build
 
 
-RUNTIME_FILES = ("workflow.py", "process_control.py", "serve.py", "ml_render.py", "function_probe.py")
+RUNTIME_FILES = ("workflow.py", "process_control.py", "serve.py", "ml_render.py", "function_probe.py", "mcp_samples.py")
 
 
 def powershell(entry):
@@ -77,6 +77,8 @@ def cell(kind, text, index):
 
 def notebook(entry):
     scenario = entry.get("scenarios", [""])[0] if entry.get("scenarios") else ""
+    script_help = ("MCP: one of the four reviewed sample filenames below" if entry["kind"] == "mcp-samples"
+                   else "20 only: optional agent_05_fabric_data_agent.py")
     setup = (r"""`Setup` creates this leaf's `.venv` only. If there is no working notebook
 kernel, run `.\Start-Local.ps1 -Action Setup -AllowInstall -AllowWrite -Notebook
 -PythonExecutable '<correct-python.exe>'` first, then select that `.venv` interpreter."""
@@ -127,7 +129,7 @@ QUESTION = ""          # Cloud chat: approved question
 SCENARIO = {scenario!r}
 REMOTE_SCENARIO_PATH = ""  # Databricks workspace path; blank uses documented /Workspace/Shared path
 OUTPUT = None          # Explicit new local output directory; examples 48/49 require an external folder
-ENTRY_SCRIPT = ""      # 20 only: optional agent_05_fabric_data_agent.py
+ENTRY_SCRIPT = ""      # {script_help}
 PORT = 8765
 
 ENTRY_ID = {entry['id']!r}
@@ -162,6 +164,42 @@ def run(action):
     parts = [("markdown", intro), ("code", config),
              ("markdown", "## 1. Offline prerequisites and configuration inspection\nReports missing tools/source, parses entrypoint syntax and configuration without importing the application. This is **not** semantic validation or proof of permissions. No configuration is created and values are not printed."),
              ("code", 'run("Check")\nrun("Validate")')]
+    if entry["kind"] == "mcp-samples":
+        parts += [("markdown", r"""## Select the actual operator example
+Set ENTRY_SCRIPT to exactly one filename below. CONFIG_FILE is a reviewed JSON file
+containing only that example's explicit arguments. This driver does not create it or
+guess IDs. Native parsers remain authoritative for ID, endpoint and authorization checks.
+
+- `foundry_connection_plan.py` (default when ENTRY_SCRIPT is blank): offline plan only.
+  CONFIG_FILE requires `subscription_id`, `tenant_id`, `project_principal_id`,
+  `project_client_id`, `mcp_application_id`, `resource_group`, `foundry_account`,
+  `foundry_project`, `mcp_url`, `scope_key`. Optional: `connection_name`, `server_label`,
+  `service_name`, `existing_role_id`, and `allowed_tool` (array of exact approved read-only
+  tool names). Use real pre-existing reviewed IDs; there is no apply switch.
+- `foundry_readonly.py`: local configured preview, not model inference. CONFIG_FILE
+  requires `scope`, `object_id` (approved operator Entra UUID), and `repository_root`
+  (the full selected checkout). Set RUNTIME_FILE to the existing Factory agent config
+  and QUESTION to the reviewed question. This wrapper never adds `--live-read-only`;
+  paid inference is a separate explicit native CLI operation.
+- `read_only_client.py`: same CONFIG_FILE/RUNTIME_FILE as preview, no QUESTION.
+  Set ALLOW_AZURE for real authorized Factory API health/capability reads. The existing
+  MCP client owns and closes its stdio child; no daemon is left running.
+- `health_models.py`: same CONFIG_FILE/RUNTIME_FILE, additionally `expected_version`
+  with the exact API version you want to compare. Set ALLOW_AZURE for the API read.
+  The helper starts the actual stdio extension using the official MCP client, calls
+  only `health_api_version`, prints its observation and closes the session/child.
+  This tests version compatibility only, not Azure deployment readiness.
+
+The MCP package's local Setup does not install all shared agent dependencies. Review
+the MCP readme and install those explicitly into this same local .venv; do not merge
+other templates' environments. Runtime examples require the actual agent and SDK in
+repository_root. A copied MCP subtree alone is enough for the offline plan, not for
+agent-backed operations. No global installation, identity fallback or HTTP binding.
+
+Example PowerShell invocation after separately approved local Setup:
+`.\Start-Local.ps1 -Action Run -AllowWrite -EntryScript foundry_connection_plan.py
+-ConfigFile C:\approved\connection-plan.json`
+""")]
     if entry["kind"] in ("ml", "ml-root"):
         parts += [("markdown", f"""## Reviewed ML storage and workload identity
 This driver does not submit, upload or publish. Local OUTPUT is only a new render/preparation
