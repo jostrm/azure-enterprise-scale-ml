@@ -263,6 +263,14 @@ contracts do not prove deployed grants, private-network reachability or working
 cloud workloads. Existing deployments need their separately approved access
 reconciliation/bootstrap before project users can exercise the live workflows.
 
+Existing deployments can use `scripts/patch-project-access.sh` with their full
+`variables.json`: a read-only plan precedes explicit apply, using the existing
+`commonRGRbac.bicep` and, in groups-v1, the reviewed persona reconciler. The manual
+`infra-project-access.yaml` selects the original environment service connection.
+It does not enable registry admin authentication, redeploy services, migrate
+personas or infer missing runtime/storage configuration. Apply checks the actual
+ACR assignments after deployment; propagation failures remain explicit.
+
 ## Intended constraints
 
 Adoption requires the reviewed manifest and matching scripts/pipelines. Merely placing new groups in old arrays is not migration. Effective access also depends on inherited Azure assignments, nested Entra membership, existing credentials, workload identities and service-specific data permissions.
