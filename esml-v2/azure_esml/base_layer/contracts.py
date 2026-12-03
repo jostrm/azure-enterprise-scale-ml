@@ -97,6 +97,23 @@ class MLBackend(ABC):
         """
 
 
+class IModelRegistry(ABC):
+    """The registry operations of the model lifecycle (leader tag, promotion); a port apart from MLBackend,
+    so jobs-only backends and their fakes stay unchanged (interface segregation)."""
+
+    @abstractmethod
+    def list_versions(self, name: str) -> list[dict]:
+        """Every registered version of the model as {name, version, id, type, tags}; empty when there is none."""
+
+    @abstractmethod
+    def set_tags(self, name: str, version: str, tags: dict) -> dict:
+        """Replace the tags of one existing version (the artifact itself is immutable) and return the version."""
+
+    @abstractmethod
+    def download(self, name: str, version: str, destination: Path) -> None:
+        """Download the version's artifact below a new destination folder."""
+
+
 class IFolderCatalog(ABC):
     @abstractmethod
     def list_folders(self, prefix: str) -> tuple[str, ...]:

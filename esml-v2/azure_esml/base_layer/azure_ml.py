@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
-from .contracts import MLBackend, WorkspaceTarget
+from .contracts import IModelRegistry, MLBackend, WorkspaceTarget
 
 
 def _name(value, field="name") -> str:
@@ -513,6 +513,36 @@ class AzureMLSDKBackend(MLBackend):
             inputs={key: Input(**value) for key, value in inputs.items()},
             outputs={key: Output(**value) for key, value in outputs.items()},
         ))
+
+
+class AzureMLModelRegistry(IModelRegistry):
+    """Adapter: the model lifecycle's registry port on the SDK v2 client of a workspace backend."""
+
+    def __init__(self, client):
+        self.client = client
+
+    @classmethod
+    def for_backend(cls, backend: AzureMLSDKBackend):
+        return cls(backend.client)
+
+    def list_versions(self, name: str) -> list[dict]:
+        from azure.core.exceptions import ResourceNotFoundError
+
+        try:
+            return [_asset(model) for model in self.client.models.list(name=_name(name))]
+        except ResourceNotFoundError:
+            return []
+
+    def set_tags(self, name: str, version: str, tags: dict) -> dict:
+        model = self.client.models.get(name=_name(name), version=_version(version))
+        model.tags = _tags(tags)
+        return _asset(self.client.models.create_or_update(model))
+
+    def download(self, name: str, version: str, destination: Path) -> None:
+        destination = _download_destination(destination)
+        self.client.models.download(name=_name(name), version=_version(version), download_path=str(destination))
+        if not any(path.is_file() for path in destination.rglob("*")):
+            raise RuntimeError(f"Azure ML SDK downloaded no files for model {name}:{version}")
 
 
 class AzureMLCLIBackend(MLBackend):
