@@ -44,6 +44,7 @@ kept; `--refresh-workflows` updates only the template's own files.
 |---|---|---|
 | `MLOPS_RUNNER_DEV`, `MLOPS_RUNNER_TEST`, `MLOPS_RUNNER_PROD` | `runs-on` as JSON, for example `["self-hosted","Linux","aifactory-admin-vm"]`. A private workspace and lake need a runner inside that environment's network | `MLOPS_RUNNER`, then `"ubuntu-latest"` |
 | `MLOPS_ESML_REF` | Accelerator ref that holds esml-v2 | `main` |
+| `MLOPS_START_STAGE` | `false` keeps `mlops-dev.yml` from starting Stage (until the Stage environment is configured) | Stage starts |
 | `MLOPS_APPROVAL_MODE` | `environment` or `issue` | `issue` |
 | `MLOPS_APPROVAL_ENVIRONMENT` | Environment with required reviewers (mode `environment`) | `mlops-approval` |
 | `MLOPS_APPROVERS` | Comma-separated GitHub logins (mode `issue`) | The repository owner |

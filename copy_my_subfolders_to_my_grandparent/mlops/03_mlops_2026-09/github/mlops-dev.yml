@@ -104,7 +104,8 @@ jobs:
   start-stage:
     name: Start MLOps Stage
     needs: [train, package]
-    if: github.event_name == 'push' || inputs.start_stage
+    # MLOPS_START_STAGE=false holds promotion back until the Stage environment is configured.
+    if: (github.event_name == 'push' || inputs.start_stage) && vars.MLOPS_START_STAGE != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
