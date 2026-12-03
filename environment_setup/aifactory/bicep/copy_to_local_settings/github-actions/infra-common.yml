@@ -1,5 +1,6 @@
 name: infra-common
 # AIFACTORY_COMMON_DEPLOYMENT_CONTRACT=1
+# AIFACTORY_COMMON_SINGLE_ENVIRONMENT=1
 run-name: infra-common [${{ inputs.deployment_id || 'manual' }}]
 
 on:
@@ -541,7 +542,8 @@ jobs:
   common-stage:
     name: Stage Common
     needs: common-dev
-    if: ${{ github.event.inputs.deploy_stage == 'true' && needs.common-dev.result == 'success' }}
+    # Stage runs after a successful Dev in the same run, or alone when Dev was not requested (one scale set per run).
+    if: ${{ always() && github.event.inputs.deploy_stage == 'true' && (needs.common-dev.result == 'success' || (github.event.inputs.deploy_dev != 'true' && needs.common-dev.result == 'skipped')) }}
     environment: ${{ fromJSON(vars.AIFACTORY_GITHUB_ENVIRONMENTS || '{"dev":"dev","stage":"stage","prod":"prod"}').stage }}
     runs-on: ubuntu-latest
     env:
@@ -1028,7 +1030,8 @@ jobs:
     needs:
       - common-dev
       - common-stage
-    if: ${{ github.event.inputs.deploy_prod == 'true' && ((github.event.inputs.deploy_stage == 'true' && needs.common-stage.result == 'success') || (github.event.inputs.deploy_stage != 'true' && needs.common-dev.result == 'success')) }}
+    # Prod runs after the requested earlier stages succeeded, or alone when neither Dev nor Stage was requested.
+    if: ${{ always() && github.event.inputs.deploy_prod == 'true' && ((github.event.inputs.deploy_stage == 'true' && needs.common-stage.result == 'success') || (github.event.inputs.deploy_stage != 'true' && (needs.common-dev.result == 'success' || (github.event.inputs.deploy_dev != 'true' && needs.common-dev.result == 'skipped')))) }}
     environment: ${{ fromJSON(vars.AIFACTORY_GITHUB_ENVIRONMENTS || '{"dev":"dev","stage":"stage","prod":"prod"}').prod }}
     runs-on: ubuntu-latest
     env:
