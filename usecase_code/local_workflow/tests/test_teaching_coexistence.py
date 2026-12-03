@@ -1,10 +1,12 @@
 """The native teaching generator recognizes only exact independently owned drivers."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,7 +23,8 @@ from ml_model_factory.usecases import find
 
 
 class TeachingCoexistenceTests(unittest.TestCase):
-    def test_instantiated_quickstart_is_not_teaching_drift_but_unowned_notebook_is(self):
+    @contextmanager
+    def copied_leaf(self):
         scratch = HERE / ".test-artifacts" / uuid4().hex
         scratch.mkdir(parents=True)
         try:
@@ -44,17 +47,47 @@ class TeachingCoexistenceTests(unittest.TestCase):
                 examples.render_all(source, write=True)
                 consumer = scratch / "consumer"
                 instantiate(source, consumer)
-                result = examples.render_all(consumer)
-                self.assertEqual([], result["stale"])
-                self.assertEqual([], result["unexpected_notebooks"])
-                driver = consumer / leaf.folder / "quickstart.ipynb"
-                value = json.loads(driver.read_text(encoding="utf-8"))
-                value["metadata"]["local_workflow"]["entry"] = "different-leaf"
-                driver.write_text(json.dumps(value), encoding="utf-8")
-                result = examples.render_all(consumer)
-                self.assertEqual([driver.relative_to(consumer).as_posix()], result["unexpected_notebooks"])
+                yield consumer, leaf
         finally:
             shutil.rmtree(scratch)
+
+    def test_instantiated_quickstart_is_not_teaching_drift_but_unowned_notebook_is(self):
+        with self.copied_leaf() as (consumer, leaf):
+            result = examples.render_all(consumer)
+            self.assertEqual([], result["stale"])
+            self.assertEqual([], result["unexpected_notebooks"])
+            driver = consumer / leaf.folder / "quickstart.ipynb"
+            value = json.loads(driver.read_text(encoding="utf-8"))
+            value["metadata"]["local_workflow"]["entry"] = "different-leaf"
+            driver.write_text(json.dumps(value), encoding="utf-8")
+            result = examples.render_all(consumer)
+            self.assertEqual([driver.relative_to(consumer).as_posix()], result["unexpected_notebooks"])
+
+    def test_agent49_renders_its_copied_scenario_without_overwriting_quickstart(self):
+        agent_root = HERE.parent / "40-agent-factory/49-agent-training-ml-churn-prediction"
+        if not (agent_root / "ml_agent/factory.py").is_file():
+            self.skipTest("Agent49 is absent from this checkout.")
+        with patch.object(sys, "path", [str(agent_root), *sys.path]):
+            from ml_agent import factory
+        with self.copied_leaf() as (consumer, leaf):
+            location = SimpleNamespace(ml_root=consumer, scenarios=consumer / "user-config/model/scenarios")
+            driver = consumer / leaf.folder / "quickstart.ipynb"
+            original = driver.read_bytes()
+            value = json.loads(original)
+            del value["metadata"]["local_workflow"]
+            driver.write_text(json.dumps(value), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"Other generated factory files.*quickstart\.ipynb"):
+                factory.render_notebook(location)
+            driver.write_bytes(original)
+            self.assertEqual("created", factory.write_scenario(location)["status"])
+            result = factory.render_notebook(location)
+            self.assertEqual({
+                f"{factory.CHURN_LEAF}/readme.md",
+                f"{factory.CHURN_LEAF}/{factory.CHURN}-custom-pipeline.ipynb",
+            }, set(result["written"]))
+            self.assertTrue(factory.notebook_path(location).is_file())
+            self.assertEqual(original, driver.read_bytes())
+            self.assertEqual([], factory.render_notebook(location)["written"])
 
 
 if __name__ == "__main__":
