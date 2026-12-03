@@ -1536,6 +1536,8 @@ azurefactory monitoring resource-group-costs --subscription $env:SUBSCRIPTION_ID
 azurefactory monitoring resource-group-costs --subscription $env:DEV_SUBSCRIPTION_ID `
   --subscription $env:PROD_SUBSCRIPTION_ID --month 2026-10 `
   --folder $env:FACTORY_FOLDER --refresh
+azurefactory monitoring resource-group-costs --subscription $env:SUBSCRIPTION_ID `
+  --rolling-days 30 --include-foundry-resources
 ```
 
 `--month` defaults to the API's current UTC calendar month. `--folder` supplies
@@ -1554,6 +1556,18 @@ supported: the service uses exact resource-group filters and marks unsupported,
 empty or inaccessible forecasts unavailable, never proportionally allocates them.
 Currency buckets remain separate. Data freshness includes retrieval time and
 Azure reporting delays; recent charges can arrive late or change.
+
+`--rolling-days DAYS` (1-90; SDK `rolling_days`) adds each resource group's
+**ActualCost** for the past DAYS days ending today UTC, beside the calendar
+month. `--include-foundry-resources` (SDK `include_foundry_resources`) adds the
+actual cost of each Foundry resource (`Microsoft.CognitiveServices/accounts`,
+with its projects) inside its resource group, month to date and, with
+`--rolling-days`, in that window. A Foundry resource the report does not list
+has no amount, which is not zero. Both are actual cost only: no forecast.
+Without these options the request and the report are unchanged. An API older
+than the two fields refuses them with HTTP 422; use neither option against it.
+The MAUI Agent & model map sends `rolling_days: 30` with
+`include_foundry_resources: true` for an agent's **COST**.
 
 Inventory is reconciled with billed groups, including deleted groups with charges.
 Managed groups attributed through service ownership contribute once to their

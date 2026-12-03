@@ -461,7 +461,8 @@ class AzureFactoryClient(SavedMonitoringClient):
     def resource_group_costs(self, request: dict[str, Any]) -> dict[str, Any]:
         """Read Azure billing for explicitly selected subscriptions; never allocate locally."""
         if (not isinstance(request, dict)
-                or set(request) - {"subscription_ids", "month", "aifactory_folder", "refresh"}):
+                or set(request) - {"subscription_ids", "month", "aifactory_folder", "refresh",
+                                   "rolling_days", "include_foundry_resources"}):
             raise ConfigError("Resource-group costs require an explicit subscription_ids scope.")
         subscriptions = request.get("subscription_ids")
         if not isinstance(subscriptions, list) or not subscriptions:
@@ -487,6 +488,11 @@ class AzureFactoryClient(SavedMonitoringClient):
                 raise ConfigError("Cost month must be YYYY-MM.")
         if "refresh" in request and type(request["refresh"]) is not bool:
             raise ConfigError("Cost refresh must be a boolean.")
+        if "rolling_days" in request and (
+                type(request["rolling_days"]) is not int or not 1 <= request["rolling_days"] <= 90):
+            raise ConfigError("Cost rolling_days must be a whole number of days from 1 to 90.")
+        if "include_foundry_resources" in request and type(request["include_foundry_resources"]) is not bool:
+            raise ConfigError("Cost include_foundry_resources must be a boolean.")
         if "aifactory_folder" in request and (
                 not isinstance(request["aifactory_folder"], str) or not request["aifactory_folder"].strip()
                 or _has_control(request["aifactory_folder"])):

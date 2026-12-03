@@ -260,6 +260,10 @@ def build_parser() -> argparse.ArgumentParser:
     costs.add_argument("--subscription", dest="subscription_ids", action="append", required=True,
                        help="Selected subscription UUID; repeat for multiple subscriptions.")
     costs.add_argument("--month", help="Calendar month YYYY-MM; omitted uses the current UTC month on the API.")
+    costs.add_argument("--rolling-days", type=int, metavar="DAYS",
+                       help="Also report actual cost for the past DAYS days (1-90) ending today UTC.")
+    costs.add_argument("--include-foundry-resources", action="store_true",
+                       help="Also report actual cost per Foundry resource inside each resource group.")
     costs.add_argument("--folder", help="Optional registered factory catalog folder on the API host.")
     costs.add_argument("--refresh", action="store_true", help="Bypass the API's scoped read cache.")
     register_saved_commands(monitoring_sub)
@@ -1164,9 +1168,11 @@ def cmd_gateway_refresh(args):
 
 def cmd_resource_group_costs(args):
     body = {"subscription_ids": args.subscription_ids}
-    for field in ("month",):
+    for field in ("month", "rolling_days"):
         if getattr(args, field) is not None:
             body[field] = getattr(args, field)
+    if args.include_foundry_resources:
+        body["include_foundry_resources"] = True
     if args.folder is not None:
         body["aifactory_folder"] = args.folder
     if args.refresh:
