@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import sys
 import time
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
@@ -31,21 +32,28 @@ from pipeline_lifecycle_keyvault import CONTRACT as KEYVAULT_TRANSPORT, is_refer
 SECRET_KEYS = fl.SECRET_KEYS
 
 
-def no_secret_material(value):
+def secret_refused(path):
+    # aif-159 run 2752 (2026-12-03): the refusal named no place, and the laptop's read of the live closure held no
+    # secret-looking value. The path (keys and indices, never the value) says where the pipeline found one.
+    print(json.dumps({"event": "secret-material-in-durable-state", "path": list(path)}), file=sys.stderr, flush=True)
+    require(False, "secret-material-in-durable-state")
+
+
+def no_secret_material(value, path=()):
     """Durable state holds no secret: a secret-named value is empty, a Key Vault reference or a redacted digest."""
     if isinstance(value, dict):
         for key, child in value.items():
             sensitive = fl.secret_key(key)
             if sensitive and is_reference(child):
                 validate_reference(child)
-            else:
-                require(not sensitive or child in ("", None) or fl.is_redacted(child), "secret-material-in-durable-state")
-            no_secret_material(child)
+            elif sensitive and child not in ("", None) and not fl.is_redacted(child):
+                secret_refused((*path, key))
+            no_secret_material(child, (*path, key))
     elif isinstance(value, list):
-        for child in value:
-            no_secret_material(child)
-    elif isinstance(value, str):
-        require(not fl.secret_string(value), "secret-material-in-durable-state")
+        for index, child in enumerate(value):
+            no_secret_material(child, (*path, index))
+    elif isinstance(value, str) and fl.secret_string(value):
+        secret_refused(path)
 
 
 class RepositoryJournal:

@@ -86,3 +86,17 @@ def test_a_changed_secret_value_on_a_retained_resource_still_blocks(workspace, m
     run = workspace / "execution"
     result = fl.execute(document, source, run, run / "receipt.json", cloud=cloud)
     assert result["status"] != "succeeded" and not cloud.deleted, result
+
+
+def test_a_refused_secret_names_its_path_and_never_its_value(capsys):
+    # aif-159 run 2752 (2026-12-03): Prepare stopped with secret-material-in-durable-state after 521b8a59 and the live
+    # closure read from the laptop held no secret-looking value. The refusal names where it found one, never the value.
+    document = {"deletion": {"bodies": {INSIGHTS.lower(): {"properties": {"Settings": [{"SasUrl": "https://x/?sig=abc"}],
+                                                                           "AdminPassword": "hunter2-value"}}}}}
+    for value, last in ((document, "SasUrl"),
+                        ({"a": [{"b": "x;AccountKey=abc-value"}]}, "b")):
+        with pytest.raises(Exception, match="secret-material-in-durable-state"):
+            adapters.no_secret_material(value)
+        event = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
+        assert event["event"] == "secret-material-in-durable-state" and event["path"][-1] == last, event
+        assert "value" not in json.dumps(event) and "abc" not in json.dumps(event), event
