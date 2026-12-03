@@ -21,6 +21,8 @@ sources:
   - environment_setup/aifactory/bicep/modules/common/CmnAIfactoryNaming.bicep
   - environment_setup/aifactory/bicep/esml-common/main/11-rgCommon.bicep
   - environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep
+  - environment_setup/aifactory/bicep/esml-genai-1/08b-rbac-common-rg.bicep
+  - environment_setup/aifactory/bicep/modules/commonRGRbac.bicep
 tests:
   - environment_setup/unit-tests/test-bicep/unit/test_persona_policy.py
   - environment_setup/unit-tests/test-bicep/unit/test_persona_lake.py
@@ -32,6 +34,7 @@ tests:
   - environment_setup/unit-tests/test-bicep/unit/test_kv_principal_preflight.py
   - environment_setup/unit-tests/test-bicep/unit/test_admin_object_ids.py
   - environment_setup/unit-tests/test-bicep/unit/test_key_vault_security_defaults.py
+  - environment_setup/unit-tests/test-bicep/unit/test_common_acr_access.py
 graph_symbols:
   - bootstrap/lib/registered_personas.py
 reviewed_source: '3e9102ee + working tree; observed 2026-10-07; Key Vault principals 427b850f + working tree, 2026-10-20; admin object IDs 32458a63 + working tree, 2026-10-20; GitHub federation subject 98711370 + working tree, 2026-10-22; Key Vault RBAC and secret expiry 3f0711f0 + working tree, 2026-10-23'
@@ -175,6 +178,36 @@ review's `federation`, which the Factory API's ownership handoff checks the cred
 (`create-new-aifactory-scaleset.sh`) uses the same rule. A credential with another subject is never replaced: a
 factory federated with the classic subject on a newer repository fails `azure/login` with `AADSTS700213` until its
 credential is migrated explicitly.
+
+## Common container registry access
+
+Observed in source, 2026-12-03: GenAI `08b-rbac-common-rg.bicep` uses
+`commonRGRbac.bicep`. With `useCommonACR=true`, configured project users/groups
+and the project SP/managed identity receive `AcrPush` (which includes pull) and
+registry-scoped `Reader`. Existing RG-scoped AcrPush assignments retain their
+names and skip-existing behavior. Reader uses the full principal lists, so a prior
+push grant cannot suppress the missing read grant. No Reader or Contributor access
+to the whole common RG is added. The retired classic project entrypoint is not restored.
+
+Users/groups also receive the custom `AI Factory ACR Credential Reader` role,
+assigned only on this registry, with the single action
+`Microsoft.ContainerRegistry/registries/listCredentials/action`. It addresses
+credential-list authorization failures without granting registry administration.
+The deployment identity needs role-definition write as well as role-assignment
+write permission. Managed identities do not receive shared-credential access;
+they use Entra authentication. `groups-v1` continues to clear the legacy human
+channel, rather than bypassing reviewed persona policy.
+
+There is no `enablePushOnACR` variable in the shipped YAML or JSON.
+`useCommonACR` selects the shared registry; `updateCommonACR=false` skips rewriting
+its settings but does not disable these access assignments. The admin account is
+not enabled by this fix; `acr_adminUserEnabled` remains false by default. Use Entra
+or managed identity authentication when it is disabled. If enabled separately,
+the credential role exposes registry-wide shared admin credentials.
+
+Existing deployments need the updated project pipeline task `101-rbac-common-rg`
+rerun, followed by RBAC propagation and a credential refresh. This is a source
+contract, not evidence that any live registry or user has received the grants.
 
 ## Intended constraints
 
