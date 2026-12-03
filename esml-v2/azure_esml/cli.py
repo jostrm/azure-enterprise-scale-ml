@@ -92,7 +92,30 @@ def parser():
             command.add_argument("--model-id", help="With --inference-date: plan the scoring of this version first")
             command.add_argument("--inference-date")
             command.add_argument("--plan-only", action="store_true", help="Render and print the lake paths; submit nothing")
+            command.add_argument("--input", type=Path, help="Unlabeled rows with request_id (.csv or .parquet): upload "
+                                 "them once as gold input, score them and check one prediction per request")
     return root
+
+
+def _lake(life):
+    """The selected lake container of the lifecycle's project, signed in like the workspace backend."""
+    from azure.identity import AzureCliCredential
+    from .base_layer.lake_folder import BlobLakeFolder
+    storage = life.project.settings.storage
+    if not storage.get("account_name") or not storage.get("container"):
+        raise ValueError("The rollout configuration's selected storage target needs account_name and container")
+    credential = AzureCliCredential(subscription=life.project.target.subscription_id, process_timeout=60)
+    return BlobLakeFolder(f"https://{storage['account_name']}.blob.core.windows.net", storage["container"],
+                          root_prefix=storage.get("prefix", "mlops/v1"), credential=credential)
+
+
+def _rows(path: Path):
+    import pandas as pd
+    if path.suffix.lower() == ".csv":
+        return pd.read_csv(path)
+    if path.suffix.lower() == ".parquet":
+        return pd.read_parquet(path)
+    raise ValueError("--input must be a .csv or .parquet file")
 
 
 def _lifecycle(args):
@@ -131,6 +154,12 @@ def _mlops(args):
     if args.command == "mlops-score":
         if bool(args.model_id) != bool(args.inference_date):
             raise ValueError("Planning a scoring run needs both --model-id and --inference-date")
+        if args.input:
+            if not args.model_id or args.plan_only:
+                raise ValueError("--input scores rows now: it needs --model-id and --inference-date, without --plan-only")
+            return life.score(_rows(args.input), lake=_lake(life), model_id=args.model_id, mode=mode,
+                              inference_date_utc=args.inference_date, inference_run_id=args.inference_run_id,
+                              timeout_seconds=args.timeout_seconds, poll_seconds=args.poll_seconds)
         planned = None
         if args.model_id:
             planned = life.plan_batch_scoring(model_id=args.model_id, mode=mode, inference_date_utc=args.inference_date,

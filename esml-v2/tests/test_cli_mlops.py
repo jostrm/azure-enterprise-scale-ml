@@ -52,6 +52,25 @@ def test_a_kept_champion_succeeds_and_a_blocked_comparison_fails(life, capsys, t
     assert code == 1 and printed is None and "evaluation differs" in error
 
 
+def test_score_with_input_rows_uploads_and_scores_through_the_facade(life, capsys, tmp_path, monkeypatch):
+    pytest.importorskip("pandas")
+    rows = tmp_path / "requests.csv"
+    rows.write_text("request_id,Month\nr1,1961-01-01\nr2,1961-02-01\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "_lake", lambda facade: "the-lake")
+    life.score.return_value = {"job": "score-job", "status": "Completed", "rows": 2}
+    arguments = ("mlops-score", *COMMON, "--model-id", "azureml:M05_air_passengers:1", "--inference-date",
+                 "2026-12-03", "--inference-run-id", "smoke-7", "--input", str(rows))
+    code, printed, _ = run(capsys, *arguments)
+    assert code == 0 and printed["rows"] == 2
+    call = life.score.call_args
+    assert call.args[0]["request_id"].tolist() == ["r1", "r2"]
+    assert call.kwargs == {"lake": "the-lake", "model_id": "azureml:M05_air_passengers:1", "mode": "custom",
+                           "inference_date_utc": "2026-12-03", "inference_run_id": "smoke-7",
+                           "timeout_seconds": 7200, "poll_seconds": 30}
+    code, _, error = run(capsys, *arguments, "--plan-only")
+    assert code == 1 and "--input scores rows now" in error
+
+
 def test_export_import_score_and_leader_map_to_the_facade(life, capsys):
     life.export_model.return_value = {"package_sha256": "a" * 64}
     life.import_model.return_value = {"model_id": "azureml:M05_air_passengers:1"}
