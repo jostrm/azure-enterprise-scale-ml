@@ -15,7 +15,14 @@ credential-list authorization failures without granting registry administration.
 The deployment identity needs role-definition write as well as role-assignment
 write permission. Managed identities do not receive shared-credential access.
 
-`enablePushOnACR` is not a shipped YAML/JSON variable. `useCommonACR=true` enables
+`enablePushOnACR` is an opt-in ADO project pipeline access-repair switch, false
+by default. Set it to true in the selected full `variables.json` section to run
+the extra repair after resource setup, using the original service connection.
+It skips deletion and requires both `useCommonACR` and `useCommonACR_override`.
+False skips only the extra repair; it never revokes existing grants. The usual
+project deployment still runs. This release retains its complete `stage_prod`
+selection and legacy-only access model; no persona subsystem is introduced.
+`useCommonACR=true` enables
 the shared access path, even with `updateCommonACR=false`. The admin account is not
 enabled by this fix; `acr_adminUserEnabled` remains false by default. Use Entra or
 managed identity authentication when it is disabled. If enabled separately, the

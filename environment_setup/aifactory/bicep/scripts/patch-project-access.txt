@@ -20,6 +20,19 @@ including the configured project-SP object-ID seeding secret (not credentials).
 
 Azure DevOps
 ------------
+Preferred: update the existing infra-project-genai.yaml job templates and the
+accelerator submodule, then set "enablePushOnACR": "true" in the selected section
+of your full variables.json. Keep useJsonConfigOverride=true and configFile set
+to that file. The existing project job reads the flag at runtime and runs an
+extra access-only apply after Foundry/persona setup, before firewall cleanup.
+It uses that environment's original project service connection. It skips during
+deletion and when either useCommonACR or useCommonACR_override is false.
+The default false (or absent flag) only skips this extra repair: it never revokes
+permissions or disables the normal deployment's existing ACR grants. This switch
+is for the ADO project pipeline, not the GitHub workflow. The normal project
+pipeline still deploys its usual services; the new step itself changes access only.
+
+Optional standalone alternative, when you do not want a full project deployment:
 Copy copy_to_local_settings/azure-devops/esml-yaml-pipelines/esml-infra-project/
 infra-project-access.yaml beside the existing infra-project-genai.yaml.
 Create a manually triggered pipeline pointing at that file. Keep its existing
