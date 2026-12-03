@@ -68,6 +68,29 @@ def test_every_exposed_enable_flag_has_an_explicit_contract():
                        for job in document(path)["jobs"].values()), f"{public}: remove stale no-binding exception"
 
 
+@pytest.mark.parametrize("override,expected", [
+    ({}, True),
+    ({"variables.enablePushOnACR": "false"}, False),
+    ({"variables.enablePushOnACR": ""}, False),
+    ({"parameters.phase": "infra"}, False),
+    ({"success": False}, False),
+    ({"variables.useCommonACR": "false"}, False),
+    ({"variables.useCommonACR_override": "false"}, False),
+    ({"variables.deleteAllForProject": "true"}, False),
+    ({"variables.deleteAllServicesForProject": "true"}, False),
+    ({"variables.deleteAllServicesForCommon": "true"}, False),
+])
+def test_ado_access_repair_runtime_condition(override, expected):
+    context = {
+        "parameters.phase": "foundry", "variables.enablePushOnACR": "true",
+        "variables.useCommonACR": "true", "variables.useCommonACR_override": "true",
+        "variables.deleteAllForProject": "false", "variables.deleteAllServicesForProject": "false",
+        "variables.deleteAllServicesForCommon": "false",
+    }
+    assert evaluate(step_named(document(ADO_SERVICES), "repairProjectAccess")["condition"],
+                    {**context, **override}) is expected
+
+
 @pytest.mark.parametrize("public", sorted(set(FEATURES) - set(CONFIG_ONLY_EXCEPTIONS)))
 @pytest.mark.parametrize("value", ["false", "true"])
 def test_github_string_flags_map_without_truthiness_or_cross_wiring(public, value):

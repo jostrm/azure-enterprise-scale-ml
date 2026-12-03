@@ -55,6 +55,7 @@ variables:
   # ===========================================================================
   useCommonACR: "true" # <optional>Use shared ACR across projects<default>true<keep-as-is> <otherwise> false, each project gets its own ACR (higher cost).
   updateCommonACR: "true" # <optional>Redeploy shared ACR settings and private endpoint<default>true<otherwise> false reuses the existing registry without rewriting it; project access assignments remain enabled.
+  enablePushOnACR: "false" # <optional>ADO project pipeline extra access repair from full variables.json<default>false<otherwise> true reapplies push/pull, Reader and human credential-list access; false does not revoke existing grants.
   admin_hybridBenefit: "false" # <optional>Azure Hybrid Benefit for VMs<default>false <otherwise> true, if you have eligible Windows licenses with Software Assurance (pay-as-you-go avoided).
   admin_keyvaultSoftDeleteDays: 7 # <optional>Key Vault soft delete days<default>7<keep-as-is> <mandatory> if cmk:'true' (purge protection required). <otherwise> 90 days recommended; 0 to disable.
   azure_machinelearning_sp_oid: "<todo>_ObjectID" # <mandatory>Azure ML service principal OID<default><todo>_ObjectID<ensure> find in Entra ID as "Azure Machine Learning" app (AppId: 0736f41a-0425-4b46-bdb5-1563eff02385). <otherwise> optional if enableAIFoundry:'false'.

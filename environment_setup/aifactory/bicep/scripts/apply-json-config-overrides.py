@@ -156,6 +156,8 @@ def selected_values(config: dict[str, Any], environment: str) -> tuple[dict[str,
         if runtime_name == "SCALING_MODE" and value not in SCALING_MODES:
             fail(f"Variable '{name}' must be 'own-subscriptions' or 'shared-subscriptions'.")
         serialized_value = serialize(value, name)
+        if runtime_name == "enablePushOnACR" and serialized_value not in ("true", "false"):
+            fail("Variable 'enablePushOnACR' must be true or false.")
         if runtime_name in serialized and serialized[runtime_name] != serialized_value:
             fail(f"Conflicting configuration values map to pipeline variable '{runtime_name}'.")
         serialized[runtime_name] = serialized_value
