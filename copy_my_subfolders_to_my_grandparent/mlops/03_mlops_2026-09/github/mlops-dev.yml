@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           esml mlops-train --config mlops/config/esml-rollout.dev.json --scenarios mlops/scenarios \
             --scenario "$SCENARIO" --output receipts --run-id "ci-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
-            --component-version "1.0.${GITHUB_RUN_NUMBER}" --selection-policy mlops/config/model-selection.json \
+            --component-version "ci-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" --selection-policy mlops/config/model-selection.json \
             | tee outcome.json
           echo "decision=$(jq -r .decision outcome.json)" >> "$GITHUB_OUTPUT"
           echo "model_id=$(jq -r .model_id outcome.json)" >> "$GITHUB_OUTPUT"
