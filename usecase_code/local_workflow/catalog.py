@@ -17,6 +17,13 @@ ROOTS = {
 }
 ROOTS.update(RELEASE_ROOTS)
 
+MOVED_ROOTS = {
+    "esml-v2": "SDK/library and operator teaching examples; moving the package does not create an application entry.",
+    "mcp": "MCP library/transport/deployment code; conditional operator samples driver covers the four actual scripts, not an invented HTTP application.",
+    "healthmodel": "Health-model library/infrastructure and operator examples; deployment and live health operations are not automatically launched.",
+    "copy_my_subfolders_to_my_grandparent": "Mutating bootstrap/copy teaching notebooks, not application leaves; never execute them automatically.",
+}
+
 
 def build(root: Path) -> dict:
     entries = []
@@ -152,6 +159,19 @@ def build(root: Path) -> dict:
         tests=["-m", "unittest", "discover", "-s", "tests"],
         notes="Run executes the actual offline reproduction with synthetic data in a new external output folder. Install the documented esml-v2[train,storage,dev] dependency in this local .venv separately. No Kaggle download or Azure mutation. The separately approved native create-usecase consumes prepublished project releases and verifies remote manifests/blueprints without shared writes. Shared publication is an administrator-only plan --publish-shared then publish-shared --approved-plan ... --plan-sha256 ... --apply workflow; it is never invoked by this launcher or hosted agent tools. Environment outputs retain the configured project use-case paths.")
 
+    if (root / "mcp/usecase_code").is_dir():
+        add("mcp-operator-samples", "mcp/usecase_code", "MCP operator examples",
+            kind="mcp-samples", requirements="..", run=["mcp-samples"],
+            source=["foundry_connection_plan.py", "foundry_readonly.py",
+                    "read_only_client.py", "health_models.py", "../pyproject.toml"],
+            notes="EntryScript explicitly selects one of four real source examples. The default is an offline "
+                  "Foundry connection plan, never apply. foundry_readonly.py runs only its configured local preview, "
+                  "never paid inference. read_only_client.py and health_models.py require AllowAzure for real "
+                  "Factory API reads even though they are read-only. Health uses a bounded MCP client session "
+                  "against the original stdio extension and closes that child; no HTTP Start/Stop is invented. "
+                  "Use a reviewed full repository and separately installed shared agent dependencies for runtime "
+                  "examples. Management access is not source-data permission.")
+
     mlroot = root / "50-ml-model-factory"
     module_path = mlroot / "accelerator" / "src" / "ml_model_factory" / "usecases.py"
     spec = importlib.util.spec_from_file_location("_quickstart_ml_catalog", module_path)
@@ -189,6 +209,8 @@ def build(root: Path) -> dict:
     for entry in entries:
         missing = [source for source in entry["evidence"]
                    if not (root / entry["path"] / source).is_file()]
+        if not (root / entry["path"]).is_dir():
+            missing.insert(0, "(template directory)")
         if missing:
             exclusions.append({
                 "path": entry["path"],
@@ -196,4 +218,6 @@ def build(root: Path) -> dict:
             })
         else:
             available.append(entry)
-    return {"schema": 1, "roots": ROOTS, "entries": available, "exclusions": exclusions}
+    roots = {name: description for name, description in {**ROOTS, **MOVED_ROOTS}.items()
+             if (root / name).is_dir()}
+    return {"schema": 1, "roots": roots, "entries": available, "exclusions": exclusions}

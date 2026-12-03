@@ -1,13 +1,20 @@
+param([string] $UsecaseRoot = '')
 $ErrorActionPreference = 'Stop'
-$usecases = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$scripts = @(Get-ChildItem -LiteralPath $usecases -Filter Start-Local.ps1 -File -Recurse)
+$usecases = if ($UsecaseRoot) { $UsecaseRoot } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
+$manifest = Get-Content -LiteralPath (Join-Path $usecases 'local_workflow\manifest.json') -Raw | ConvertFrom-Json
+$expected = @($manifest.entries | Where-Object { -not $_.existing })
+$scripts = @($expected | ForEach-Object {
+    Get-Item -LiteralPath (Join-Path $usecases ($_.path + '\Start-Local.ps1')) -ErrorAction Stop
+})
 foreach ($file in $scripts) {
     $tokens = $null
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
     if ($errors.Count -ne 0) { throw "Parse failed: $($file.FullName): $errors" }
 }
-if ($scripts.Count -lt 149) { throw "Expected all generated template launchers; found $($scripts.Count)." }
+if ($scripts.Count -ne $expected.Count -or $scripts.Count -eq 0) {
+    throw "Expected $($expected.Count) manifest launchers; found $($scripts.Count)."
+}
 
 # Mock only the executable dispatch; the real generated client resolves its included helper.
 function Get-Command {
