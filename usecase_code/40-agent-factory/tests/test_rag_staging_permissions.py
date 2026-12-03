@@ -25,6 +25,28 @@ class StagingPermissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "staging_storage_account_resource_id"):
             materialization.destination(source)
 
+    def test_legacy_target_cannot_silently_stage_on_common_source(self):
+        source, _ = source_fixture(True)
+        group = source.config.resource_group
+        name = source.storage_name + "2001"
+        source_id = source.storage_id.replace(source.config.common_resource_group, group)
+        source_id = source_id.rsplit("/", 1)[0] + "/" + name
+        selected = replace(source.target, storage_name=name, common_resource_group=group)
+        source = replace(source, config=replace(source.config, common_resource_group=group),
+                         target=selected, storage_account_resource_id=source_id)
+        with self.assertRaisesRegex(ValueError, "staging_storage_account_resource_id"):
+            materialization.destination(source)
+
+    def test_common_account_in_project_group_is_not_a_staging_destination(self):
+        source, _ = source_fixture(True)
+        group = source.config.resource_group
+        source_id = source.storage_id.replace(source.config.common_resource_group, group)
+        with self.assertRaisesRegex(ValueError, "Common"):
+            replace(source, config=replace(source.config, common_resource_group=group),
+                    target=replace(source.target, common_resource_group=group),
+                    storage_account_resource_id=source_id,
+                    staging_storage_account_resource_id=source_id, staging_container="agent-factory")
+
     def test_existing_project_bindings_retain_their_fingerprint(self):
         source, _ = source_fixture()
         legacy = {key: value for key, value in source.as_dict().items()

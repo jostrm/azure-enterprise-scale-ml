@@ -236,7 +236,8 @@ class RagSource:
     def staging_target(self) -> Target:
         """Resolve only project-owned staging; never fall back to the Common source lake."""
         if not self.staging_storage_account_resource_id:
-            if self.target.use_common_datalake_storage is True or self.staging_container:
+            if (self.target.use_common_datalake_storage is True or self.staging_container
+                    or (self.location == "common" and self.target.storage_id.lower() == self.storage_id.lower())):
                 raise ValueError("Set staging_storage_account_resource_id and staging_container to an existing "
                                  "private project data account/container; Common-lake staging is not supported.")
             return self.target
@@ -244,7 +245,9 @@ class RagSource:
                  if isinstance(self.staging_storage_account_resource_id, str) else None)
         if (not match or match[1].lower() != self.config.subscription_id.lower()
                 or match[2].lower() != self.config.resource_group.lower()
-                or match[3] != match[3].lower() or "1001" in match[3]):
+                or match[3] != match[3].lower() or "1001" in match[3]
+                or (self.location == "common"
+                    and self.staging_storage_account_resource_id.lower() == self.storage_id.lower())):
             raise ValueError("Staging must be an exact project data account in the selected subscription/group, "
                              "never Common, a foreign project or the 1001 artifact account.")
         return replace(self.target, storage_name=match[3], storage_resource_group=match[2],
