@@ -72,6 +72,14 @@ def test_stage_and_prod_can_run_alone_for_one_scale_set_and_still_stop_after_a_f
     assert not runs(document, "common-prod", stage="true", stage_result="success")
 
 
+def test_no_line_continuation_is_followed_by_whitespace():
+    """aif-220, 2026-12-04: the Stage job's 02_az_bicep_private_networking had `... \\ ` on one line. Bash then passes
+    a lone space to az ("Unable to parse parameter") and ends the command there; Dev's copy of the line was clean."""
+    text, _, _ = workflow()
+    broken = [number for number, line in enumerate(text.splitlines(), 1) if line.rstrip() != line and line.rstrip().endswith("\\")]
+    assert broken == []
+
+
 def test_header_run_name_and_inputs_carry_the_contract():
     text, document, trigger = workflow()
     assert "# AIFACTORY_COMMON_DEPLOYMENT_CONTRACT=1" in text.splitlines()[:3]
