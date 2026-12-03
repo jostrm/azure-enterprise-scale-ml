@@ -2,6 +2,29 @@
 **Release Tag:** [release_124](https://github.com/jostrm/azure-enterprise-scale-ml/releases/tag/release_124)  
 **Release Date:** January 2026
 
+## Common ACR discovery and credential access
+
+The classic and GenAI project pipelines now grant registry-scoped Reader to the
+configured project users/groups and project service principal/managed identity.
+Existing Common RG AcrPush grants (which include pull) retain their assignment
+names. The GenAI existing-AcrPush filter does not skip the new Reader grants.
+
+Users/groups also receive a registry-scoped custom role containing only
+`Microsoft.ContainerRegistry/registries/listCredentials/action`, addressing ACR
+credential-list authorization failures without granting registry administration.
+The deployment identity needs role-definition write as well as role-assignment
+write permission. Managed identities do not receive shared-credential access.
+
+`enablePushOnACR` is not a shipped YAML/JSON variable. `useCommonACR=true` enables
+the shared access path, even with `updateCommonACR=false`. The admin account is not
+enabled by this fix; `acr_adminUserEnabled` remains false by default. Use Entra or
+managed identity authentication when it is disabled. If enabled separately, the
+credential role exposes registry-wide shared admin credentials.
+
+Rerun the updated project pipeline (GenAI `101-rbac-common-rg`, or the classic
+project deployment), allow RBAC propagation, and refresh credentials. Source
+publication alone does not grant access to existing Azure resources.
+
 ## Deleting a project removes its AI Foundry account
 
 `delete-services-if-disabled.sh` (step 18 of the project pipeline, GitHub Actions and Azure
