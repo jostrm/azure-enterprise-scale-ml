@@ -50,6 +50,7 @@
     "prod_admin_bicep_kv_fw": "<todo>_Name_Prod",
     "useCommonACR": "true",
     "updateCommonACR": "true",
+    "enablePushOnACR": "false",
     "admin_hybridBenefit": "false",
     "admin_keyvaultSoftDeleteDays": 7,
     "azure_machinelearning_sp_oid": "<todo>_ObjectID",
