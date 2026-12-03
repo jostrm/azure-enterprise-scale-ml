@@ -89,6 +89,37 @@ def test_the_sdk_backend_verifies_the_subscription_without_needing_the_cli_ml_ex
         azure_ml.AzureMLSDKBackend.from_cli(target, subscription_bound=True)
 
 
+def test_a_job_output_download_survives_a_transient_service_timeout(tmp_path):
+    """aif-220, 2026-12-03: run history answered a report download with a 300 s read timeout after a good training."""
+    from azure.core.exceptions import HttpResponseError, ServiceResponseTimeoutError
+    from azure_esml.base_layer.azure_ml import AzureMLSDKBackend
+    from azure_esml.base_layer.contracts import WorkspaceTarget
+    target = WorkspaceTarget("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222",
+                             "rg-project", "aml-dev")
+    client, waits = MagicMock(), []
+
+    def download(*, name, download_path, output_name):
+        folder = tmp_path / "report"
+        if client.jobs.download.call_count == 1:
+            (folder / "partial.tmp").write_text("half a file")
+            raise ServiceResponseTimeoutError("Read timed out.")
+        assert not (folder / "partial.tmp").exists()  # the retry starts from an empty folder
+        (folder / "comparison.json").write_text("{}")
+    client.jobs.download.side_effect = download
+    backend = AzureMLSDKBackend(target, client=client)
+    backend.download_job("job-1", tmp_path / "report", "report", sleep=waits.append)
+    assert client.jobs.download.call_count == 2 and waits == [5]
+    assert (tmp_path / "report" / "comparison.json").is_file()
+    client.jobs.download.side_effect = ServiceResponseTimeoutError("Read timed out.")
+    with pytest.raises(ServiceResponseTimeoutError):
+        backend.download_job("job-1", tmp_path / "again", "report", sleep=waits.append)
+    assert client.jobs.download.call_count == 5  # three attempts, then the timeout is the caller's
+    client.jobs.download.side_effect = HttpResponseError("403 denied")
+    with pytest.raises(HttpResponseError):
+        backend.download_job("job-1", tmp_path / "denied", "report", sleep=waits.append)
+    assert client.jobs.download.call_count == 6  # a real refusal is never retried
+
+
 def test_a_download_that_brings_no_files_is_an_error(tmp_path):
     client = MagicMock()
     with pytest.raises(RuntimeError, match="no files"):

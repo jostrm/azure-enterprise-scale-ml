@@ -418,10 +418,26 @@ class AzureMLSDKBackend(MLBackend):
         limit = _limit(limit)
         return [_job(job) for job in islice(self.client.jobs.list(), limit)]
 
-    def download_job(self, name: str, destination: Path, output_name: str) -> None:
+    def download_job(self, name: str, destination: Path, output_name: str, *, attempts: int = 3,
+                     sleep=None) -> None:
+        """Download one named job output. A transient transport failure (no answer, read timeout) is retried with a
+        short backoff into an emptied folder; a service refusal is never retried. Reading has no side effect."""
+        import time
+        from azure.core.exceptions import ServiceRequestError, ServiceResponseError
+
         name, output_name = _name(name), _name(output_name, "output_name")
         destination = _download_destination(destination)
-        self.client.jobs.download(name=name, download_path=str(destination), output_name=output_name)
+        sleep = time.sleep if sleep is None else sleep
+        for attempt in range(1, attempts + 1):
+            try:
+                self.client.jobs.download(name=name, download_path=str(destination), output_name=output_name)
+                break
+            except (ServiceRequestError, ServiceResponseError):
+                if attempt == attempts:
+                    raise
+                for path in sorted(destination.rglob("*"), reverse=True):
+                    path.unlink() if path.is_file() else path.rmdir()
+                sleep(5 * attempt)
         if not any(path.is_file() for path in destination.rglob("*")):
             raise RuntimeError(f"Azure ML SDK downloaded no files for named output {output_name!r}")
 
