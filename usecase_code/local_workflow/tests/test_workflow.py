@@ -23,6 +23,31 @@ import process_control
 
 
 class CoverageTests(unittest.TestCase):
+    def test_inventory_handles_absent_ml_catalog_without_restoring_templates(self):
+        scratch = HERE / ".test-artifacts" / uuid4().hex
+        try:
+            home = scratch / "00-install-prereqs"
+            home.mkdir(parents=True)
+            (home / "Install_VSCode_SDKs_RunAsAdmin.bat").write_text("@echo off\n", encoding="utf-8")
+            for partial_ml in (False, True):
+                with self.subTest(partial_ml=partial_ml):
+                    if partial_ml:
+                        (scratch / "50-ml-model-factory").mkdir()
+                    manifest = catalog.build(scratch)
+                    self.assertEqual(["prerequisites"], [entry["id"] for entry in manifest["entries"]])
+                    excluded = {entry["path"]: entry["reason"] for entry in manifest["exclusions"]}
+                    self.assertIn("catalog", excluded["50-ml-model-factory"])
+                    self.assertFalse((scratch / "40-agent-factory").exists())
+        finally:
+            shutil.rmtree(scratch)
+
+    def test_generated_manifest_stays_in_requested_checkout(self):
+        scratch = HERE / ".test-artifacts" / uuid4().hex
+        manifest = {"schema": 1, "roots": {}, "entries": [], "exclusions": []}
+        with patch.object(generate, "build", return_value=manifest):
+            outputs = list(generate.outputs(scratch))
+        self.assertEqual([scratch / "local_workflow/manifest.json"], [path for path, _ in outputs])
+
     def test_inventory_excludes_templates_absent_from_branch_source(self):
         absent = {
             ROOT / "00-install-prereqs/Install_VSCode_SDKs_RunAsAdmin.bat",
