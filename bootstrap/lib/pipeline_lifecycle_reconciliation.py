@@ -111,6 +111,22 @@ def _never_dispatched(run, worker):
             and "remote_run" not in run and not any(key.startswith("pending_") for key in run) and worker is None)
 
 
+def _stopped_before_mutation(active, records, documents):
+    """Bug #13/#16: abort() frees the inner claim of a run that refused before any Azure write.
+
+    An absent inner claim then proves only that nothing is running; it is NOT a completed native run.
+    Every member must hold a blocked, never-dispatched receipt; anything that may have written still
+    needs exact succeeded receipts (completed) or a retained claim (interrupted)."""
+    return (active is None and bool(documents) and all(
+        _never_dispatched(records.get("runs/" + document["run_id"] + ".json"),
+                          records.get("runs/" + document["run_id"] + ".worker.json"))
+        for document in documents))
+
+
+def _completed_native(active, records, documents):
+    return active is None and not _stopped_before_mutation(active, records, documents)
+
+
 class RetainedClaimReconciliation:
     def __init__(self, provider, *, review, admission, evidence):
         require(callable(getattr(provider, "read", None)) and callable(getattr(provider, "replace", None))
@@ -161,23 +177,24 @@ class RetainedClaimReconciliation:
     def _native(state, documents):
         """Bind immutable claims and receipts, including every member of a cohort."""
         active = state.get("active")
-        completed = active is None
-        require(completed or isinstance(active, dict) and active.get("kind") in ("run", "deletion-cohort"),
+        unbound = active is None
+        completed = _completed_native(active, state["records"], documents)
+        require(unbound or isinstance(active, dict) and active.get("kind") in ("run", "deletion-cohort"),
                 "reconciliation-exact-native-claim-required")
         require(len({document["run_id"] for document in documents}) == len(documents)
                 and len({document["manifest_hash"] for document in documents}) == len(documents),
                 "reconciliation-duplicate-native-manifest")
         scopes = _scope_set(documents)
-        context = active.get("context") if not completed else None
-        require(completed or isinstance(context, dict) and context and len(set(context.values())) == 1
+        context = active.get("context") if not unbound else None
+        require(unbound or isinstance(context, dict) and context and len(set(context.values())) == 1
                 and all(fl.guid(value) for value in context.values()),
                 "reconciliation-native-context-invalid")
         records = state["records"]
         selected = {}
-        cohort = all(document["operation"] == "delete" for document in documents) if completed else (
+        cohort = all(document["operation"] == "delete" for document in documents) if unbound else (
             active["kind"] == "deletion-cohort")
         if not cohort:
-            require(len(documents) == 1 and (completed or active.get("run_id") == documents[0]["run_id"]
+            require(len(documents) == 1 and (unbound or active.get("run_id") == documents[0]["run_id"]
                     and active.get("manifest_hash") == documents[0]["manifest_hash"]
                     and set(context) == set(scopes)), "reconciliation-native-claim-mismatch")
         else:
@@ -186,7 +203,7 @@ class RetainedClaimReconciliation:
             logical.update("scaleset/" + document["target"]["factory_id"] + "/"
                            + document["target"]["scaleset_id"] for document in documents)
             require(all(document["operation"] == "delete" for document in documents)
-                    and (completed or active.get("manifests") == hashes and active.get("cohort_hash") == fl.digest(hashes)
+                    and (unbound or active.get("manifests") == hashes and active.get("cohort_hash") == fl.digest(hashes)
                     and set(context) == set(scopes) | logical and active.get("claim_id") in context.values()
                     and active.get("owner_hash") == fl.digest({
                         key: value for key, value in active.items() if key != "owner_hash"})),
@@ -218,11 +235,11 @@ class RetainedClaimReconciliation:
                     "reconciliation-exclusive-writer-required")
             prefix = "runs/" + document["run_id"]
             claim, run = records.get(prefix + ".claim.json"), records.get(prefix + ".json")
-            expected_context = None if completed else {scope: context[scope] for scope in _scope_set([document])}
+            expected_context = None if unbound else {scope: context[scope] for scope in _scope_set([document])}
             require(isinstance(claim, dict) and claim.get("run_id") == document["run_id"]
                     and claim.get("manifest_hash") == document["manifest_hash"]
                     and claim.get("source") == document["source"]
-                    and (fl.hash_value(claim.get("lease_context_hash")) if completed else
+                    and (fl.hash_value(claim.get("lease_context_hash")) if unbound else
                          claim.get("lease_context_hash") == fl.digest(expected_context)),
                     "reconciliation-native-execution-claim-required")
             require(isinstance(run, dict) and run.get("execution_claim") == claim
@@ -338,7 +355,7 @@ class RetainedClaimReconciliation:
                 and origin.get("run_id") != previous.get("run_id"),
                 "reconciliation-new-provider-run-required")
         records = self._native(state, documents)
-        completed = state["active"] is None
+        completed = _completed_native(state["active"], state["records"], documents)
         require(not completed or len(prior["plan"]["stages"]) == 1,
                 "reconciliation-completed-exact-native-stage-required")
         history = self._prior_outer(outer, claim, previous, state["repository"], completed=completed)
@@ -375,7 +392,7 @@ class RetainedClaimReconciliation:
             "plan_hash": stage["reconciliation"]["prior_plan_hash"]},
             "reconciliation-recovery-parent-mismatch")
         proposal = stage["reconciliation"]
-        completed = proposal["active_before"] is None
+        completed = _completed_native(proposal["active_before"], proposal.get("native_records", {}), stage["manifests"])
         continuation = completed and any("foundry_identity_stage" in doc.get("deployment", {})
                                          for doc in stage["manifests"])
         require(proposal.get("completed_outcome") is completed
