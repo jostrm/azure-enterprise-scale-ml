@@ -59,6 +59,45 @@ the two streaming AutoML forecasting routes require observed request-aligned
 history and are intentionally excluded. Retired, placeholder, assets, helpers
 and navigation directories are not fictitious applications.
 
+Release inventory
+-----------------
+Run generation from the target checkout only; do not copy main's manifest or
+generated clients over missing release templates. Both the template directory
+and its source evidence must exist. Missing prerequisites/SharePoint templates
+are recorded as exclusions and are never restored by generation. --write only
+updates expected generated files; it does not delete previously copied orphans.
+Review the resulting diff before integrating.
+
+Some releases move esml-v2, mcp, healthmodel and
+copy_my_subfolders_to_my_grandparent beneath usecase_code. The manifest classifies
+these roots when present, but moving SDKs/operators does not make them application
+leaves. Existing teaching/copy notebooks must not be executed automatically.
+These SDK/operator surfaces are not part of the numbered-template leaf count.
+Classification alone is not runnable coverage. The conditional MCP entry below
+is a separate operator entry; its four scripts are not four fictitious servers.
+
+The four known mcp/usecase_code examples have distinct source-backed contracts:
+  foundry_connection_plan.py: explicit IDs/endpoint, offline plan; no apply.
+  foundry_readonly.py: configured local preview; --live-read-only explicitly
+    enables paid inference and approved MCP reads.
+  read_only_client.py: real Factory API health/capability reads over a managed
+    stdio child; read-only does NOT mean offline.
+  health_models.py: foreground stdio extension, not an HTTP application.
+When all four scripts and mcp/pyproject.toml exist beneath usecase_code, generation
+adds mcp/usecase_code/quickstart.ipynb and Start-Local.ps1 plus mcp/.local-workflow.
+Select EntryScript explicitly (blank means foundry_connection_plan.py). ConfigFile
+is reviewed sample-argument JSON; RuntimeFile is the actual Factory agent config
+for runtime examples. The generated notebook lists exact required/optional keys.
+The helper only runs the native configured preview for foundry_readonly.py; paid
+model inference remains a separately approved native CLI operation. For health,
+an official MCP client calls only health_api_version on the actual extension and
+closes the stdio child on success or error. Both health and read_only_client require
+AllowAzure even though they are read-only. No HTTP Start/Stop, deployment or
+permission grant is inferred. Runtime examples also require the selected full
+repository and separately reviewed shared agent dependencies in the local .venv.
+Missing packages/source fail actionably; they are never restored from another
+branch. Main's root-level mcp package is not moved or modified by this generator.
+
 Managed Windows processes bind only 127.0.0.1, refuse occupied ports, persist
 PID/executable/root/start-time and require HTTP readiness. Stop verifies a held
 OS handle before termination; it never kills by name. Runtime logs live in

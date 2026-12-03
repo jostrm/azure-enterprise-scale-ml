@@ -163,6 +163,9 @@ def setup(entry, root, executable, notebook):
 def command(entry, root, *, config=None, target="", sources=None, source="", question="",
             output=None, runtime=None, scenario="", entry_script="", remote_scenario=""):
     workspace = (root / entry["workspace"]).resolve()
+    if entry["kind"] == "mcp-samples":
+        import mcp_samples
+        return mcp_samples.command(workspace, config, runtime, entry_script, question)
     if entry["run"] == ["function-health"]:
         return [str(Path(__file__).parent / "function_probe.py"), "--workspace", str(workspace)], workspace
     if entry["kind"] == "ml":
@@ -208,7 +211,11 @@ def execute(entry, root, action="Check", *, allow_azure=False, allow_write=False
     root = Path(root).resolve()
     if action not in entry["actions"]:
         raise ValueError(f"{action} not supported for {entry['id']}; supported: {', '.join(entry['actions'])}")
-    if action in ("Start", "Run") and entry["cloud"] and not allow_azure:
+    cloud = entry["cloud"]
+    if action == "Run" and entry["kind"] == "mcp-samples":
+        import mcp_samples
+        cloud = mcp_samples.cloud_required(options.get("entry_script", ""))
+    if action in ("Start", "Run") and cloud and not allow_azure:
         raise ValueError("AllowAzure is required: review identity, data access, charges and private network reachability first.")
     if action not in ("Check", "Validate") and not allow_write:
         raise ValueError("AllowWrite is required for local installs/logs/process state/output/test caches.")
