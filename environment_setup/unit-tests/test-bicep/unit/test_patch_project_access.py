@@ -317,3 +317,15 @@ def test_missing_live_grant_after_deployment_is_not_success(patcher, config):
         return response
     with pytest.raises(RuntimeError, match="missing"):
         invoke(patcher, config, cli, "--mode", "apply")
+
+
+def test_role_verification_accepts_azure_normalized_custom_role_id(patcher, config):
+    azure = Azure()
+    def cli(*args):
+        response = azure(*args)
+        if args[:3] == ("deployment", "group", "create"):
+            contract = response["properties"]["outputs"]["registryAccess"]["value"]
+            contract["credentialRoleId"] = contract["credentialRoleId"].replace(
+                f"/subscriptions/{SUB}/providers/", COMMON + "/providers/")
+        return response
+    assert invoke(patcher, config, cli, "--mode", "apply")["status"] == "applied"
