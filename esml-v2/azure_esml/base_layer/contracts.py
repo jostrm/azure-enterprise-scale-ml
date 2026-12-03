@@ -114,6 +114,18 @@ class IModelRegistry(ABC):
         """Download the version's artifact below a new destination folder."""
 
 
+class ILakeFolder(ABC):
+    """Create-only folder uploads and single-file reads in the selected lake container (scoring input and output)."""
+
+    @abstractmethod
+    def upload_folder(self, folder: Path, prefix: str) -> dict:
+        """Upload every file below folder to an empty lake prefix; returns {relative path: sha256}."""
+
+    @abstractmethod
+    def read_parquet(self, prefix: str, name: str = "predictions.parquet"):
+        """The single parquet file with this name below prefix, as (DataFrame, blob name)."""
+
+
 class IFolderCatalog(ABC):
     @abstractmethod
     def list_folders(self, prefix: str) -> tuple[str, ...]:

@@ -217,6 +217,60 @@ def test_import_refuses_changed_files_a_changed_manifest_and_the_same_environmen
     backend.register_model.assert_not_called()
 
 
+class FakeLake:
+    """ILakeFolder in memory: create-only uploads, predictions served for the output prefix."""
+
+    def __init__(self, predictions=None):
+        self.uploads, self.predictions = {}, predictions
+
+    def upload_folder(self, folder, prefix):
+        if prefix in self.uploads:
+            raise ValueError("Lake path is not empty")
+        self.uploads[prefix] = sorted(path.name for path in Path(folder).iterdir())
+        return {name: "0" * 64 for name in self.uploads[prefix]}
+
+    def read_parquet(self, prefix, name="predictions.parquet"):
+        return self.predictions, prefix + "/" + name
+
+
+def scoring(life, lake, frame, run="score-9"):
+    return life.score(frame, lake=lake, model_id=f"azureml:{life.model_name}:7", mode="custom",
+                      inference_date_utc="2026-12-03", inference_run_id=run)
+
+
+def test_scoring_uploads_unlabeled_gold_rows_once_and_checks_one_prediction_per_request(tmp_path):
+    pd = pytest.importorskip("pandas")
+    life, _, _ = lifecycle(tmp_path)
+    life.project.execute_pipeline = MagicMock(return_value={"name": "score-job", "status": "Running"})
+    life.project.wait_for_completion = MagicMock(return_value={"name": "score-job", "status": "Completed"})
+    frame = pd.DataFrame({"request_id": ["r1", "r2"], "Month": ["1961-01-01", "1961-02-01"]})
+    lake = FakeLake(pd.DataFrame({"request_id": ["r1", "r2"], "prediction": [450.0, 430.0]}))
+    result = scoring(life, lake, frame)
+    (prefix, files), = lake.uploads.items()
+    assert prefix.endswith("/models/7/runs/score-9/gold") and "lineage.json" in files
+    assert result["rows"] == 2 and result["status"] == "Completed" and result["job"] == "score-job"
+    assert result["predictions"].endswith("/predictions.parquet")
+    lineage = load_json(tmp_path / "score-9" / "gold-input" / "lineage.json")
+    assert lineage["purpose"] == "inference" and lineage["labels_included"] is False and lineage["scope"] == life.scope
+    assert scoring(life, lake, frame)["rows"] == 2  # a repeat reads the receipts: no second upload or job
+    assert len(lake.uploads) == 1
+    life.project.execute_pipeline.assert_called_once()
+
+
+def test_scoring_refuses_rows_without_unique_request_ids_and_incomplete_predictions(tmp_path):
+    pd = pytest.importorskip("pandas")
+    life, _, _ = lifecycle(tmp_path)
+    life.project.execute_pipeline = MagicMock(return_value={"name": "score-job", "status": "Running"})
+    life.project.wait_for_completion = MagicMock(return_value={"name": "score-job", "status": "Completed"})
+    lake = FakeLake(pd.DataFrame({"request_id": ["r1"], "prediction": [450.0]}))
+    with pytest.raises(ValueError, match="unique request_id"):
+        scoring(life, lake, pd.DataFrame({"request_id": ["r1", "r1"], "Month": ["1961-01-01", "1961-02-01"]}))
+    assert lake.uploads == {}
+    frame = pd.DataFrame({"request_id": ["r1", "r2"], "Month": ["1961-01-01", "1961-02-01"]})
+    with pytest.raises(ValueError, match="one usable prediction per request"):
+        scoring(life, lake, frame, run="score-10")
+
+
 def test_batch_scoring_is_planned_for_a_pinned_version_and_submitted_once(tmp_path):
     life, _, _ = lifecycle(tmp_path)
     planned = life.plan_batch_scoring(model_id=f"azureml:{life.model_name}:7", mode="custom",

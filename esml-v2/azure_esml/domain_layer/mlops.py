@@ -18,7 +18,7 @@ from ml_model_factory.selection import canonical_hash
 from ml_model_factory.serving import _model_name_version
 from ml_model_factory.tags import assert_scope
 
-from azure_esml.base_layer.contracts import IModelRegistry
+from azure_esml.base_layer.contracts import ILakeFolder, IModelRegistry
 
 from .contracts import PipelineRequest, PipelineType
 from .project import ESMLProject
@@ -220,6 +220,53 @@ class ModelLifecycle:
                   "input": plan.document["inputs"]["gold"]["path"],
                   "output": plan.document["outputs"]["inference"]["path"], "published": False}
         write_json(directory / "inference-request.json", result)
+        return result
+
+    def _lake_prefix(self, uri: str) -> str:
+        expected = f"azureml://datastores/{self.project.settings.storage['datastore']}/paths/"
+        if not isinstance(uri, str) or not uri.startswith(expected):
+            raise ValueError("Scoring paths must use the selected lake datastore")
+        return uri[len(expected):].strip("/")
+
+    def score(self, frame, *, lake: ILakeFolder, model_id: str, mode: str, inference_date_utc: str,
+              inference_run_id: str, lineage: dict | None = None, timeout_seconds=7200, poll_seconds=30) -> dict:
+        """Score unlabeled rows with a pinned version: upload them once as gold input, run GOLD_INFERENCE once and
+        require one usable prediction per request_id. A repeat returns the recorded result."""
+        from azure_esml.base_layer.tables import write_table
+
+        directory = self.rollout.output / identifier(inference_run_id, "inference_run_id")
+        result_path = directory / "scoring-result.json"
+        if result_path.exists():
+            return load_json(result_path)
+        if "request_id" not in frame or frame.empty or frame["request_id"].duplicated().any():
+            raise ValueError("Gold inference rows need a unique request_id")
+        request_path = directory / "inference-request.json"
+        planned = (load_json(request_path) if request_path.exists() else self.plan_batch_scoring(
+            model_id=model_id, mode=mode, inference_date_utc=inference_date_utc, inference_run_id=inference_run_id))
+        if planned["model_id"] != self._reference(self._own_version(model_id)):
+            raise ValueError("This scoring run was planned for another model version; choose a new inference_run_id")
+        receipt = directory / "gold-input.json"
+        if not receipt.exists():
+            gold = directory / "gold-input"
+            if gold.exists() and any(gold.iterdir()):
+                raise ValueError("A previous gold input is incomplete; reconcile the lake path before retrying")
+            metadata = write_table(frame, gold, format="parquet")
+            write_json(gold / "lineage.json", {
+                **(lineage or {}), "scope": self.scope,
+                "use_case": self.project.settings.model(self.model_number).use_case, "medallion_stage": "gold",
+                "purpose": "inference", "labels_included": False, "output": metadata})
+            write_json(receipt, {"status": "upload_requested", "path": planned["input"], "rows": len(frame)})
+            files = lake.upload_folder(gold, self._lake_prefix(planned["input"]))
+            write_json(receipt, {"status": "uploaded", "path": planned["input"], "rows": len(frame), "files": files})
+        elif load_json(receipt).get("status") != "uploaded":
+            raise ValueError("An earlier gold upload has an uncertain outcome; reconcile the lake path first")
+        rows = load_json(receipt)["rows"]
+        finished = self.run_batch_scoring(inference_run_id, timeout_seconds=timeout_seconds, poll_seconds=poll_seconds)
+        predictions, blob = lake.read_parquet(self._lake_prefix(planned["output"]))
+        if len(predictions) != rows or "prediction" not in predictions or predictions["prediction"].isna().any():
+            raise ValueError("Scoring did not produce one usable prediction per request")
+        result = {**finished, "rows": rows, "predictions": blob}
+        write_json(result_path, result)
         return result
 
     def run_batch_scoring(self, inference_run_id: str, *, timeout_seconds=7200, poll_seconds=30) -> dict:
