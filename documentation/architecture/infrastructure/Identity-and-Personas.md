@@ -210,7 +210,14 @@ in addition to role-assignment write permission. Managed identities do not recei
 this credential role; they use Entra authentication. `groups-v1` continues to clear
 the legacy human channel: this change does not bypass reviewed persona policy.
 
-There is no `enablePushOnACR` variable in the shipped YAML or JSON.
+`enablePushOnACR` is an opt-in ADO project access-repair switch in YAML/JSON
+(default false). The shared services job evaluates the JSON-exported runtime
+value in its Foundry phase, after persona reconciliation and before firewall
+cleanup, then runs the existing access patch with the original project connection.
+It requires the full JSON and both Common ACR selectors, and skips deletion.
+False skips only the extra repair; it neither revokes grants nor disables the
+normal deployment's ACR assignments. The usual project deployment still runs;
+the standalone access pipeline remains available for an access-only operation.
 `useCommonACR` selects the shared registry; `updateCommonACR=false` skips rewriting
 its settings but does not disable these access assignments. `acr_adminUserEnabled`
 remains false by default. This fix does not enable admin credentials: clients must

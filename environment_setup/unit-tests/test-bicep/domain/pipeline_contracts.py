@@ -90,6 +90,8 @@ ENABLE_AI_FOUNDRY_HUB enableAIFoundryHub
 # Access mode is validated with manifests/marker guards by test_enable_personas,
 # not the service-flag matrix (true cannot be exercised without a manifest).
 ACCESS_FLAGS = {"ENABLE_PERSONAS": "enablePersonas"}
+# ADO-only repair, covered by test_project_access_pipeline_step rather than GHA service provisioning.
+ADO_ACCESS_FLAGS = {"enablePushOnACR"}
 
 # These flags are inventoried/default-checked, NOT claimed as deployable services.
 CONFIG_ONLY_EXCEPTIONS = {
@@ -156,10 +158,13 @@ def inventory_errors(env: dict, ado: dict) -> list[str]:
     errors = []
     inventory = {**FEATURES, **ACCESS_FLAGS}
     for label, values, expected in ((".env.template", env, set(inventory)),
-                                     ("variables.yaml", ado, set(inventory.values()))):
+                                     ("variables.yaml", ado, set(inventory.values()) | ADO_ACCESS_FLAGS)):
         actual = {key for key in values if key.lower().startswith("enable")}
         if actual != expected:
             errors.append(f"{label}: uncontracted={sorted(actual - expected)}, missing={sorted(expected - actual)}")
+    for key in ADO_ACCESS_FLAGS:
+        if ado.get(key) != "false":
+            errors.append(f"ADO {key}: access repair must default to false")
     for public, runtime in inventory.items():
         for label, values, key in (("GHA", env, public), ("ADO", ado, runtime)):
             if key in values and values[key] not in ("true", "false"):
