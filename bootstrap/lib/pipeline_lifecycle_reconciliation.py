@@ -25,6 +25,8 @@ Full Foundry runtime completion remains blocked pending live agent/grant proof.
 
 import copy
 import fnmatch
+import json
+import sys
 from types import SimpleNamespace
 from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID, uuid5
@@ -968,6 +970,9 @@ class NativeReconciliationEvidence:
                     permissions.append(self._permissions(cloud, "/".join(scope.split("/")[:3])))
             closure, bodies = fl.collect_resource_closure(cloud, present)
             own = {value.lower() for value in document["locks"]["scopes"]}
+            # Rule R: a stopped run (not a completed one) may own what it provably created; see fl.reconciled_new_owner.
+            stopped_worker = (None if proposal.get("completed_outcome")
+                              else proposal["native_records"].get("runs/" + document["run_id"] + ".worker.json"))
             owners, resources, dependencies = {}, list(absent), []
             for scope in present:
                 if scope in own:
@@ -980,9 +985,17 @@ class NativeReconciliationEvidence:
                     require(fl.resource_terminal(body), "reconciliation-resource-not-terminal")
                     tags = {name.lower(): value for name, value in (body.get("tags") or {}).items()}
                     owner = {name: tags[tag] for name, tag in fl.TAG_KEYS.items() if tag in tags}
+                    source = "tags" if owner else "observed-retained"
+                    if not owner and section == "resources" and fl.arm_scope(key).lower() in own:
+                        adopted = fl.reconciled_new_owner(key, bodies, stopped_worker, document["target"])
+                        if adopted:
+                            owner, source = adopted, fl.RECONCILED_NEW_SOURCE
+                        elif stopped_worker is not None:
+                            print(json.dumps({"event": "reconciliation-untagged-not-adopted", "resource_id": key},
+                                             sort_keys=True), file=sys.stderr, flush=True)
                     item = {"id": key, "present": True, "metadata": copy.deepcopy(metadata),
                             "owner": owner or owners.get(key, {}),
-                            "ownership_source": "tags" if owner else "observed-retained",
+                            "ownership_source": source,
                             "resource_identity": self._resource_facts(key, body),
                             "references": self._references(key, body)}
                     (resources if fl.arm_scope(key).lower() in own else dependencies).append(item)

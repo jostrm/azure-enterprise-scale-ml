@@ -32,7 +32,7 @@ import time
 import types
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPSConnection, IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -986,7 +986,8 @@ def validate_deployment_plan(document):
     known = plan.get("known_ownership", {})
     require(isinstance(known, dict) and all(
         isinstance(key, str) and key == key.lower() and NESTED_ID.fullmatch(key)
-        and isinstance(value, dict) and guid(value.get("run_id")) and hash_value(value.get("receipt_hash"))
+        and isinstance(value, dict) and (guid(value.get("run_id")) and hash_value(value.get("receipt_hash"))
+                                         or reconciliation_audit_evidence(value))
         for key, value in known.items()), "invalid-known-ownership-evidence")
     if plan.get("bootstrap_foundation", {}).get("contract") == EXACT_BOOTSTRAP_CONTRACT:
         validate_exact_bootstrap(document)
@@ -2488,6 +2489,92 @@ def inherited_new_resource_owner(resource_id, bodies):
     return {}
 
 
+# Rule R (Bug #16 part 2, option R1, approved 2026-12-04): a worker that failed after its first write leaves untagged
+# children (private endpoint NICs, secrets, rules) in its own groups that no succeeded receipt owns, so the reviewed
+# residual re-plan stopped with child-ownership-evidence-required and every such stop cost a fresh factory. The
+# retained-claim reconciliation adopts such a child exactly as the success path owns a NEW untagged resource
+# (inherited_new_resource_owner), and only with proof the run created it: its id is absent from the inventory the
+# worker recorded before its first write, and ARM's systemData.createdAt lies inside the claim window (R1). The
+# adoption is shown to the protected review, stored in the audit record and verified here against its hash.
+RECONCILED_NEW_SOURCE = "reconciled-new-during-claim"
+RECONCILIATION_AUDIT_CONTRACT = "pipeline-retained-claim-reconciliation-v1"
+RECONCILIATION_AUDIT_RECORD = re.compile(r"pipeline-claim-reconciliations/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json")
+RECONCILED_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def _arm_time(value):
+    """An ARM or utc_now() timestamp as an aware datetime (7-digit fractions allowed), else None."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?([+-]\d{2}:\d{2})?", text)
+    if not match:
+        return None
+    fraction = (match.group(2) or "")[:6].ljust(6, "0")
+    try:
+        parsed = datetime.fromisoformat(match.group(1) + "." + fraction + (match.group(3) or "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def reconciled_new_owner(resource_id, bodies, worker, target):
+    """Rule R: the owner the failed run's tagged parent gives a child the run provably created, else None."""
+    key = str(resource_id).lower()
+    inventory = worker.get("pre_write_inventory") if isinstance(worker, dict) else None
+    if not (isinstance(inventory, dict) and isinstance(inventory.get("resource_ids"), list)
+            and NESTED_ID.fullmatch(key) and not RG_ID.fullmatch(key)):
+        return None
+    if key in {str(item).lower() for item in inventory["resource_ids"]}:
+        return None
+    body = (bodies or {}).get(key)
+    if not _without_ownership_tags(body):
+        return None
+    start, end = _arm_time(inventory.get("observed_at")), _arm_time(worker.get("updated_at"))
+    created = _arm_time((body.get("systemData") or {}).get("createdAt") if isinstance(body.get("systemData"), dict)
+                        else None)
+    if start is None or end is None or created is None or not (
+            start - RECONCILED_CLOCK_SKEW <= created <= end + RECONCILED_CLOCK_SKEW):
+        return None
+    owner = inherited_new_resource_owner(key, bodies)
+    if not all(owner.get(field) and owner.get(field) == target.get(field) for field in ("factory_id", "scaleset_id")):
+        return None
+    if owner.get("project_id") is not None and owner["project_id"] not in (target.get("project_ids") or []):
+        return None
+    return owner
+
+
+def reconciliation_audit_evidence(value):
+    return (isinstance(value, dict) and set(value) == {"audit_record", "audit_hash"}
+            and isinstance(value["audit_record"], str) and bool(RECONCILIATION_AUDIT_RECORD.fullmatch(value["audit_record"]))
+            and hash_value(value["audit_hash"]))
+
+
+def reconciliation_audit_owner(locks, evidence, resource_id, body_hash, cache, drift=None):
+    """Rule R: the owner an audited reconciliation adopted for exactly this id. A body hash that changed after the
+    audit is appended to `drift` as a warning when given (standing rule: hashes warn, id and owner decide)."""
+    require(reconciliation_audit_evidence(evidence), "child-ownership-evidence-required")
+    cache_key = (evidence["audit_record"], evidence["audit_hash"])
+    if cache_key not in cache:
+        _, _, audit = locks.request("GET", evidence["audit_record"])
+        require(isinstance(audit, dict) and digest(audit) == evidence["audit_hash"] and audit.get("schema") == 1
+                and audit.get("contract") == RECONCILIATION_AUDIT_CONTRACT and audit.get("azure_writes") is False,
+                "child-ownership-receipt-unverified")
+        cache[cache_key] = audit
+    audit = cache[cache_key]
+    matches = [row for child in (audit.get("observed") or {}).get("children", []) for row in child.get("resources", [])
+               if str(row.get("id", "")).lower() == resource_id.lower()
+               and row.get("ownership_source") == RECONCILED_NEW_SOURCE]
+    require(len(matches) == 1, "child-instance-ownership-unverified")
+    if (matches[0].get("metadata") or {}).get("body_hash") != body_hash:
+        require(drift is not None, "child-instance-ownership-unverified")
+        drift.append(resource_id)
+    owner = matches[0].get("owner")
+    require(isinstance(owner, dict) and owner.get("factory_id") and owner.get("scaleset_id"),
+            "child-receipt-target-mismatch")
+    return copy.deepcopy(owner)
+
+
 UNTAGGABLE_GROUP_EXTENSIONS = {"microsoft.authorization/roleassignments"}
 DNS_POLICY_EXEMPTION_CONTRACT = "aifactory-dns-policy-exemption-v1"
 
@@ -3431,6 +3518,8 @@ def existing_receipt_owner(locks, known, resource_id, resources, cache, bodies=N
     inherited ownership stays strict."""
     key = resource_id.lower()
     evidence = known.get(key, {})
+    if isinstance(evidence, dict) and "audit_record" in evidence:
+        return reconciliation_audit_owner(locks, evidence, key, resources[key]["body_hash"], cache, drift)
     parent = None
     if not evidence and NESTED_ID.fullmatch(key):
         if resource_type_from_id(key) == AZURE_CREATED_TABLE_TYPE:
@@ -3878,7 +3967,8 @@ class RepositoryCoordination:
         self.authorize(self.document)
 
     def request(self, method, name, data=None, headers=None, allowed=(200,), query=""):
-        require(not query and re.fullmatch(r"runs/[a-fA-F0-9-]{36}\.(?:claim\.|worker\.)?json", name),
+        require(not query and (re.fullmatch(r"runs/[a-fA-F0-9-]{36}\.(?:claim\.|worker\.)?json", name)
+                               or method == "GET" and RECONCILIATION_AUDIT_RECORD.fullmatch(name)),
                 "single-writer-record-path-invalid")
         head, value = self.state()
         records = value["records"]
@@ -5031,7 +5121,8 @@ def foundry_identity_preparation(cloud, document, known_ownership):
     """Recover generated run inputs only; complete source/step binding is checked after rebuilding the plan."""
     matches = []
     for identifier, evidence in known_ownership.items():
-        if resource_type_from_id(identifier) != "microsoft.managedidentity/userassignedidentities":
+        if (resource_type_from_id(identifier) != "microsoft.managedidentity/userassignedidentities"
+                or reconciliation_audit_evidence(evidence)):
             continue
         require(isinstance(evidence, dict) and guid(evidence.get("run_id")) and hash_value(evidence.get("receipt_hash")),
                 "native-foundry-identity-producer-receipt-required")
@@ -7849,6 +7940,7 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
                         if row["change_type"] != "NoChange"}
         preserved_ids = {key for key, row in bootstrap_owners.items() if row.get("preserve") is True}
         verify_bootstrap_preservation(document, document["deployment"]["changes"])
+        pre_write_observed_at = utc_now()
         existing_scopes = []
         for scope in document["locks"]["scopes"] + document["locks"]["common_dependencies"]:
             status, _, group = cloud.arm("GET", scope, RG_API, allowed=(200, 404))
@@ -7902,6 +7994,8 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
                 print(json.dumps({"event": "existing-resource-receipt-drift", "resource_ids": sorted(receipt_drift),
                                   "action": "continued; receipt owner verified"}, sort_keys=True),
                       file=sys.stderr, flush=True)
+        # Rule R: ids only, persisted together with the first write (mutation_started) and kept on failure.
+        receipt["pre_write_inventory"] = {"observed_at": pre_write_observed_at, "resource_ids": sorted(before_ids)}
         locks.assert_held()
         cloud.verify_identity(require_default=True)
         verify_foundry_identity_current(cloud, locks, document)
