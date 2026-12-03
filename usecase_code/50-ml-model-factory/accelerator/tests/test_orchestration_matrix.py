@@ -43,6 +43,7 @@ MODES = ("custom", "automl")
 SCENARIOS = (
     "titanic", "diabetes", "churn", "insurance-regression",
     "air-passengers", "delhi-weather", "orangejuice", "image-multiclass",
+    "image-multiclass-synthetic",
     "image-multilabel", "image-object-detection", "image-instance-segmentation",
 )
 REPRESENTATIVES = (
@@ -235,7 +236,11 @@ def test_catalog_selection_gates_are_distinct_from_renderability(name, evidence)
     scenario = scenario_named(name)
     validate_scenario(scenario)
     blocked = name in {"churn", "orangejuice", "image-multiclass"}
-    if blocked:
+    if scenario["dataset"].get("synthetic"):
+        # Generated locally, never Kaggle-ingested: not blocked by a license or selection gate.
+        with pytest.raises(ValueError, match="Kaggle ingestion"):
+            validate_scenario(scenario, require_dataset=True)
+    elif blocked:
         with pytest.raises(ValueError, match="license-review|required-selection"):
             validate_scenario(scenario, require_dataset=True)
     else:

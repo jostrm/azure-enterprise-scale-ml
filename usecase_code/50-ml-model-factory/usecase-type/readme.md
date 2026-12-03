@@ -6,7 +6,7 @@
 
 **Edit/run guidance:** Customize project copies and their configuration; do not duplicate shared engine code.
 
-**Status:** Executable notebook templates exist for 124 of 126 leaf combinations (192 notebooks, one per configured scenario); every leaf README states its route, prerequisites and limitations. Cloud steps stay behind switches that default to false.
+**Status:** Executable notebook templates exist for 124 of 126 leaf combinations (210 notebooks, one per configured scenario); every leaf README states its route, prerequisites and limitations. Cloud steps stay behind switches that default to false.
 
 [Scenario configuration](../user-config/model/scenarios/readme.md) | [Shared execution code](../accelerator/readme.md) | [Start here](../readme.md)
 

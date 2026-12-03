@@ -252,3 +252,25 @@ def test_vision_training_and_unlabeled_lake_inference(task, tmp_path):
     output = pd.read_parquet(Path(result["output"]) / "predictions.parquet")
     assert len(output) == 1 and output["request_id"].iloc[0] == "image-1"
     assert isinstance(output["prediction"].iloc[0], str)
+
+
+@pytest.mark.parametrize("name", ["churn", "image"])
+def test_synthetic_sources_are_captured_with_verified_generator_provenance(name, tmp_path):
+    from test_synthetic import image_scenario, synthetic_scenario
+    from ml_model_factory.synthetic import generate
+
+    definition = synthetic_scenario() if name == "churn" else image_scenario()
+    generate(definition, tmp_path / "raw")
+    source = tmp_path / "raw" / definition["dataset"]["file"]
+    layout = LakeLayout.from_config({**CONFIG, "use_case": definition["name"]})
+    capture_source(definition, layout, source, tmp_path / "lake")
+    manifest = verified_manifest(layout.local_path(tmp_path / "lake", "dataset_root"))
+    assert manifest["download_provenance_verified"] is True
+    other = copy.deepcopy(definition)
+    other["dataset"]["synthetic"]["seed"] += 1
+    with pytest.raises(ValueError, match="Synthetic provenance"):
+        capture_source(other, layout, source, tmp_path / "lake-other")
+    tampered = next(path for path in sorted(source.rglob("*")) if path.is_file()) if source.is_dir() else source
+    tampered.write_bytes(tampered.read_bytes()[:-1] + b"0")
+    with pytest.raises(ValueError, match="provenance hashes"):
+        capture_source(definition, layout, source, tmp_path / "lake-tampered")

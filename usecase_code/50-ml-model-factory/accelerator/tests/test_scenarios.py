@@ -32,8 +32,14 @@ def workspace():
 def test_scenario_contract(path):
     scenario = validate_scenario(load_json(path))
     assert scenario["name"] == path.stem
-    assert scenario["dataset"]["provider"] == "kaggle"
-    if scenario["dataset"].get("status") in {"required-selection", "license-review"}:
+    synthetic = scenario["dataset"].get("synthetic")
+    assert scenario["dataset"]["provider"] == ("lake" if synthetic else "kaggle")
+    if synthetic:
+        # Generated locally by `synthesize`; there is no Kaggle ingestion to gate.
+        assert scenario["dataset"]["license"] == "synthetic"
+        with pytest.raises(ValueError, match="Kaggle ingestion"):
+            validate_scenario(scenario, require_dataset=True)
+    elif scenario["dataset"].get("status") in {"required-selection", "license-review"}:
         with pytest.raises(ValueError, match="Dataset"):
             validate_scenario(scenario, require_dataset=True)
     else:
@@ -43,7 +49,11 @@ def test_scenario_contract(path):
         assert scenario["custom"]["seasonal_period"] > 0
     if scenario["task"].startswith("image_"):
         assert scenario["vision"]["pretrained"] is False
-        assert scenario["vision"]["max_steps_per_epoch"] <= 5
+        if synthetic:
+            # Small learnable CPU budget (about a minute); Kaggle smoke scenarios keep 5 steps per epoch.
+            assert scenario["vision"]["epochs"] * scenario["vision"]["max_steps_per_epoch"] <= 400
+        else:
+            assert scenario["vision"]["max_steps_per_epoch"] <= 5
 
 
 def test_all_tasks_and_honest_regression():

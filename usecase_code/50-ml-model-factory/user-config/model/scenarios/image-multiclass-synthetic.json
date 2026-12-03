@@ -1,0 +1,16 @@
+{
+  "name": "image-multiclass-synthetic",
+  "task": "image_classification",
+  "model_name": "shape-classification",
+  "dataset": {
+    "provider": "lake", "kind": "dataset", "file": "shapes-synthetic", "version": 1,
+    "license": "synthetic", "status": "configured",
+    "synthetic": {"generator": "shapes-multiclass", "seed": 8, "rows": 800},
+    "notes": "Deterministic synthetic image folder generated locally: 64x64 RGB PNGs of a circle, cross, square or triangle (balanced classes) with random size, position, contrasting colors and noise. No download, third-party data or license review; use it to exercise the multi-class pipeline, not to claim real-world accuracy."
+  },
+  "split": {"test_size": 0.2, "validation_size": 0.2, "seed": 42},
+  "vision": {"format": "image_folder", "image_root": ".", "image_base_uri": null, "pretrained": false, "device": "cpu", "image_size": 64, "epochs": 10, "batch_size": 16, "max_steps_per_epoch": 40, "learning_rate": 0.01},
+  "automl": {"primary_metric": "accuracy", "limits": {"max_trials": 1, "max_concurrent_trials": 1, "timeout_minutes": 20}},
+  "custom": {"algorithm": "resnet18"},
+  "quality": {}
+}

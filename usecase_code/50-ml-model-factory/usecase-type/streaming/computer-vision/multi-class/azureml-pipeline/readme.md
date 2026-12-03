@@ -14,7 +14,7 @@
 
 ## Implementation
 
-**Examples:** [image-multiclass-custom-pipeline.ipynb](image-multiclass-custom-pipeline.ipynb)
+**Examples:** [image-multiclass-synthetic-custom-pipeline.ipynb](image-multiclass-synthetic-custom-pipeline.ipynb), [image-multiclass-custom-pipeline.ipynb](image-multiclass-custom-pipeline.ipynb)
 
 **Training:** Factory Azure ML v2 pipeline with a custom torchvision training step and the vision quality gate.
 

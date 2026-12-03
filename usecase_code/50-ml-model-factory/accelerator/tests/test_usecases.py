@@ -39,12 +39,12 @@ def test_generated_notebooks_and_readmes_match_the_catalog():
     result = render_all(ROOT)
     assert result["stale"] == [], "Run: python -m ml_model_factory usecase-examples --write"
     assert result["unexpected_notebooks"] == []
-    assert result["notebooks"] == len(NOTEBOOKS) == 192
+    assert result["notebooks"] == len(NOTEBOOKS) == 210
 
 
 def test_root_readme_explains_implementation_dimensions_and_counts():
     text = (ROOT / "readme.md").read_text(encoding="utf-8")
-    for count in ("12 use cases", "60 combinations", "105 implementations", "126 catalog leaves", "192 notebooks"):
+    for count in ("12 use cases", "60 combinations", "105 implementations", "126 catalog leaves", "210 notebooks"):
         assert count in text
     for path in (
         r"usecase-type\batch\classification\azure-automl",

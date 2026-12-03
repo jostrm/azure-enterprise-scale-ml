@@ -68,7 +68,7 @@ The first row features three Agent Factory use cases. The second reproduces all 
 <td align="center" valign="top" width="33%">
 <a href="50-ml-model-factory/usecase-type/readme.md"><img src="50-ml-model-factory/images/usecase-type-thumb.gif" width="260" alt="Animated MLOps lifecycle from governed data to monitored feedback"></a><br>
 <a href="50-ml-model-factory/usecase-type/readme.md"><b>usecase type</b></a><br>
-<sub>Pick a serving pattern, model task and tech stack across 192 generated notebooks.</sub><br>
+<sub>Pick a serving pattern, model task and tech stack across 210 generated notebooks.</sub><br>
 <sub><code>MLOps</code> <code>Batch</code> <code>Online</code> <code>Streaming</code></sub>
 </td>
 <td align="center" valign="top" width="33%">
@@ -121,7 +121,7 @@ Inventory checked against the tracked source tree on **2026-11-02**. A template 
 
 - The four broad problem families are classification, regression, time-series forecasting and computer vision. Computer vision expands into multi-class, multi-label, object detection and instance segmentation: **21 expanded pattern/task groups** across the three serving patterns.
 - Five technology stacks give **105 implementation slots**. Splitting AutoML into its notebook and pipeline-step variants gives **126 catalog leaves**.
-- Both streaming forecasting AutoML leaves are unsupported README-only placeholders. Excluding them leaves **124 template-bearing routes**. The **192 notebooks** specialize those routes for datasets/scenarios; counting them again would double-count implementations.
+- Both streaming forecasting AutoML leaves are unsupported README-only placeholders. Excluding them leaves **124 template-bearing routes**. The **210 notebooks** specialize those routes for datasets/scenarios; counting them again would double-count implementations.
 - Source of truth: the [catalog](50-ml-model-factory/accelerator/src/ml_model_factory/usecases.py), [example generator](50-ml-model-factory/accelerator/src/ml_model_factory/examples.py), and checked-in [use-case tree](50-ml-model-factory/usecase-type/readme.md). Shared engines, data, user configuration and generated ML environment artifacts are not extra use cases.
 
 ### Full stack templates

@@ -14,7 +14,7 @@
 
 ## Implementation
 
-**Examples:** [image-multiclass-automl.ipynb](image-multiclass-automl.ipynb)
+**Examples:** [image-multiclass-synthetic-automl.ipynb](image-multiclass-synthetic-automl.ipynb), [image-multiclass-automl.ipynb](image-multiclass-automl.ipynb)
 
 **Training:** AutoML image training through the factory renderer: a quality-gated pipeline when prepared images are lake-bound, otherwise a standalone training job.
 

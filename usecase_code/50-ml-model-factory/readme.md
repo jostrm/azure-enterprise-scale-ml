@@ -15,7 +15,7 @@
 <td align="center" valign="top" width="33%">
 <a href="usecase-type/readme.md"><img src="images/usecase-type-thumb.gif" width="260" alt="Animated MLOps lifecycle from governed data to monitored feedback"></a><br>
 <a href="usecase-type/readme.md"><b>usecase type</b></a><br>
-<sub>Pick a serving pattern, model task and tech stack across 192 generated notebooks.</sub><br>
+<sub>Pick a serving pattern, model task and tech stack across 210 generated notebooks.</sub><br>
 <sub><code>MLOps</code> <code>Batch</code> <code>Online</code> <code>Streaming</code></sub>
 </td>
 <td align="center" valign="top" width="33%">
@@ -99,7 +99,7 @@ An implementation is `usecase-type\<usecase_type>\<problem_type>\<tech_stack>`. 
 
 The `azure-automl` stack has two variants: `notebook` and `azureml-pipeline-with-automl-step`. They are separate catalog leaves, not additional tech stacks. An AutoML implementation is **Tested and works** only when **both variants** pass.
 
-The catalog contains **12 use cases** (3 x 4), **60 combinations** (3 x 4 x 5), **105 implementations** (3 x 7 expanded problem rows x 5), **126 catalog leaves** (AutoML variants split), and **192 notebooks**. Both streaming forecasting AutoML leaves are unsupported and have no runnable notebooks. From this root, list the source-of-truth catalog with `.\.venv\Scripts\python.exe -m ml_model_factory usecases`.
+The catalog contains **12 use cases** (3 x 4), **60 combinations** (3 x 4 x 5), **105 implementations** (3 x 7 expanded problem rows x 5), **126 catalog leaves** (AutoML variants split), and **210 notebooks**. Both streaming forecasting AutoML leaves are unsupported and have no runnable notebooks. From this root, list the source-of-truth catalog with `.\.venv\Scripts\python.exe -m ml_model_factory usecases`.
 
 Example implementation paths:
 
@@ -167,8 +167,9 @@ The code causes behind several footnotes are fixed and covered by local tests. T
 | batch-compute | No-code batch deployments pass the bare compute name to the SDK entity, so the compute ARM ID no longer ends in `azureml:<compute>`. | Batch classification and regression (`notebook`) |
 | automl-evaluation | The AutoML evaluation and serving environments add `azureml-core` (provides `azureml._common`) and pin `azureml-dataset-runtime==1.62.0`. All maintained environments cap `setuptools<82` (setuptools 82 removed `pkg_resources`). Both AutoML specs resolve for Python 3.10. | AutoML tabular cells |
 | automl-forecast-timezone | Forecast evaluation converts tz-aware Delta timestamps to naive UTC before `forecast()` and before aligning predictions. | AutoML forecasting (batch, online) |
+| dataset-license | New scenario `image-multiclass-synthetic` generates a deterministic image folder locally (generator `shapes-multiclass`: 800 PNGs of four balanced shape classes, seed-pinned bytes and hash-pinned provenance), like the synthetic churn source. No download or license review; the Kaggle scenario stays gated. Local custom training reaches about 0.74 held-out accuracy on CPU. Local lake capture now verifies synthetic provenance instead of rejecting it as non-Kaggle. | Multi-class images (batch, online, streaming); the AutoML cells also need GPU quota |
 
-Not addressed in code: dataset-license (an approved multi-class dataset is a governance decision), gpu-quota, private-connectivity (client network), private-online-storage (needs an Azure diagnosis of lake-stored model deployment) and databricks-package (private package mirror).
+Not addressed in code: gpu-quota, private-connectivity (client network), private-online-storage (needs an Azure diagnosis of lake-stored model deployment) and databricks-package (private package mirror).
 
 ## Start here
 
@@ -206,7 +207,7 @@ Generic examples belong in purple; customer-specific copies belong in orange. Sc
 ## Use-case examples and shared inference engines
 
 The [use-case tree](usecase-type/readme.md) has one generated notebook per supported leaf and
-configured scenario (192 notebooks for 124 of 126 leaves). Notebooks only orchestrate shared
+configured scenario (210 notebooks for 124 of 126 leaves). Notebooks only orchestrate shared
 engines and keep every switch `False` until you opt in. AutoML forecasting is not offered for
 streaming because `forecast()` needs observed history with each request; use the custom
 seasonal-naive streaming example or AutoML batch/online scoring with explicit history.

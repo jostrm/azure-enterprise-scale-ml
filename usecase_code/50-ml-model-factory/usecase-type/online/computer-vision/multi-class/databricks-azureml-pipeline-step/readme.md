@@ -14,7 +14,7 @@
 
 ## Implementation
 
-**Examples:** [image-multiclass-databricks-aml-step.ipynb](image-multiclass-databricks-aml-step.ipynb)
+**Examples:** [image-multiclass-synthetic-databricks-aml-step.ipynb](image-multiclass-synthetic-databricks-aml-step.ipynb), [image-multiclass-databricks-aml-step.ipynb](image-multiclass-databricks-aml-step.ipynb)
 
 **Training:** Azure ML pipeline whose command steps run the existing Databricks job tasks with managed identity and pass the evaluated MLflow model URI between steps.
 

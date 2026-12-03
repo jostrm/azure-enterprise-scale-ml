@@ -14,7 +14,7 @@
 
 ## Implementation
 
-**Examples:** [image-multiclass-databricks.ipynb](image-multiclass-databricks.ipynb)
+**Examples:** [image-multiclass-synthetic-databricks.ipynb](image-multiclass-synthetic-databricks.ipynb), [image-multiclass-databricks.ipynb](image-multiclass-databricks.ipynb)
 
 **Training:** Databricks job task `train-evaluate` running the shared accelerator notebook on an existing cluster.
 

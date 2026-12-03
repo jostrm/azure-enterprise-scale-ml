@@ -1,8 +1,11 @@
-"""Deterministic synthetic tabular sources for scenarios that must not use third-party data.
+"""Deterministic synthetic tabular and image sources for scenarios that must not use third-party data.
 
 Generators use only ``random.Random(seed).random()``, whose sequence Python keeps stable for a
 given seed, so the same scenario reproduces byte-identical files on every supported platform.
 Outputs are written once with hash-pinned provenance and are never silently replaced.
+
+Image generators write PNG files by hand with *stored* (uncompressed) deflate blocks, so the bytes
+do not depend on the installed zlib, Pillow or platform.
 """
 
 import csv
@@ -10,6 +13,8 @@ import hashlib
 import io
 import math
 import random
+import struct
+import zlib
 from pathlib import Path
 
 from .config import load_json, write_json
@@ -70,7 +75,66 @@ def _telco(rng: random.Random, index: int, prefix: str) -> dict:
     }
 
 
-GENERATORS = {"telco-churn": {"columns": TELCO_COLUMNS, "target": "Churn", "row": _telco, "version": "telco-churn/v1"}}
+SHAPE_CLASSES = ("circle", "cross", "square", "triangle")
+SHAPE_SIZE = 64
+
+
+def _inside(label: str, dx: float, dy: float, radius: float) -> bool:
+    if label == "circle":
+        return dx * dx + dy * dy <= radius * radius
+    if label == "square":
+        return max(abs(dx), abs(dy)) <= radius * 0.8
+    if label == "triangle":  # apex up, base down
+        return -radius <= dy <= radius and abs(dx) <= (dy + radius) / 2
+    arm = radius * 0.3  # cross
+    return (abs(dx) <= arm and abs(dy) <= radius) or (abs(dy) <= arm and abs(dx) <= radius)
+
+
+def _shape(rng: random.Random, index: int) -> tuple[str, list[bytes]]:
+    """One RGB image of a random-sized, random-placed shape on a contrasting background, with noise."""
+    label = SHAPE_CLASSES[index % len(SHAPE_CLASSES)]
+    dark = rng.random() < 0.5
+    background = [(rng.random() * 90 if dark else 165 + rng.random() * 90) for _ in range(3)]
+    foreground = [(165 + rng.random() * 90 if dark else rng.random() * 90) for _ in range(3)]
+    size = SHAPE_SIZE
+    radius = size * (0.18 + 0.14 * rng.random())
+    cx = size * (0.32 + 0.36 * rng.random())
+    cy = size * (0.32 + 0.36 * rng.random())
+    rows = []
+    for y in range(size):
+        row = bytearray()
+        for x in range(size):
+            color = foreground if _inside(label, x + 0.5 - cx, y + 0.5 - cy, radius) else background
+            noise = (rng.random() - 0.5) * 30
+            row.extend(min(255, max(0, int(channel + noise))) for channel in color)
+        rows.append(bytes(row))
+    return label, rows
+
+
+def _png(rows: list[bytes]) -> bytes:
+    """8-bit RGB PNG with filter 0 and stored deflate blocks: identical bytes on every platform."""
+    width, height = len(rows[0]) // 3, len(rows)
+    raw = b"".join(b"\x00" + row for row in rows)
+    blocks = bytearray()
+    for start in range(0, len(raw), 65535):
+        block = raw[start:start + 65535]
+        final = 1 if start + 65535 >= len(raw) else 0
+        blocks += bytes([final]) + struct.pack("<HH", len(block), len(block) ^ 0xFFFF) + block
+    stream = b"\x78\x01" + bytes(blocks) + struct.pack(">I", zlib.adler32(raw))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", stream) + chunk(b"IEND", b"")
+
+
+GENERATORS = {
+    "telco-churn": {"kind": "csv", "columns": TELCO_COLUMNS, "target": "Churn", "row": _telco,
+                    "version": "telco-churn/v1", "rows": (100, 1_000_000)},
+    "shapes-multiclass": {"kind": "image_folder", "classes": SHAPE_CLASSES, "image": _shape,
+                          "version": "shapes-multiclass/v1", "rows": (100, 20_000)},
+}
 
 
 def validate_synthetic(dataset: dict) -> dict:
@@ -84,16 +148,28 @@ def validate_synthetic(dataset: dict) -> dict:
         raise ValueError(f"Unknown synthetic generator {value['generator']!r}; choose from {sorted(GENERATORS)}")
     if type(value["seed"]) is not int or value["seed"] < 0:
         raise ValueError("dataset.synthetic.seed must be a non-negative integer")
-    if type(value["rows"]) is not int or not 100 <= value["rows"] <= 1_000_000:
-        raise ValueError("dataset.synthetic.rows must be an integer from 100 to 1000000")
-    if not dataset.get("file") or Path(dataset["file"]).name != dataset["file"] or not dataset["file"].endswith(".csv"):
+    generator = GENERATORS[value["generator"]]
+    low, high = generator["rows"]
+    if type(value["rows"]) is not int or not low <= value["rows"] <= high:
+        raise ValueError(f"dataset.synthetic.rows must be an integer from {low} to {high}")
+    name = dataset.get("file")
+    single = isinstance(name, str) and bool(name) and "/" not in name and "\\" not in name and Path(name).name == name
+    if generator["kind"] == "csv" and not (single and name.endswith(".csv")):
         raise ValueError("Synthetic datasets need a single .csv dataset.file name")
+    if generator["kind"] == "image_folder" and not (single and not Path(name).suffix and name not in (".", "..")):
+        raise ValueError("Synthetic image datasets need a single dataset.file folder name without an extension")
     return value
 
 
 def _generator(scenario: dict) -> tuple[dict, dict]:
     settings = validate_synthetic(scenario["dataset"])
     generator = GENERATORS[settings["generator"]]
+    if generator["kind"] == "image_folder":
+        if scenario.get("task") != "image_classification":
+            raise ValueError(f"Generator {settings['generator']} produces image_classification data")
+        if scenario.get("vision", {}).get("format") != "image_folder":
+            raise ValueError(f"Generator {settings['generator']} requires vision.format 'image_folder'")
+        return settings, generator
     if scenario.get("target") != generator["target"]:
         raise ValueError(f"Generator {settings['generator']} produces target {generator['target']!r}")
     missing = set(scenario.get("features", [])) - set(generator["columns"])
@@ -110,9 +186,54 @@ def _csv(rows, columns) -> bytes:
     return buffer.getvalue().encode("utf-8")
 
 
+def _images(settings: dict, generator: dict) -> dict[str, bytes]:
+    rng = random.Random(settings["seed"])
+    files = {}
+    for index in range(settings["rows"]):
+        label, rows = generator["image"](rng, index)
+        files[f"{label}/SYN-{index + 1:06d}.png"] = _png(rows)
+    return files
+
+
+def _generate_images(scenario: dict, output: Path, settings: dict, generator: dict) -> dict:
+    """Write `<dataset.file>/<class>/SYN-nnnnnn.png` and provenance.json once; never replace differences."""
+    dataset = scenario["dataset"]
+    files = _images(settings, generator)
+    hashes = {name: hashlib.sha256(content).hexdigest() for name, content in sorted(files.items())}
+    tree = hashlib.sha256("".join(f"{name}\t{digest}\n" for name, digest in hashes.items()).encode()).hexdigest()
+    classes = sorted({name.split("/")[0] for name in files})
+    # File keys are relative to the image folder, matching the lake ingestion inventory of that folder.
+    provenance = {
+        "provider": "lake", "kind": dataset.get("kind", "dataset"), "version": dataset.get("version", 1),
+        "license": LICENSE, "synthetic": dict(settings), "generator_version": generator["version"],
+        "root": dataset["file"], "tree_sha256": tree, "images": len(files), "classes": classes,
+        "files": hashes, "created_by": "ml_model_factory.synthetic",
+    }
+    output = Path(output)
+    target, record = output / dataset["file"], output / "provenance.json"
+    if target.exists() or record.exists():
+        present = ({path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file()}
+                   if target.is_dir() else set())
+        if (present != set(hashes) or not record.is_file() or load_json(record) != provenance
+                or any(hashlib.sha256((target / name).read_bytes()).hexdigest() != digest
+                       for name, digest in hashes.items())):
+            raise ValueError(f"Existing synthetic output in {output} differs; choose a new folder or version")
+        status = "unchanged"
+    else:
+        for name, content in files.items():
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
+            (target / name).write_bytes(content)
+        write_json(record, provenance)
+        status = "created"
+    return {"file": str(target), "rows": len(files), "classes": classes, "sha256": tree,
+            "provenance": str(record), "status": status}
+
+
 def generate(scenario: dict, output: Path) -> dict:
     """Write `dataset.file` and provenance.json once; identical reruns are reported as unchanged."""
     settings, generator = _generator(scenario)
+    if generator["kind"] == "image_folder":
+        return _generate_images(scenario, output, settings, generator)
     dataset = scenario["dataset"]
     rng = random.Random(settings["seed"])
     rows = [generator["row"](rng, index, "SYN") for index in range(1, settings["rows"] + 1)]
@@ -143,6 +264,8 @@ def generate_requests(scenario: dict, output: Path, *, rows: int = 50, seed: int
     import pandas as pd
 
     settings, generator = _generator(scenario)
+    if generator["kind"] != "csv":
+        raise ValueError("Image scenarios create scoring requests from prepared test images with sample-requests")
     if type(rows) is not int or not 1 <= rows <= 10_000:
         raise ValueError("Request rows must be an integer from 1 to 10000")
     seed = settings["seed"] + 1 if seed is None else seed

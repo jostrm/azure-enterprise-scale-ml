@@ -14,7 +14,7 @@
 
 ## Implementation
 
-**Examples:** [image-multiclass-custom.ipynb](image-multiclass-custom.ipynb)
+**Examples:** [image-multiclass-synthetic-custom.ipynb](image-multiclass-synthetic-custom.ipynb), [image-multiclass-custom.ipynb](image-multiclass-custom.ipynb)
 
 **Training:** Local custom training and held-out evaluation with the shared engine; the same scenario renders as a quality-gated Azure ML v2 pipeline before registration.
 

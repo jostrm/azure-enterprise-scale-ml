@@ -41,8 +41,11 @@ def _bullets(values) -> str:
 def _source_line(dataset: dict) -> str:
     synthetic = dataset.get("synthetic")
     if synthetic:
+        from .synthetic import GENERATORS
+
+        unit = "images" if GENERATORS[synthetic["generator"]]["kind"] == "image_folder" else "rows"
         return (f"Synthetic source: generator `{synthetic['generator']}`, seed {synthetic['seed']}, "
-                f"{synthetic['rows']} rows; no download, third-party data or license review.")
+                f"{synthetic['rows']} {unit}; no download, third-party data or license review.")
     return f"Kaggle-only source: `{dataset.get('slug') or 'NOT SELECTED'}`."
 
 
@@ -110,8 +113,8 @@ def _data(scenario: dict | None = None) -> Section:
         return Section([
             _cell("markdown", """## Synthetic data and reproducible preparation
 
-`RUN_SYNTHESIZE` regenerates this scenario's deterministic synthetic file and its provenance
-(generator, seed, rows and SHA-256) under `data/in`. Nothing is downloaded and no third-party
+`RUN_SYNTHESIZE` regenerates this scenario's deterministic synthetic file or image folder and its
+provenance (generator, seed, rows and SHA-256) under `data/in`. Nothing is downloaded and no third-party
 data or license review is involved. Existing different outputs are never silently replaced.
 """),
             _cell("code", """

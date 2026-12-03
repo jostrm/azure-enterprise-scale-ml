@@ -99,7 +99,7 @@ training, and batch deployment/invocation. `AzureMLRollout` saves actual Azure
 job IDs and registration/inference receipts. Registration follows completed-job,
 scope, lineage and quality checks; an uncertain previous write is not silently
 repeated. `plan_azureml_scenarios.py` assigns stable numbers to the existing
-eleven scenarios and reports unselected ones without fabricating empty models.
+eleven numbered built-in scenarios and reports unselected ones without fabricating empty models.
 It delegates to the package functions `settings_from_rollout_config` and
 `project_from_rollout_config` in `azure_esml.domain_layer.rollout`, which the
 model factory's ESML use-case notebooks reuse with
@@ -336,6 +336,7 @@ are the source of truth for these names and task settings.
 | `delhi-weather` | `delhi-temperature` | Forecasting | Daily series; unknown future weather covariates are excluded |
 | `orangejuice` | `orangejuice-sales` | Forecasting | Suitable Kaggle chronological sales dataset still required |
 | `image-multiclass` | `scene-classification` | Multi-class images | Dataset license review required |
+| `image-multiclass-synthetic` | `shape-classification` | Multi-class images | Deterministic synthetic shapes generated locally; no license review, not real-world accuracy |
 | `image-multilabel` | `fruit-multilabel` | Multi-label images | Annotation conversion required |
 | `image-object-detection` | `car-plate-detection` | Object detection | Pascal VOC annotation adapter |
 | `image-instance-segmentation` | `sar-ship-instance-segmentation` | Instance segmentation | Supported COCO polygon annotations; crowd/RLE needs another adapter |
@@ -352,8 +353,8 @@ because a risk score is numeric.
 | Forecasting | v2 forecasting; evaluator supports compatible sklearn-flavor models exposing `forecast()` | Seasonal-naive baseline with an explicit supported horizon | Shared custom forecasting and applicable Spark integration |
 | All four computer vision tasks | Standalone v2 training definitions; full evaluation/promotion adapter is not implemented | Bounded torchvision training, task-specific evaluation and MLflow export | No packaged end-to-end vision training notebook |
 
-The factory includes **11 scenarios and 22 Jupyter notebooks**, one custom and one
-AutoML notebook per scenario. A template's presence does not establish dataset
+The factory includes **12 scenarios** and generates one Jupyter notebook per supported
+use-case leaf and configured scenario (210 notebooks). A template's presence does not establish dataset
 access, successful training or deployment.
 
 Serving is a separate dimension from model type:

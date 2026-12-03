@@ -14,7 +14,7 @@
 
 ## Implementation
 
-**Examples:** [image-multiclass-automl-pipeline.ipynb](image-multiclass-automl-pipeline.ipynb)
+**Examples:** [image-multiclass-synthetic-automl-pipeline.ipynb](image-multiclass-synthetic-automl-pipeline.ipynb), [image-multiclass-automl-pipeline.ipynb](image-multiclass-automl-pipeline.ipynb)
 
 **Training:** Factory Azure ML v2 pipeline with a AutoML image training step and the vision quality gate.
 

@@ -103,17 +103,27 @@ def capture_source(scenario: dict, layout: LakeLayout, input_path: Path, root: P
         raise ValueError("Lake root must not be inside the source dataset")
     inventory = source_fingerprint(input_path)
     provenance_file = input_path.parent / "provenance.json" if input_path.is_file() else input_path / "provenance.json"
+    sibling = input_path.parent / "provenance.json"
+    if not provenance_file.is_file() and input_path.is_dir() and sibling.is_file():
+        # A synthetic image folder keeps provenance beside it, with file hashes relative to the folder.
+        if load_json(sibling).get("root") == input_path.name:
+            provenance_file = sibling
     provenance = load_json(provenance_file) if provenance_file.is_file() else None
     if provenance is not None:
         declared = scenario["dataset"]
-        if (provenance.get("provider") != "kaggle" or provenance.get("slug") != declared.get("slug")
+        if declared.get("synthetic") is not None or provenance.get("synthetic") is not None:
+            if (provenance.get("provider") != "lake" or provenance.get("synthetic") != declared.get("synthetic")
+                    or provenance.get("kind") != declared.get("kind")
+                    or provenance.get("version") != declared.get("version")):
+                raise ValueError("Synthetic provenance does not match the configured generator, seed and rows")
+        elif (provenance.get("provider") != "kaggle" or provenance.get("slug") != declared.get("slug")
                 or provenance.get("kind") != declared.get("kind")
                 or provenance.get("version") != declared.get("version")):
             raise ValueError("Download provenance does not match the configured Kaggle source")
         expected_files = provenance.get("files", {})
         for name, digest in inventory.items():
             if name != "provenance.json" and expected_files.get(name) != digest:
-                raise ValueError("Downloaded source files do not match their provenance hashes")
+                raise ValueError("Source files do not match their provenance hashes")
     dataset_root = layout.local_path(root, "dataset_root")
     if dataset_root.exists():
         manifest = verified_manifest(dataset_root)
