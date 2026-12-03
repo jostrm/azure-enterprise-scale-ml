@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import re
+from urllib.parse import urlsplit
 
 from .policy import arm_id, arm_scope_parts, guid, resource_type, rg_scope
 
@@ -72,10 +73,39 @@ def validate(value, manifest):
     return result
 
 
+def _datastores(cli, workspace, subscription):
+    collection = f"https://management.azure.com{workspace}/datastores"
+    url = collection + "?api-version=2024-04-01"
+    stores, seen = [], set()
+    while url is not None:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        if (parsed is None or parsed.scheme != "https" or parsed.netloc != "management.azure.com"
+                or parsed.path.lower() != workspace + "/datastores" or url in seen):
+            raise ValueError("Invalid/repeating AML datastore continuation")
+        seen.add(url)
+        page = cli("rest", "--method", "get", "--url", url, "--subscription", subscription)
+        if not isinstance(page, dict) or not isinstance(page.get("value"), list):
+            raise ValueError("AML datastore inventory must contain an array")
+        for item in page["value"]:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                raise ValueError("Invalid AML datastore metadata")
+            name, properties = item["name"], item.get("properties")
+            if (not name or "/" in name or arm_id(item.get("id")) != workspace + "/datastores/" + name.lower()
+                    or not isinstance(properties, dict)):
+                raise ValueError("AML datastore metadata does not match the selected workspace")
+            stores.append({
+                "name": name, "is_default": properties.get("isDefault"),
+                "type": properties.get("datastoreType"), "account_name": properties.get("accountName"),
+                "container_name": properties.get("containerName"),
+            })
+        url = page.get("nextLink")
+    return stores
+
+
 def discover(manifest, cli):
     """Read exact bindings. Never create containers, attach identities, or fetch secrets."""
     data = validate(manifest.get("project_data", {}), manifest)
-    subscription, group = arm_scope_parts(manifest["project_scope"])
+    subscription, _ = arm_scope_parts(manifest["project_scope"])
 
     def resource(identity):
         item = cli("resource", "show", "--ids", identity, "--subscription", subscription)
@@ -89,10 +119,8 @@ def discover(manifest, cli):
     for workspace in data["aml_workspace_resource_ids"]:
         account = _scope(resource(workspace).get("properties", {}).get("storageAccount"),
                          manifest["project_scope"], "microsoft.storage/storageaccounts")
-        stores = cli("ml", "datastore", "list", "--workspace-name", workspace.rsplit("/", 1)[1],
-                     "--resource-group", group, "--subscription", subscription)
-        if not isinstance(stores, list):
-            raise ValueError("AML datastore inventory must be an array")
+        # The ML CLI serialization drops isDefault; retain the ARM response metadata.
+        stores = _datastores(cli, workspace, subscription)
         # Generic uploads use the default; SDK code LocalUpload also requires workspaceblobstore.
         defaults = [item for item in stores if item.get("is_default") is True]
         if len(defaults) != 1:
@@ -103,7 +131,7 @@ def discover(manifest, cli):
         selected = {item["name"]: item for item in [*defaults, *code_stores]}
         upload_containers[workspace] = []
         for store in selected.values():
-            if store.get("type") != "azure_blob" or store.get("account_name") != account.rsplit("/", 1)[1]:
+            if store.get("type") != "AzureBlob" or store.get("account_name") != account.rsplit("/", 1)[1]:
                 raise ValueError("Actual AML default/code Blob datastore must bind the project workspace storage account")
             container = _scope(account + "/blobServices/default/containers/" + str(store.get("container_name", "")),
                                manifest["project_scope"], CONTAINER)
