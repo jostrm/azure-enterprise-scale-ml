@@ -30,7 +30,16 @@ def python_path(root):
 
 def compatible(version, requested):
     pair = tuple(map(int, version.split(".")[:2]))
-    return (3, 10) <= pair < (3, 14) if requested.startswith(">=") else pair == tuple(map(int, requested.split(".")))
+    for constraint in requested.split(","):
+        match = re.fullmatch(r"(>=|<|==)?(\d+)\.(\d+)", constraint.strip())
+        if not match:
+            raise ValueError(f"Unsupported manifest Python requirement: {requested}")
+        operator, major, minor = match.groups()
+        bound = (int(major), int(minor))
+        if not ({">=": pair >= bound, "<": pair < bound, "==": pair == bound,
+                 None: pair == bound}[operator]):
+            return False
+    return True
 
 
 def require_file(value, name):
@@ -152,7 +161,8 @@ def setup(entry, root, executable, notebook):
     dependency = (root / entry["requirements"]).resolve()
     if not dependency.exists():
         raise ValueError("Dependency manifest missing; restore the entire numbered template subtree.")
-    args = ["-e", str(dependency)] if dependency.is_dir() else ["-r", str(dependency)]
+    args = ((["-e"] if entry.get("editable", True) else []) + [str(dependency)]
+            if dependency.is_dir() else ["-r", str(dependency)])
     subprocess.run([str(venv), "-m", "pip", "install", *args], cwd=root, check=True)
     if notebook:
         subprocess.run([str(venv), "-m", "pip", "install", "ipykernel"], cwd=root, check=True)
@@ -163,6 +173,13 @@ def setup(entry, root, executable, notebook):
 def command(entry, root, *, config=None, target="", sources=None, source="", question="",
             output=None, runtime=None, scenario="", entry_script="", remote_scenario=""):
     workspace = (root / entry["workspace"]).resolve()
+    if entry["kind"] == "mcp-samples":
+        import mcp_samples
+        return mcp_samples.command(workspace, config, runtime, entry_script, question)
+    if entry["kind"] in ("healthmodel-samples", "esml-samples"):
+        import operator_samples
+        return operator_samples.command(entry["kind"], workspace, config=config, runtime=runtime,
+                                        sources=sources, output=output, entry_script=entry_script)
     if entry["run"] == ["function-health"]:
         return [str(Path(__file__).parent / "function_probe.py"), "--workspace", str(workspace)], workspace
     if entry["kind"] == "ml":
@@ -208,7 +225,14 @@ def execute(entry, root, action="Check", *, allow_azure=False, allow_write=False
     root = Path(root).resolve()
     if action not in entry["actions"]:
         raise ValueError(f"{action} not supported for {entry['id']}; supported: {', '.join(entry['actions'])}")
-    if action in ("Start", "Run") and entry["cloud"] and not allow_azure:
+    cloud = entry["cloud"]
+    if action == "Run" and entry["kind"] == "mcp-samples":
+        import mcp_samples
+        cloud = mcp_samples.cloud_required(options.get("entry_script", ""))
+    if action == "Run" and entry["kind"] in ("healthmodel-samples", "esml-samples"):
+        import operator_samples
+        cloud = operator_samples.cloud_required(entry["kind"], options.get("entry_script", ""))
+    if action in ("Start", "Run") and cloud and not allow_azure:
         raise ValueError("AllowAzure is required: review identity, data access, charges and private network reachability first.")
     if action not in ("Check", "Validate") and not allow_write:
         raise ValueError("AllowWrite is required for local installs/logs/process state/output/test caches.")

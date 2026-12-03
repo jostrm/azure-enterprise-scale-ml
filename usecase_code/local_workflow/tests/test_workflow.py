@@ -39,6 +39,60 @@ class CoverageTests(unittest.TestCase):
         self.assertIn("source", exclusions["40-agent-factory/43-data-fabric-sharepoint"])
         self.assertIn("source", exclusions["00-install-prereqs"])
 
+    def test_inventory_never_restores_missing_directory_from_shared_evidence(self):
+        absent = ROOT / "40-agent-factory/41-single-agent/prompt-agent"
+        original = Path.is_dir
+        with patch.object(Path, "is_dir", lambda path: path != absent and original(path)):
+            manifest = catalog.build(ROOT)
+            outputs = [path for path, _ in generate.outputs(ROOT)]
+        self.assertNotIn("prompt-agent", {entry["id"] for entry in manifest["entries"]})
+        self.assertFalse(any(path.is_relative_to(absent) for path in outputs))
+
+    def test_moved_packages_are_classified_without_inventing_application_entries(self):
+        names = ("esml-v2", "mcp", "healthmodel", "copy_my_subfolders_to_my_grandparent")
+        moved = {ROOT / name for name in names}
+        original = Path.is_dir
+        with patch.object(Path, "is_dir", lambda path: path in moved or original(path)):
+            manifest = catalog.build(ROOT)
+        for name in names:
+            self.assertIn(name, manifest["roots"])
+        self.assertIn("operator samples", manifest["roots"]["mcp"])
+        for entry in manifest["entries"]:
+            if entry["path"].split("/")[0] in names:
+                self.assertIn(entry["kind"], ("mcp-samples", "healthmodel-samples", "esml-samples"))
+                self.assertNotIn("Start", entry["actions"])
+                self.assertNotIn("Stop", entry["actions"])
+
+    def test_powershell_contract_accepts_smaller_branch_inventory(self):
+        executable = shutil.which("pwsh")
+        if not executable:
+            self.skipTest("PowerShell 7 not installed; no installation attempted.")
+        scratch = HERE / ".test-artifacts" / uuid4().hex
+        entry = next(e for e in catalog.build(ROOT)["entries"] if e["id"] == "factory-agent")
+        try:
+            helper = scratch / "40-agent-factory/.local-workflow/workflow.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_text("# Mocked Python dispatch only.\n", encoding="utf-8")
+            home = scratch / entry["path"]
+            home.mkdir(parents=True)
+            (home / "Start-Local.ps1").write_text(generate.powershell(entry), encoding="utf-8")
+            manifest = scratch / "local_workflow/manifest.json"
+            manifest.parent.mkdir()
+            manifest.write_text(json.dumps({"entries": [entry]}), encoding="utf-8")
+            result = subprocess.run(
+                [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                 str(HERE / "tests/test_launchers.ps1"), "-UsecaseRoot", str(scratch)],
+                text=True, capture_output=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn("Parsed 1 launchers", result.stdout)
+        finally:
+            if scratch.exists():
+                shutil.rmtree(scratch)
+            try:
+                scratch.parent.rmdir()
+            except OSError:
+                pass
+
     def test_inventory_and_generated_drift(self):
         manifest = catalog.build(ROOT)
         self.assertGreaterEqual(sum(e["kind"] == "ml" for e in manifest["entries"]), 124)

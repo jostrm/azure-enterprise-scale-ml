@@ -4745,7 +4745,7 @@
     },
     {
       "path": "40-agent-factory/43-data-fabric-sharepoint",
-      "reason": "Not runnable in this checkout; required source is absent: chat.py, agents.py"
+      "reason": "Not runnable in this checkout; required source is absent: (template directory), chat.py, agents.py"
     }
   ]
 }

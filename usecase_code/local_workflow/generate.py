@@ -8,7 +8,8 @@ from pathlib import Path
 from catalog import build
 
 
-RUNTIME_FILES = ("workflow.py", "process_control.py", "serve.py", "ml_render.py", "function_probe.py")
+RUNTIME_FILES = ("workflow.py", "process_control.py", "serve.py", "ml_render.py", "function_probe.py",
+                 "mcp_samples.py", "operator_samples.py")
 
 
 def powershell(entry):
@@ -77,6 +78,8 @@ def cell(kind, text, index):
 
 def notebook(entry):
     scenario = entry.get("scenarios", [""])[0] if entry.get("scenarios") else ""
+    script_help = ("Operator: select one of the reviewed sample filenames below" if entry["kind"].endswith("-samples")
+                   else "20 only: optional agent_05_fabric_data_agent.py")
     setup = (r"""`Setup` creates this leaf's `.venv` only. If there is no working notebook
 kernel, run `.\Start-Local.ps1 -Action Setup -AllowInstall -AllowWrite -Notebook
 -PythonExecutable '<correct-python.exe>'` first, then select that `.venv` interpreter."""
@@ -127,7 +130,7 @@ QUESTION = ""          # Cloud chat: approved question
 SCENARIO = {scenario!r}
 REMOTE_SCENARIO_PATH = ""  # Databricks workspace path; blank uses documented /Workspace/Shared path
 OUTPUT = None          # Explicit new local output directory; examples 48/49 require an external folder
-ENTRY_SCRIPT = ""      # 20 only: optional agent_05_fabric_data_agent.py
+ENTRY_SCRIPT = ""      # {script_help}
 PORT = 8765
 
 ENTRY_ID = {entry['id']!r}
@@ -162,6 +165,90 @@ def run(action):
     parts = [("markdown", intro), ("code", config),
              ("markdown", "## 1. Offline prerequisites and configuration inspection\nReports missing tools/source, parses entrypoint syntax and configuration without importing the application. This is **not** semantic validation or proof of permissions. No configuration is created and values are not printed."),
              ("code", 'run("Check")\nrun("Validate")')]
+    if entry["kind"] == "mcp-samples":
+        parts += [("markdown", r"""## Select the actual operator example
+Set ENTRY_SCRIPT to exactly one filename below. CONFIG_FILE is a reviewed JSON file
+containing only that example's explicit arguments. This driver does not create it or
+guess IDs. Native parsers remain authoritative for ID, endpoint and authorization checks.
+
+- `foundry_connection_plan.py` (default when ENTRY_SCRIPT is blank): offline plan only.
+  CONFIG_FILE requires `subscription_id`, `tenant_id`, `project_principal_id`,
+  `project_client_id`, `mcp_application_id`, `resource_group`, `foundry_account`,
+  `foundry_project`, `mcp_url`, `scope_key`. Optional: `connection_name`, `server_label`,
+  `service_name`, `existing_role_id`, and `allowed_tool` (array of exact approved read-only
+  tool names). Use real pre-existing reviewed IDs; there is no apply switch.
+- `foundry_readonly.py`: local configured preview, not model inference. CONFIG_FILE
+  requires `scope`, `object_id` (approved operator Entra UUID), and `repository_root`
+  (the full selected checkout). Set RUNTIME_FILE to the existing Factory agent config
+  and QUESTION to the reviewed question. This wrapper never adds `--live-read-only`;
+  paid inference is a separate explicit native CLI operation.
+- `read_only_client.py`: same CONFIG_FILE/RUNTIME_FILE as preview, no QUESTION.
+  Set ALLOW_AZURE for real authorized Factory API health/capability reads. The existing
+  MCP client owns and closes its stdio child; no daemon is left running.
+- `health_models.py`: same CONFIG_FILE/RUNTIME_FILE, additionally `expected_version`
+  with the exact API version you want to compare. Set ALLOW_AZURE for the API read.
+  The helper starts the actual stdio extension using the official MCP client, calls
+  only `health_api_version`, prints its observation and closes the session/child.
+  This tests version compatibility only, not Azure deployment readiness.
+
+The MCP package's local Setup does not install all shared agent dependencies. Review
+the MCP readme and install those explicitly into this same local .venv; do not merge
+other templates' environments. Runtime examples require the actual agent and SDK in
+repository_root. A copied MCP subtree alone is enough for the offline plan, not for
+agent-backed operations. No global installation, identity fallback or HTTP binding.
+
+Example PowerShell invocation after separately approved local Setup:
+`.\Start-Local.ps1 -Action Run -AllowWrite -EntryScript foundry_connection_plan.py
+-ConfigFile C:\approved\connection-plan.json`
+""")]
+    if entry["kind"] == "healthmodel-samples":
+        parts += [("markdown", r"""## Select the native Health Model example
+Leave ENTRY_SCRIPT blank for `06_multiple_models.py --demo`: the bundled anonymized
+inventory is planned offline without deployment. The native planner briefly writes
+local `.healthmodel-*` preparation files and cleans them in finally; ALLOW_WRITE is
+required. No configuration is required.
+Other selections use CONFIG_FILE = an existing reviewed JSON object with `model_id`
+and optional `auth` (`cli` or `identity`); credentials never belong in the notebook.
+
+- `01_read_health.py`: live read-only summary/history; optional `hours`.
+- `02_alerts.py`: live alert reads; optional `hours` (1, 24, 168 or 720).
+  Changes, acknowledge/close and apply flags are not accepted.
+- `03_external_signals.py`: local annotation preview only; additionally require
+  `annotate_release`. No `url` probe or `apply` is exposed.
+- `04_ai_triage.py`: **billed** Foundry AI triage; additionally require
+  `foundry_endpoint`, optional `deployment`. Set ALLOW_AZURE only after approving
+  the endpoint, scope, cost and transfer of health observations to that deployment.
+- `05_mcp_tools.py`: finite live read-only tool call, optional `tool`; not an MCP server.
+- `06_multiple_models.py`: offline `--demo` only; no consumer config or apply.
+
+Live reads and triage require ALLOW_AZURE; local preview/demo do not. All Run actions
+also require ALLOW_WRITE. Setup installs the local healthmodel package only; install
+optional auth/Foundry dependencies into this same .venv separately as its README
+requires. Sign in separately, verify private networking and the approved health-model
+scope. Management permissions do not authorize underlying source data. This driver
+never provisions a model, changes alerts, ingests signals, or grants permissions.
+""")]
+    if entry["kind"] == "esml-samples":
+        parts += [("markdown", r"""## Render through the existing AppLayer
+Default ENTRY_SCRIPT = `plan_azureml_scenarios.py`. Set CONFIG_FILE to the reviewed
+ESML rollout configuration; SOURCES_FILE to the reviewed model-scenarios **directory**
+containing JSON; OUTPUT to a new/empty local directory. This uses the native offline
+`--config ... --scenarios ... --output ...` compiler, not cloud submission.
+
+Alternatively select `azureml_rollout.py`. CONFIG_FILE is the reviewed lake-settings
+JSON; RUNTIME_FILE is a reviewed preparation-selection JSON with `model_number`
+(positive integer), `mode` (`custom` or `automl`), `date`, `run_id`, and optional
+`data_version`. OUTPUT must be new/empty. The driver invokes **prepare** only.
+Training, register-definitions, deploy-invoke and `--execute` are not forwarded.
+
+Setup installs this copied ESML package into this leaf's .venv. Follow the package's
+documented ML-factory source packaging dependency; missing copied source is an
+actionable prerequisite, never repaired by copying another branch. Keep referenced
+scenario paths and reviewed project output/artifact/identity bindings intact.
+`pipelines.py`, `silver_shareback.py` and `dataops_adapter.py` are imported composition
+helpers, not standalone servers; Databricks and Jupyter teaching notebooks remain
+manually reviewed content. No corpus download or automatic notebook execution.
+""")]
     if entry["kind"] in ("ml", "ml-root"):
         parts += [("markdown", f"""## Reviewed ML storage and workload identity
 This driver does not submit, upload or publish. Local OUTPUT is only a new render/preparation

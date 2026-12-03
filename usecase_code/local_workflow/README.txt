@@ -59,6 +59,66 @@ the two streaming AutoML forecasting routes require observed request-aligned
 history and are intentionally excluded. Retired, placeholder, assets, helpers
 and navigation directories are not fictitious applications.
 
+Release inventory
+-----------------
+Run generation from the target checkout only; do not copy main's manifest or
+generated clients over missing release templates. Both the template directory
+and its source evidence must exist. Missing prerequisites/SharePoint templates
+are recorded as exclusions and are never restored by generation. --write only
+updates expected generated files; it does not delete previously copied orphans.
+Review the resulting diff before integrating.
+
+Some releases move esml-v2, mcp, healthmodel and
+copy_my_subfolders_to_my_grandparent beneath usecase_code. The manifest classifies
+these roots when present, but moving SDKs/operators does not make them application
+leaves. Existing teaching/copy notebooks must not be executed automatically.
+These SDK/operator surfaces are not part of the numbered-template leaf count.
+Classification alone is not runnable coverage. Conditional MCP, Health Model and
+ESML entries cover real finite operator examples, not fictitious servers.
+
+The four known mcp/usecase_code examples have distinct source-backed contracts:
+  foundry_connection_plan.py: explicit IDs/endpoint, offline plan; no apply.
+  foundry_readonly.py: configured local preview; --live-read-only explicitly
+    enables paid inference and approved MCP reads.
+  read_only_client.py: real Factory API health/capability reads over a managed
+    stdio child; read-only does NOT mean offline.
+  health_models.py: foreground stdio extension, not an HTTP application.
+When all four scripts and mcp/pyproject.toml exist beneath usecase_code, generation
+adds mcp/usecase_code/quickstart.ipynb and Start-Local.ps1 plus mcp/.local-workflow.
+Select EntryScript explicitly (blank means foundry_connection_plan.py). ConfigFile
+is reviewed sample-argument JSON; RuntimeFile is the actual Factory agent config
+for runtime examples. The generated notebook lists exact required/optional keys.
+The helper only runs the native configured preview for foundry_readonly.py; paid
+model inference remains a separately approved native CLI operation. For health,
+an official MCP client calls only health_api_version on the actual extension and
+closes the stdio child on success or error. Both health and read_only_client require
+AllowAzure even though they are read-only. No HTTP Start/Stop, deployment or
+permission grant is inferred. Runtime examples also require the selected full
+repository and separately reviewed shared agent dependencies in the local .venv.
+Missing packages/source fail actionably; they are never restored from another
+branch. Main's root-level mcp package is not moved or modified by this generator.
+
+When healthmodel/usecase_code and its six real scripts/bundled demo inventory exist,
+generation adds one operator notebook/launcher. Run defaults to
+06_multiple_models.py --demo: offline planning with temporary local preparation
+files cleaned by the native planner, not Azure deployment. EntryScript can select
+01_read_health.py/02_alerts.py/05_mcp_tools.py for live read-only observations,
+04_ai_triage.py for explicitly approved billed Foundry triage, or
+03_external_signals.py for annotation preview only. Live reads/triage require
+AllowAzure; every Run requires AllowWrite. No --apply, external URL probing, alert
+mutation or HTTP server is exposed. The notebook documents exact JSON inputs and
+optional auth/Foundry dependencies not implicitly installed by local Setup.
+
+When esml-v2/examples/app_layer has its two actual CLI scripts, generation adds
+one offline operator notebook/launcher. plan_azureml_scenarios.py takes ConfigFile
+(reviewed rollout), SourcesFile (scenario JSON directory), Output (new/empty
+directory). azureml_rollout.py exposes only prepare with reviewed settings and a
+strict preparation selection. No --execute, job submission, model registration or
+deployment is forwarded. Existing notebook/Databricks teaching content remains
+manually reviewed; pipelines.py/dataops_adapter.py/silver_shareback.py are imported
+composition helpers, not standalone apps. Keep the native package's documented
+ML factory build/runtime source dependency; do not restore from another branch.
+
 Managed Windows processes bind only 127.0.0.1, refuse occupied ports, persist
 PID/executable/root/start-time and require HTTP readiness. Stop verifies a held
 OS handle before termination; it never kills by name. Windows virtualenv launches
