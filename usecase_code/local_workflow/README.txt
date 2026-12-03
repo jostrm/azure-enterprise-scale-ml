@@ -48,6 +48,16 @@ The generator is authoritative for NEW quickstarts, scripts and identical
 runtime bundles. FoundryVoiceSales retains its existing notebook/workflow.
 Do not hand-edit generated files or existing ML teaching notebooks.
 
+ML teaching/quickstart coexistence: the teaching generator recognizes only the
+exact local_workflow entry metadata for each quickstart; its own teaching files
+remain drift-checked. If Agent49 reports quickstart.ipynb as an unexpected teaching
+file, check `python -c "import ml_model_factory.examples as e; print(e.__file__)"`.
+Use the generator from the same reviewed checkout/consumer, not an older installed
+ESML wheel's bundled engine. For checkout tests, prepend the explicit
+usecase_code\50-ml-model-factory\accelerator\src to process-local PYTHONPATH (plus
+the selected ESML source as needed). Do not overwrite unrelated consumer edits,
+remove drift guards or regenerate arbitrary teaching notebooks to hide the error.
+
 From the repository root:
   python -B usecase_code\local_workflow\generate.py
   python -B usecase_code\local_workflow\generate.py --write
@@ -73,8 +83,8 @@ copy_my_subfolders_to_my_grandparent beneath usecase_code. The manifest classifi
 these roots when present, but moving SDKs/operators does not make them application
 leaves. Existing teaching/copy notebooks must not be executed automatically.
 These SDK/operator surfaces are not part of the numbered-template leaf count.
-Classification alone is not runnable coverage. The conditional MCP entry below
-is a separate operator entry; its four scripts are not four fictitious servers.
+Classification alone is not runnable coverage. Conditional MCP, Health Model and
+ESML entries cover real finite operator examples, not fictitious servers.
 
 The four known mcp/usecase_code examples have distinct source-backed contracts:
   foundry_connection_plan.py: explicit IDs/endpoint, offline plan; no apply.
@@ -97,6 +107,27 @@ permission grant is inferred. Runtime examples also require the selected full
 repository and separately reviewed shared agent dependencies in the local .venv.
 Missing packages/source fail actionably; they are never restored from another
 branch. Main's root-level mcp package is not moved or modified by this generator.
+
+When healthmodel/usecase_code and its six real scripts/bundled demo inventory exist,
+generation adds one operator notebook/launcher. Run defaults to
+06_multiple_models.py --demo: offline planning with temporary local preparation
+files cleaned by the native planner, not Azure deployment. EntryScript can select
+01_read_health.py/02_alerts.py/05_mcp_tools.py for live read-only observations,
+04_ai_triage.py for explicitly approved billed Foundry triage, or
+03_external_signals.py for annotation preview only. Live reads/triage require
+AllowAzure; every Run requires AllowWrite. No --apply, external URL probing, alert
+mutation or HTTP server is exposed. The notebook documents exact JSON inputs and
+optional auth/Foundry dependencies not implicitly installed by local Setup.
+
+When esml-v2/examples/app_layer has its two actual CLI scripts, generation adds
+one offline operator notebook/launcher. plan_azureml_scenarios.py takes ConfigFile
+(reviewed rollout), SourcesFile (scenario JSON directory), Output (new/empty
+directory). azureml_rollout.py exposes only prepare with reviewed settings and a
+strict preparation selection. No --execute, job submission, model registration or
+deployment is forwarded. Existing notebook/Databricks teaching content remains
+manually reviewed; pipelines.py/dataops_adapter.py/silver_shareback.py are imported
+composition helpers, not standalone apps. Keep the native package's documented
+ML factory build/runtime source dependency; do not restore from another branch.
 
 Managed Windows processes bind only 127.0.0.1, refuse occupied ports, persist
 PID/executable/root/start-time and require HTTP readiness. Stop verifies a held
