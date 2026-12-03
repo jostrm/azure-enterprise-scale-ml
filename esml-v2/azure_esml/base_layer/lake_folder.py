@@ -40,6 +40,17 @@ class BlobLakeFolder(ILakeFolder):
             raise ValueError("Nothing to upload: the folder holds no files")
         return files
 
+    def download_one(self, prefix: str, destination: Path, *, suffix: str) -> Path:
+        prefix = self._scoped(prefix)
+        blobs = sorted(blob.name for blob in self.client.list_blobs(name_starts_with=prefix)
+                       if blob.name.lower().endswith(suffix.lower()))
+        if len(blobs) != 1:
+            raise ValueError(f"Expected exactly one {suffix} file below {prefix}; found {len(blobs)}")
+        target = Path(destination) / Path(blobs[0]).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.client.download_blob(blobs[0]).readall())
+        return target
+
     def read_parquet(self, prefix: str, name: str = "predictions.parquet"):
         import pandas as pd
 

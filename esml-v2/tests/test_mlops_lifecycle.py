@@ -232,6 +232,34 @@ class FakeLake:
     def read_parquet(self, prefix, name="predictions.parquet"):
         return self.predictions, prefix + "/" + name
 
+    def download_one(self, prefix, destination, *, suffix):
+        self.downloads = getattr(self, "downloads", []) + [prefix]
+        target = Path(destination) / ("source" + suffix)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.source, encoding="utf-8")
+        return target
+
+
+def test_scoring_requests_come_from_the_held_out_months_of_the_lakes_source_without_labels(tmp_path):
+    pd = pytest.importorskip("pandas")
+    scenario = load_json(ROOT.parent / "usecase_code" / "50-ml-model-factory" / "user-config" / "model"
+                         / "scenarios" / "air-passengers.json")
+    config = configuration()
+    model = next(item for item in config["models"] if item["model_number"] == NUMBER)
+    model["use_case"] = "air-passengers"
+    project = ESMLProject(LakeSettings.from_dict(config))
+    life = ModelLifecycle(AzureMLRollout(project, tmp_path), FakeRegistry(), model_number=NUMBER)
+    months = pd.period_range("1949-01", "1960-12", freq="M")
+    lake = FakeLake()
+    lake.source = "Month,#Passengers\n" + "".join(f"{month},{100 + index}\n" for index, month in enumerate(months))
+    frame = life.sample_requests(scenario, input_path="mlops/v1/air/in", rows=3, work=tmp_path / "work", lake=lake)
+    assert list(frame.columns) == ["request_id", "Month"] and len(frame) == 3 and frame["request_id"].is_unique
+    assert str(frame["Month"].min())[:4] == "1960"  # the last twelve months are the held-out test window
+    again = life.sample_requests(scenario, input_path="mlops/v1/air/in", rows=3, work=tmp_path / "work", lake=lake)
+    assert again.equals(frame) and lake.downloads == ["mlops/v1/air/in"]
+    with pytest.raises(ValueError, match="use case"):
+        life.sample_requests({**scenario, "name": "delhi-weather"}, input_path="x", rows=3, work=tmp_path / "w2", lake=lake)
+
 
 def scoring(life, lake, frame, run="score-9"):
     return life.score(frame, lake=lake, model_id=f"azureml:{life.model_name}:7", mode="custom",

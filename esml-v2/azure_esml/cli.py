@@ -92,8 +92,11 @@ def parser():
             command.add_argument("--model-id", help="With --inference-date: plan the scoring of this version first")
             command.add_argument("--inference-date")
             command.add_argument("--plan-only", action="store_true", help="Render and print the lake paths; submit nothing")
-            command.add_argument("--input", type=Path, help="Unlabeled rows with request_id (.csv or .parquet): upload "
-                                 "them once as gold input, score them and check one prediction per request")
+            rows = command.add_mutually_exclusive_group()
+            rows.add_argument("--input", type=Path, help="Unlabeled rows with request_id (.csv or .parquet): upload "
+                              "them once as gold input, score them and check one prediction per request")
+            rows.add_argument("--sample-rows", type=int, help="Score this many held-out test rows sampled from the "
+                              "binding's lake source version (prepare + sample-requests), instead of --input")
     return root
 
 
@@ -154,10 +157,15 @@ def _mlops(args):
     if args.command == "mlops-score":
         if bool(args.model_id) != bool(args.inference_date):
             raise ValueError("Planning a scoring run needs both --model-id and --inference-date")
-        if args.input:
+        if args.input or args.sample_rows is not None:
             if not args.model_id or args.plan_only:
-                raise ValueError("--input scores rows now: it needs --model-id and --inference-date, without --plan-only")
-            return life.score(_rows(args.input), lake=_lake(life), model_id=args.model_id, mode=mode,
+                raise ValueError("--input and --sample-rows score rows now: they need --model-id and --inference-date, "
+                                 "without --plan-only")
+            lake = _lake(life)
+            frame = _rows(args.input) if args.input else life.sample_requests(
+                load_json(args.scenarios / f"{args.scenario}.json"), input_path=binding["input_path"],
+                rows=args.sample_rows, work=args.output / args.inference_run_id / "requests-work", lake=lake)
+            return life.score(frame, lake=lake, model_id=args.model_id, mode=mode,
                               inference_date_utc=args.inference_date, inference_run_id=args.inference_run_id,
                               timeout_seconds=args.timeout_seconds, poll_seconds=args.poll_seconds)
         planned = None

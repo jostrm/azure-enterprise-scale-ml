@@ -125,6 +125,10 @@ class ILakeFolder(ABC):
     def read_parquet(self, prefix: str, name: str = "predictions.parquet"):
         """The single parquet file with this name below prefix, as (DataFrame, blob name)."""
 
+    @abstractmethod
+    def download_one(self, prefix: str, destination: Path, *, suffix: str) -> Path:
+        """Download the single file with this suffix below prefix into destination; returns the local file."""
+
 
 class IFolderCatalog(ABC):
     @abstractmethod

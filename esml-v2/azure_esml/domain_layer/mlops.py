@@ -222,6 +222,27 @@ class ModelLifecycle:
         write_json(directory / "inference-request.json", result)
         return result
 
+    def sample_requests(self, scenario: dict, *, input_path: str, rows: int, work: Path, lake: ILakeFolder):
+        """Unlabeled scoring requests from the held-out test split of the lake's reviewed source version.
+
+        The same engines as the notebooks: prepare, then sample-requests (labels stay in their own file)."""
+        import pandas as pd
+        from ml_model_factory.config import validate_scenario
+        from ml_model_factory.data import prepare
+        from ml_model_factory.inference import sample_requests
+
+        scenario = validate_scenario(scenario)
+        if scenario["name"] != self.project.settings.model(self.model_number).use_case:
+            raise ValueError("The scenario differs from this lifecycle's use case")
+        work = Path(work)
+        requests = work / "requests" / "requests.parquet"
+        if not requests.is_file():
+            source = lake.download_one(input_path, work / "source", suffix=".csv")
+            if not (work / "prepared").exists():
+                prepare(scenario, source, work / "prepared")
+            sample_requests(scenario, work / "prepared", work / "requests", rows=rows, split="test")
+        return pd.read_parquet(requests)
+
     def _lake_prefix(self, uri: str) -> str:
         expected = f"azureml://datastores/{self.project.settings.storage['datastore']}/paths/"
         if not isinstance(uri, str) or not uri.startswith(expected):

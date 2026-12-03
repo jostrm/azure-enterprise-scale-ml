@@ -68,7 +68,24 @@ def test_score_with_input_rows_uploads_and_scores_through_the_facade(life, capsy
                            "inference_date_utc": "2026-12-03", "inference_run_id": "smoke-7",
                            "timeout_seconds": 7200, "poll_seconds": 30}
     code, _, error = run(capsys, *arguments, "--plan-only")
-    assert code == 1 and "--input scores rows now" in error
+    assert code == 1 and "score rows now" in error
+
+
+def test_score_can_sample_its_rows_from_the_bindings_lake_source(life, capsys, tmp_path, monkeypatch):
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    write_json(scenarios / "air-passengers.json", {"name": "air-passengers"})
+    monkeypatch.setattr(cli, "_lake", lambda facade: "the-lake")
+    life.sample_requests.return_value = "sampled-frame"
+    life.score.return_value = {"rows": 3}
+    code, printed, _ = run(capsys, "mlops-score", "--config", "rollout.json", "--scenarios", str(scenarios),
+                           "--scenario", "air-passengers", "--output", "out", "--model-id",
+                           "azureml:M05_air_passengers:1", "--inference-date", "2026-12-03", "--inference-run-id",
+                           "smoke-8", "--sample-rows", "3")
+    assert code == 0 and printed == {"rows": 3}
+    life.sample_requests.assert_called_once_with({"name": "air-passengers"}, input_path="x", rows=3,
+                                                 work=Path("out") / "smoke-8" / "requests-work", lake="the-lake")
+    assert life.score.call_args.args[0] == "sampled-frame"
 
 
 def test_export_import_score_and_leader_map_to_the_facade(life, capsys):

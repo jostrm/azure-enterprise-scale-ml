@@ -42,6 +42,18 @@ def test_an_occupied_path_an_outside_path_and_an_empty_folder_are_refused(tmp_pa
         BlobLakeFolder("https://lake.blob.core.windows.net", "lake3", root_prefix="/", container_client=client)
 
 
+def test_the_single_source_file_of_a_lake_version_is_downloaded(tmp_path):
+    folder, client = lake(existing=["mlops/v1/datasets/air/v1/in/AirPassengers.csv", "mlops/v1/datasets/air/v1/in/provenance.json"])
+    client.download_blob.return_value.readall.return_value = b"Month,#Passengers\n1949-01,112\n"
+    target = folder.download_one("mlops/v1/datasets/air/v1/in", tmp_path / "source", suffix=".CSV")
+    assert target == tmp_path / "source" / "AirPassengers.csv" and target.read_bytes().startswith(b"Month")
+    client.download_blob.assert_called_once_with("mlops/v1/datasets/air/v1/in/AirPassengers.csv")
+    with pytest.raises(ValueError, match="found 0"):
+        folder.download_one("mlops/v1/datasets/air/v1/in", tmp_path / "source", suffix=".parquet")
+    with pytest.raises(ValueError, match="outside the reviewed prefix"):
+        folder.download_one("elsewhere/in", tmp_path / "source", suffix=".csv")
+
+
 def test_exactly_one_predictions_file_is_read(tmp_path):
     pd = pytest.importorskip("pandas")
     import io
