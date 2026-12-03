@@ -258,6 +258,14 @@ contracts do not prove deployed grants, private-network reachability or working
 cloud workloads. Existing deployments need their separately approved access
 reconciliation/bootstrap before project users can exercise the live workflows.
 
+Existing deployments can use `scripts/patch-project-access.sh` with their full
+`variables.json`: a read-only plan precedes explicit apply, using the existing
+`commonRGRbac.bicep` and, in groups-v1, the reviewed persona reconciler. The manual
+`infra-project-access.yaml` selects the original environment service connection.
+It does not enable registry admin authentication, redeploy services, migrate
+personas or infer missing runtime/storage configuration. Apply checks the actual
+ACR assignments after deployment; propagation failures remain explicit.
+
 ## Intended constraints
 
 The v1.26 compatible backport keeps ESML at `usecase_code/esml-v2`, including
