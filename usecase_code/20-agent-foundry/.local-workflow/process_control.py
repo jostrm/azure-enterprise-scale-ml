@@ -67,6 +67,24 @@ def same_path(a, b):
     return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
 
 
+def python_command(command, env):
+    """Avoid Windows venv redirector children while retaining the selected venv."""
+    if os.name != "nt":
+        return command, env
+    result = subprocess.run(
+        [command[0], "-I", "-B", "-c",
+         "import json,sys; print(json.dumps([sys.executable,sys._base_executable,sys.prefix]))"],
+        env=env, capture_output=True, text=True, check=True, timeout=30)
+    executable, base, prefix = json.loads(result.stdout)
+    if not same_path(executable, command[0]) or not Path(base).is_file():
+        raise RuntimeError("Cannot verify the selected Python executable; no server started.")
+    if same_path(base, executable):
+        return command, env
+    if not same_path(prefix, Path(executable).parent.parent):
+        raise RuntimeError("Cannot verify the selected virtual environment; no server started.")
+    return [base, *command[1:]], {**env, "__PYVENV_LAUNCHER__": executable}
+
+
 def load_record(path, root):
     try:
         record = json.loads(path.read_text(encoding="utf-8"))

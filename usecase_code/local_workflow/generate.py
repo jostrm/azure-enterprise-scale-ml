@@ -8,7 +8,8 @@ from pathlib import Path
 from catalog import build
 
 
-RUNTIME_FILES = ("workflow.py", "process_control.py", "serve.py", "ml_render.py", "function_probe.py", "mcp_samples.py")
+RUNTIME_FILES = ("workflow.py", "process_control.py", "serve.py", "ml_render.py", "function_probe.py",
+                 "mcp_samples.py", "operator_samples.py")
 
 
 def powershell(entry):
@@ -77,7 +78,7 @@ def cell(kind, text, index):
 
 def notebook(entry):
     scenario = entry.get("scenarios", [""])[0] if entry.get("scenarios") else ""
-    script_help = ("MCP: one of the four reviewed sample filenames below" if entry["kind"] == "mcp-samples"
+    script_help = ("Operator: select one of the reviewed sample filenames below" if entry["kind"].endswith("-samples")
                    else "20 only: optional agent_05_fabric_data_agent.py")
     setup = (r"""`Setup` creates this leaf's `.venv` only. If there is no working notebook
 kernel, run `.\Start-Local.ps1 -Action Setup -AllowInstall -AllowWrite -Notebook
@@ -199,6 +200,54 @@ agent-backed operations. No global installation, identity fallback or HTTP bindi
 Example PowerShell invocation after separately approved local Setup:
 `.\Start-Local.ps1 -Action Run -AllowWrite -EntryScript foundry_connection_plan.py
 -ConfigFile C:\approved\connection-plan.json`
+""")]
+    if entry["kind"] == "healthmodel-samples":
+        parts += [("markdown", r"""## Select the native Health Model example
+Leave ENTRY_SCRIPT blank for `06_multiple_models.py --demo`: the bundled anonymized
+inventory is planned offline without deployment. The native planner briefly writes
+local `.healthmodel-*` preparation files and cleans them in finally; ALLOW_WRITE is
+required. No configuration is required.
+Other selections use CONFIG_FILE = an existing reviewed JSON object with `model_id`
+and optional `auth` (`cli` or `identity`); credentials never belong in the notebook.
+
+- `01_read_health.py`: live read-only summary/history; optional `hours`.
+- `02_alerts.py`: live alert reads; optional `hours` (1, 24, 168 or 720).
+  Changes, acknowledge/close and apply flags are not accepted.
+- `03_external_signals.py`: local annotation preview only; additionally require
+  `annotate_release`. No `url` probe or `apply` is exposed.
+- `04_ai_triage.py`: **billed** Foundry AI triage; additionally require
+  `foundry_endpoint`, optional `deployment`. Set ALLOW_AZURE only after approving
+  the endpoint, scope, cost and transfer of health observations to that deployment.
+- `05_mcp_tools.py`: finite live read-only tool call, optional `tool`; not an MCP server.
+- `06_multiple_models.py`: offline `--demo` only; no consumer config or apply.
+
+Live reads and triage require ALLOW_AZURE; local preview/demo do not. All Run actions
+also require ALLOW_WRITE. Setup installs the local healthmodel package only; install
+optional auth/Foundry dependencies into this same .venv separately as its README
+requires. Sign in separately, verify private networking and the approved health-model
+scope. Management permissions do not authorize underlying source data. This driver
+never provisions a model, changes alerts, ingests signals, or grants permissions.
+""")]
+    if entry["kind"] == "esml-samples":
+        parts += [("markdown", r"""## Render through the existing AppLayer
+Default ENTRY_SCRIPT = `plan_azureml_scenarios.py`. Set CONFIG_FILE to the reviewed
+ESML rollout configuration; SOURCES_FILE to the reviewed model-scenarios **directory**
+containing JSON; OUTPUT to a new/empty local directory. This uses the native offline
+`--config ... --scenarios ... --output ...` compiler, not cloud submission.
+
+Alternatively select `azureml_rollout.py`. CONFIG_FILE is the reviewed lake-settings
+JSON; RUNTIME_FILE is a reviewed preparation-selection JSON with `model_number`
+(positive integer), `mode` (`custom` or `automl`), `date`, `run_id`, and optional
+`data_version`. OUTPUT must be new/empty. The driver invokes **prepare** only.
+Training, register-definitions, deploy-invoke and `--execute` are not forwarded.
+
+Setup installs this copied ESML package into this leaf's .venv. Follow the package's
+documented ML-factory source packaging dependency; missing copied source is an
+actionable prerequisite, never repaired by copying another branch. Keep referenced
+scenario paths and reviewed project output/artifact/identity bindings intact.
+`pipelines.py`, `silver_shareback.py` and `dataops_adapter.py` are imported composition
+helpers, not standalone servers; Databricks and Jupyter teaching notebooks remain
+manually reviewed content. No corpus download or automatic notebook execution.
 """)]
     if entry["kind"] in ("ml", "ml-root"):
         parts += [("markdown", f"""## Reviewed ML storage and workload identity

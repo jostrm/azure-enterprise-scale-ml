@@ -57,7 +57,11 @@ class CoverageTests(unittest.TestCase):
         for name in names:
             self.assertIn(name, manifest["roots"])
         self.assertIn("operator samples", manifest["roots"]["mcp"])
-        self.assertFalse(any(entry["path"].split("/")[0] in names for entry in manifest["entries"]))
+        for entry in manifest["entries"]:
+            if entry["path"].split("/")[0] in names:
+                self.assertIn(entry["kind"], ("mcp-samples", "healthmodel-samples", "esml-samples"))
+                self.assertNotIn("Start", entry["actions"])
+                self.assertNotIn("Stop", entry["actions"])
 
     def test_powershell_contract_accepts_smaller_branch_inventory(self):
         executable = shutil.which("pwsh")
@@ -318,9 +322,32 @@ class LifecycleTests(unittest.TestCase):
         try:
             self.assertTrue(identity.alive())
             self.assertTrue(identity.start_time.isdigit())
-            self.assertTrue(process_control.same_path(identity.executable, sys.executable))
+            self.assertTrue(process_control.same_path(identity.executable, sys._base_executable))
         finally:
             identity.close()
+
+    @unittest.skipUnless(os.name == "nt", "Windows virtualenv redirector")
+    def test_selected_virtualenv_runs_in_the_exact_owned_process(self):
+        command = [sys.executable, "-B", "-c",
+                   "import os,sys,json; print(json.dumps([os.getpid(),sys.prefix]),flush=True); input()"]
+        command, env = process_control.python_command(command, dict(os.environ))
+        child = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            identity = process_control.ProcessIdentity(child.pid)
+            try:
+                self.assertTrue(process_control.same_path(identity.executable, command[0]))
+                output, error = child.communicate("\n", timeout=30)
+                self.assertEqual(0, child.returncode, error)
+                pid, prefix = json.loads(output)
+                self.assertEqual(child.pid, pid)
+                self.assertTrue(process_control.same_path(prefix, sys.prefix))
+            finally:
+                identity.close()
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=5)
 
     def test_matching_stop_uses_verified_handle_only(self):
         identity = Mock()
