@@ -106,6 +106,12 @@ def test_setup_binds_the_lake_datastore_and_creates_the_pinned_environment(life,
     assert code == 1 and "pinned workspace environment" in error
 
 
+def test_a_clean_install_brings_the_module_the_azure_ml_sdk_imports_without_declaring():
+    import tomllib
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    assert any(item.startswith("six") for item in project["project"]["dependencies"])
+
+
 def test_a_missing_module_shows_where_the_import_came_from(life, capsys):
     life.leader.side_effect = ModuleNotFoundError("No module named 'six'")
     code, printed, error = run(capsys, "mlops-leader", *COMMON)
