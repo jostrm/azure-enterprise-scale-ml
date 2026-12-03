@@ -4,17 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from workflow import load
-
-
-def esml_source(workspace):
-    for parent in (workspace, *workspace.parents):
-        for candidate in (parent / "esml-v2", parent / "usecase_code" / "esml-v2",
-                          parent / "aifactory-usecase-code" / "esml-v2",
-                          parent / "azure-enterprise-scale-ml" / "usecase_code" / "esml-v2"):
-            if (candidate / "azure_esml").is_dir():
-                return candidate
-    return None
+from workflow import esml_source, load
 
 
 def factory_arguments(entry, args, scenario_path):

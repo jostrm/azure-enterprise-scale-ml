@@ -59,7 +59,10 @@ class CoverageTests(unittest.TestCase):
         self.assertIn("operator samples", manifest["roots"]["mcp"])
         for entry in manifest["entries"]:
             if entry["path"].split("/")[0] in names:
-                self.assertIn(entry["kind"], ("mcp-samples", "healthmodel-samples", "esml-samples"))
+                self.assertIn(entry["kind"], ("cli", "mcp-samples", "healthmodel-samples", "esml-samples"))
+                self.assertTrue(entry["evidence"])
+                self.assertTrue(all((ROOT / entry["path"] / source).is_file()
+                                    for source in entry["evidence"]))
                 self.assertNotIn("Start", entry["actions"])
                 self.assertNotIn("Stop", entry["actions"])
 

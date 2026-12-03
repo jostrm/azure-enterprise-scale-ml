@@ -18,6 +18,15 @@ import workflow
 
 
 class ReleaseInventoryTests(unittest.TestCase):
+    def test_each_native_template_has_one_driver(self):
+        entries = catalog.build(ROOT)["entries"]
+        paths = [entry["path"] for entry in entries]
+        self.assertEqual(len(paths), len(set(paths)))
+
+    def test_sdk_setup_uses_supported_wheel_backend(self):
+        entry = next(entry for entry in catalog.build(ROOT)["entries"] if entry["id"] == "esml-sdk")
+        self.assertFalse(entry.get("editable", True))
+
     def test_release_roots_and_real_leaf_sources_are_covered(self):
         manifest = catalog.build(ROOT)
         paths = {entry["path"]: entry for entry in manifest["entries"]}
@@ -93,6 +102,19 @@ class ReleaseInventoryTests(unittest.TestCase):
             sdk = consumer / "azure-enterprise-scale-ml" / "usecase_code" / "esml-v2"
             (sdk / "azure_esml").mkdir(parents=True)
             self.assertEqual(sdk, ml_render.esml_source(workspace))
+
+    def test_copied_runtime_finds_sdk_in_nested_v126_checkout(self):
+        with tempfile.TemporaryDirectory(dir=HERE) as directory:
+            consumer = Path(directory)
+            workspace = consumer / "aifactory-usecase-code" / "49-agent-training"
+            factory = consumer / "aifactory-usecase-code" / "50-ml-model-factory"
+            (factory / "accelerator" / "src" / "ml_model_factory").mkdir(parents=True)
+            (factory / "pyproject.toml").write_text("[project]\nname='fixture'")
+            sdk = consumer / "azure-enterprise-scale-ml" / "usecase_code" / "esml-v2"
+            (sdk / "azure_esml").mkdir(parents=True)
+            with patch.dict(os.environ, {}, clear=True):
+                environment = workflow.environment(workspace)
+            self.assertIn(str(sdk), environment["PYTHONPATH"].split(os.pathsep))
 
     def test_health_example_renders_only_to_explicit_new_output(self):
         source = ROOT / "healthmodel" / "bicep" / "examples" / "render_example.py"

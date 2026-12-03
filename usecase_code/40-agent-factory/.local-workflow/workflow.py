@@ -119,6 +119,16 @@ def model_factory_root(workspace):
     return None
 
 
+def esml_source(workspace):
+    for parent in (workspace, *workspace.parents):
+        for candidate in (parent / "esml-v2", parent / "usecase_code" / "esml-v2",
+                          parent / "aifactory-usecase-code" / "esml-v2",
+                          parent / "azure-enterprise-scale-ml" / "usecase_code" / "esml-v2"):
+            if (candidate / "azure_esml").is_dir():
+                return candidate
+    return None
+
+
 def environment(workspace):
     result = os.environ.copy()
     # Process-local only: no az account set, persisted environment, kernel registration or sign-in.
@@ -127,9 +137,9 @@ def environment(workspace):
     factory = model_factory_root(workspace)
     if factory is not None:
         parts.append(str(factory / "accelerator" / "src"))
-        sdk = factory.parent / "esml-v2"
-        if (sdk / "azure_esml").is_dir():
-            parts.append(str(sdk))
+    sdk = esml_source(workspace)
+    if sdk is not None:
+        parts.append(str(sdk))
     if result.get("PYTHONPATH"):
         parts.append(result["PYTHONPATH"])
     result["PYTHONPATH"] = os.pathsep.join(parts)

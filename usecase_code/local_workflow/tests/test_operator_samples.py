@@ -29,6 +29,18 @@ class OperatorSamplesTests(unittest.TestCase):
     def entry(self, key):
         sources = {name: ROOT / name if (ROOT / name).is_dir() else ROOT.parent / name
                    for name in ("healthmodel", "esml-v2")}
+        if not (sources["healthmodel"] / "usecase_code/06_multiple_models.py").is_file():
+            fixture = self.scratch / "source-healthmodel"
+            for relative in (
+                "usecase_code/01_read_health.py", "usecase_code/02_alerts.py",
+                "usecase_code/03_external_signals.py", "usecase_code/04_ai_triage.py",
+                "usecase_code/05_mcp_tools.py", "usecase_code/06_multiple_models.py",
+                "usecase_code/_common.py", "pyproject.toml", "tests/fixtures/test-env-resources.json",
+            ):
+                path = fixture / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}" if path.suffix == ".json" else "# Fixture source.\n", encoding="utf-8")
+            sources["healthmodel"] = fixture
         original_dir, original_file = Path.is_dir, Path.is_file
         def relocated(path):
             for name in ("healthmodel", "esml-v2"):
@@ -101,8 +113,12 @@ class OperatorSamplesTests(unittest.TestCase):
         self.assertNotIn("--url", args)
 
     def test_health_native_demo_is_offline_and_cleans_local_preparation(self):
-        entry = self.entry("healthmodel-operator-samples")
         home = self.health_home()
+        if not (home / "06_multiple_models.py").is_file():
+            self.assertNotIn("healthmodel-operator-samples",
+                             {entry["id"] for entry in catalog.build(ROOT)["entries"]})
+            return
+        entry = self.entry("healthmodel-operator-samples")
         args, _ = workflow.command(entry, home)
         code = (
             "import runpy,sys,socket,subprocess,pathlib,builtins,os;"

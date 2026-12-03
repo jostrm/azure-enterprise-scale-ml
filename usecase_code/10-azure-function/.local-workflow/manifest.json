@@ -1,15 +1,14 @@
 {
   "schema": 1,
   "roots": {
-    "00-install-prereqs": "Administrator-only installer; offline prerequisite notebook, no automatic elevation.",
     "10-azure-function": "Two Function templates; local checks/tests, not invented HTTP servers.",
     "20-agent-foundry": "Current Responses/Fabric scripts; retired examples and imported agent definitions excluded.",
     "30-machine-learning": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory.",
     "40-agent-factory": "Shared operator, application, hosted framework leaves and dedicated CLIs.",
     "50-ml-model-factory": "Canonical catalog determines supported serving/task/technology leaves.",
-    "esml-v2": "Relocated ESML SDK and application-layer examples; no retired repository-root SDK.",
-    "healthmodel": "Health model package, offline definitions and explicit deployment tooling.",
-    "mcp": "Governed MCP package and pinned API/MCP container release tooling.",
+    "esml-v2": "SDK/library with conditional offline operator examples; no application server.",
+    "healthmodel": "Health-model library/infrastructure with conditional operator samples; no automatic deployment or live health operations.",
+    "mcp": "MCP library/transport/deployment code; conditional operator samples driver covers the four actual scripts, not an invented HTTP application.",
     "copy_my_subfolders_to_my_grandparent": "Runnable ADF and MLOps templates; README-only placeholders excluded."
   },
   "entries": [
@@ -108,6 +107,22 @@
       "reason": "Shared engine, environments, configuration and teaching helpers; covered by model-factory root and catalog leaves."
     },
     {
+      "path": "healthmodel (non-entry helper surfaces)",
+      "reason": "Library, bicep, definitions, catalog and tests support its operator samples; not separate runnable application leaves."
+    },
+    {
+      "path": "esml-v2 (non-entry helper surfaces)",
+      "reason": "SDK and imported AppLayer composition helpers support offline operator preparation and ML leaves. Original teaching notebooks are preserved, never automatically executed."
+    },
+    {
+      "path": "mcp (non-entry helper surfaces)",
+      "reason": "Library, runtime transports and deployment tooling support the four operator scripts; no inferred daemon."
+    },
+    {
+      "path": "copy_my_subfolders_to_my_grandparent (non-entry helper surfaces)",
+      "reason": "Mutating copy/bootstrap teaching notebooks, not application leaves; execute only through the separately reviewed bootstrap workflow."
+    },
+    {
       "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/notebook",
       "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
     },
@@ -128,8 +143,8 @@
       "reason": "Shared SDK implementation, covered by the SDK root and app-layer example."
     },
     {
-      "path": "healthmodel/src, catalog, definitions, bicep",
-      "reason": "Package/assets/infrastructure covered by the healthmodel root; not independent apps."
+      "path": "healthmodel/src, catalog, definitions, bicep/main.bicep",
+      "reason": "Package/assets/infrastructure covered by the healthmodel root; the executable Bicep example is cataloged separately."
     },
     {
       "path": "mcp/src, infra",
@@ -137,11 +152,11 @@
     },
     {
       "path": "00-install-prereqs",
-      "reason": "Not runnable in this checkout; required source is absent: Install_VSCode_SDKs_RunAsAdmin.bat"
+      "reason": "Not runnable in this checkout; required source is absent: (template directory), Install_VSCode_SDKs_RunAsAdmin.bat"
     },
     {
       "path": "40-agent-factory/43-data-fabric-sharepoint",
-      "reason": "Not runnable in this checkout; required source is absent: chat.py, agents.py"
+      "reason": "Not runnable in this checkout; required source is absent: (template directory), chat.py, agents.py"
     }
   ]
 }

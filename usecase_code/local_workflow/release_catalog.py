@@ -10,7 +10,7 @@ ROOTS = {
 
 
 def extend(add, exclusions):
-    add("esml-sdk", "esml-v2", "ESML model comparison", requirements=".", python=">=3.10,<3.14",
+    sdk = add("esml-sdk", "esml-v2", "ESML model comparison", requirements=".", python=">=3.10,<3.14",
         source=["pyproject.toml", "azure_esml/cli.py"],
         run=["-m", "azure_esml", "compare-models", "--policy", "{config}", "--candidate", "{sources}",
              "--no-champion", "--output", "{output}"],
@@ -19,13 +19,7 @@ def extend(add, exclusions):
               "ConfigFile is the reviewed selection policy; SourcesFile is candidate comparison evidence; Output "
               "is a new decision JSON file. Use the existing SDK render/submit commands separately for pipeline "
               "operations. This SDK lives beside 50-ml-model-factory in usecase_code or the copied consumer subtree.")
-    add("esml-application", "esml-v2/examples/app_layer", "ESML scenario planning", requirements="../..",
-        python=">=3.10,<3.14", source=["plan_azureml_scenarios.py", "azureml_rollout.py"],
-        run=["plan_azureml_scenarios.py", "--config", "{config}", "--scenarios", "{source}", "--output", "{output}"],
-        notes="Run uses the real offline scenario planner. ConfigFile is the reviewed rollout JSON; SourceKey "
-              "is the existing model-factory scenario directory; Output must be a new empty directory. "
-              "It renders receipts and pipelines but never submits jobs or publishes source data. Keep the "
-              "relocated SDK and model-factory sibling together; the other app-layer files are supporting examples.")
+    sdk["editable"] = False
     add("healthmodel", "healthmodel", "Health model definitions", requirements=".", python="3.13",
         source=["aif_healthmodel.py", "pyproject.toml", "bicep/main.bicep", "src/aifactory_healthmodel/cli.py"],
         run=["aif_healthmodel.py", "models"], tests=["-m", "pytest", "-q", "tests", "-m", "not azure"],
@@ -60,16 +54,6 @@ def extend(add, exclusions):
               "runtime/auth configuration. Preserve those source pins and the Linux wheelhouse. Use prepare-release.py "
               "for separately reviewed packaging and rollout.py for explicit plan/approved deployment phases; "
               "the shipped rollout target is a fixed pilot, not a generic customer deployment.")
-    add("mcp-examples", "mcp/usecase_code", "MCP read-only client examples", requirements="..",
-        python="3.13", cloud=True,
-        source=["read_only_client.py", "foundry_readonly.py", "foundry_connection_plan.py", "health_models.py"],
-        run=["read_only_client.py", "--config", "{config}", "--scope", "{target}", "--object-id", "{source}"],
-        notes="Run selects the real read_only_client.py to discover tools and read Factory API health/capabilities, "
-              "without a model or Azure writes. ConfigFile is reviewed agent settings; Target is the exact scope "
-              "and SourceKey the authorized local operator object ID. AllowAzure and AllowWrite explicitly permit "
-              "network reads/process state. The separate Foundry connection planner is offline; foundry_readonly.py "
-              "requires its own live-read-only opt-in for paid inference. health_models.py is an extensible stdio "
-              "server example, not an unauthenticated local web app.")
     copy = "copy_my_subfolders_to_my_grandparent"
     adf = add("adf-run-parameters", copy + "/dataops/azure-datafactory", "ADF run parameter rendering",
         requirements="../../../50-ml-model-factory", python=">=3.10,<3.14",

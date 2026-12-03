@@ -35,7 +35,7 @@ if ($null -eq $helper) {
     throw 'Shared helper missing. Restore the complete numbered usecase subtree including .local-workflow; copying only this leaf is not supported. No installation or cloud operation occurred.'
 }
 $python = (Get-Command $PythonExecutable -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$arguments = @('-B', $helper, '--entry', 'mcp-examples', '--root', $PSScriptRoot, '--action', $Action, '--executable', $python, '--port', [string]$Port)
+$arguments = @('-B', $helper, '--entry', 'mcp-operator-samples', '--root', $PSScriptRoot, '--action', $Action, '--executable', $python, '--port', [string]$Port)
 $values = @{
     '--config' = $ConfigFile; '--runtime' = $RuntimeFile; '--sources' = $SourcesFile
     '--source' = $SourceKey; '--target' = $Target; '--question' = $Question

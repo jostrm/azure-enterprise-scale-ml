@@ -21,7 +21,7 @@ MOVED_ROOTS = {
     "esml-v2": "SDK/library with conditional offline operator examples; no application server.",
     "mcp": "MCP library/transport/deployment code; conditional operator samples driver covers the four actual scripts, not an invented HTTP application.",
     "healthmodel": "Health-model library/infrastructure with conditional operator samples; no automatic deployment or live health operations.",
-    "copy_my_subfolders_to_my_grandparent": "Mutating bootstrap/copy teaching notebooks, not application leaves; never execute them automatically.",
+    "copy_my_subfolders_to_my_grandparent": RELEASE_ROOTS["copy_my_subfolders_to_my_grandparent"],
 }
 
 
