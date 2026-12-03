@@ -77,6 +77,19 @@ and its source evidence must exist. Missing prerequisites/SharePoint templates
 are recorded as exclusions and are never restored by generation. --write only
 updates expected generated files; it does not delete previously copied orphans.
 Review the resulting diff before integrating.
+An absent native ML catalog is an explicit exclusion, not an import failure or a
+reason to restore another branch's ML templates. Programmatic generation keeps
+its manifest and clients in the requested checkout, never the generator's source
+checkout.
+
+ML teaching and quickstart notebooks have different owners. The teaching
+generator recognizes only the exact leaf-specific local_workflow metadata on
+quickstart.ipynb; it does not rewrite that driver or ignore unrelated notebooks.
+The copied-template Agent49 regression exercises its real scenario write/render
+path and verifies that the quickstart bytes survive and a second render is clean.
+Use the copied factory's current accelerator source/environment when checking
+consumer notebooks; installing an older generator does not update that ownership
+contract.
 
 Some releases move esml-v2, mcp, healthmodel and
 copy_my_subfolders_to_my_grandparent beneath usecase_code. The manifest classifies

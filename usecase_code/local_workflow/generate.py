@@ -327,7 +327,7 @@ and review its individual switches; this driver **never executes another noteboo
 def outputs(root):
     manifest = build(root)
     source = Path(__file__).parent
-    yield source / "manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    yield root / "local_workflow/manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
     for top in sorted({e.get("bundle_root", e["path"].split("/")[0]) for e in manifest["entries"]}):
         subset = dict(manifest, entries=[e for e in manifest["entries"]
                                         if e.get("bundle_root", e["path"].split("/")[0]) == top])
