@@ -712,7 +712,8 @@ def _forecast_evaluation(scenario: dict, prepared: Path, model: Path, output: Pa
     test, _ = read_tabular(prepared / "test")
     history, _ = read_tabular(prepared / "validation")
     _forecast_history(scenario, test, history)
-    predictions = forecast_predictions(model, test, history, scenario)
+    # Delta stores UTC instants; the AutoML forecaster expects the naive-UTC model boundary.
+    predictions = forecast_predictions(model, _model_frame(test, scenario), _model_frame(history, scenario), scenario)
     availability = {}
     metrics = metrics_for("forecasting", test[scenario["target"]], predictions, metric_availability=availability)
     cohorts = {}

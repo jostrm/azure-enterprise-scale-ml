@@ -4,7 +4,7 @@ channels:
 dependencies:
   - python=3.10
   - pip
-  - setuptools>=75
+  - setuptools>=75,<82
   - pip:
       - numpy==1.26.4
       - pandas==2.2.3

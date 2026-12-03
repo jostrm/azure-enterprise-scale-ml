@@ -4,7 +4,7 @@ channels:
 dependencies:
   - python=3.10
   - pip
-  - setuptools>=75
+  - setuptools>=75,<82
   - pip:
       - numpy==1.23.5
       - pandas==1.5.3
@@ -13,5 +13,7 @@ dependencies:
       - mlflow==2.22.5
       - azureml-mlflow==1.62.0
       - azureml-automl-runtime==1.62.0.post1
+      - azureml-core==1.61.0.post4
+      - azureml-dataset-runtime==1.62.0
       - mltable==1.6.3
       - PyYAML==6.0.2

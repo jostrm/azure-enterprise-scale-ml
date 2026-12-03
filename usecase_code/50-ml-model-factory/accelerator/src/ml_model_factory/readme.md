@@ -24,6 +24,7 @@
 | `databricks_job`, `databricks_jobs` | Existing-job Databricks steps for Azure ML and multi-task Databricks job rendering/creation/runs. |
 | `lake`, `lake_flow`, `lake_storage`, `monitoring`, `monitoring_export` | Versioned lake layout, local lake flows, publication and drift monitoring. |
 | `usecases`, `examples`, `notebooks` | Use-case catalog (pattern x task x technology) and the generator of every leaf notebook and README status block. |
+| `facade` | `UseCaseRunner`: one object per scenario and leaf that runs each lifecycle step through the factory CLI, shared scripts and ESML rollout (`azure_esml.UseCaseRunner`); generated notebooks call only this. |
 | `cli` | Command line; feature modules register subcommands through `add_commands` plugins. |
 
 Keep top-level imports of plugin modules light: the CLI parser imports them on startup.

@@ -4,7 +4,7 @@ channels:
 dependencies:
   - python=3.10
   - pip
-  - setuptools>=75
+  - setuptools>=75,<82
   - pip:
       - databricks-sdk>=0.50,<1
       - PyYAML==6.0.2

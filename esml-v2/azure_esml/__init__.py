@@ -10,11 +10,15 @@ def __getattr__(name):
     if name == "ESMLProject":
         from .domain_layer.project import ESMLProject
         return ESMLProject
+    if name in ("UseCaseRunner", "ESMLSteps"):
+        # Facade over the bundled shared engines: one object runs any use-case template.
+        from ml_model_factory import facade
+        return getattr(facade, name)
     if name in ("ESMLPipelineFactory", "PipelinePlan"):
         from .domain_layer import pipeline
         return getattr(pipeline, name)
     raise AttributeError(name)
 
 
-__all__ = ["ESMLProject", "ESMLPipelineFactory", "PipelinePlan", "LakeSettings", "PipelineRequest",
+__all__ = ["UseCaseRunner", "ESMLSteps", "ESMLProject", "ESMLPipelineFactory", "PipelinePlan", "LakeSettings", "PipelineRequest",
            "PipelineType", "StepType", "StepOverride", "IPipelineStepMap", "DictionaryStepMap"]

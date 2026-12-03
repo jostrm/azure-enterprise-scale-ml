@@ -55,13 +55,19 @@ def _no_code_batch(task: str) -> bool:
     return task in {"classification", "regression"}
 
 
-def _route(kind: str, task: str, mode: str, scoring: str) -> str:
+def _private_network(settings: dict) -> bool:
+    return "disabled" in (settings.get("public_network_access"), settings.get("egress_public_network_access"))
+
+
+def _route(kind: str, task: str, mode: str, scoring: str, *, private: bool = False) -> str:
     if scoring not in {"auto", "mlflow", "custom"}:
         raise ValueError("scoring must be auto, mlflow, or custom")
     if scoring != "auto":
         return scoring
     if kind == "online":
-        return "mlflow" if _no_code_online(task, mode) else "custom"
+        # Private-network managed online endpoints rejected no-code MLflow deployments, while the
+        # factory's custom scoring entry point served the same registered model successfully.
+        return "mlflow" if _no_code_online(task, mode) and not private else "custom"
     return "mlflow" if _no_code_batch(task) else "custom"
 
 
@@ -255,7 +261,8 @@ def render_serving(scenario: dict, runtime: dict, output: Path, *, kind: str, mo
         raise ValueError("Render output must be empty to prevent stale serving artifacts")
     if output == source or output in source.parents or output.is_relative_to(source / PACKAGE):
         raise ValueError("output must not overwrite source or be inside ml_model_factory")
-    route = _route(kind, task, mode, scoring)
+    private = _private_network(settings)
+    route = _route(kind, task, mode, scoring, private=private)
     if scoring != "auto" and kind == "batch" and route == "mlflow" and not _no_code_batch(task):
         raise ValueError("No-code batch deployment is only supported for tabular classification/regression")
     tags = build_tags(scenario, runtime, mode=mode, engine="azureml")
@@ -279,6 +286,10 @@ def render_serving(scenario: dict, runtime: dict, output: Path, *, kind: str, mo
         endpoint_document["public_network_access"] = settings["public_network_access"]
     files[f"{kind}_endpoint"] = _write_yaml(output / f"{kind}-endpoint.yml", endpoint_document)
     limitations = ["Preview-only render; no Azure resource is created until deploy with --execute."]
+    if kind == "online" and scoring == "auto" and private and _no_code_online(task, mode):
+        limitations.append("Automatic scoring selected the custom entry point because runtime.serving declares a private "
+                           "network; no-code MLflow online deployments were rejected on private endpoints. "
+                           "Pass --scoring mlflow to override.")
     if kind == "online":
         deployment = {
             "$schema": SCHEMAS + "managedOnlineDeployment.schema.json", "name": "blue",

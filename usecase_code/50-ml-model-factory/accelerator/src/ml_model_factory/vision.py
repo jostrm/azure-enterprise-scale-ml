@@ -511,6 +511,36 @@ def train_vision(scenario, prepared_dir, model_output) -> dict:
     return result
 
 
+SUMMARY_METRICS = ("map", "map_50", "map_75", "mar_100")
+
+
+def detection_metrics(computed: dict, classes: list, *, predicted: int, true_labels) -> tuple[dict, dict, list]:
+    """COCO summary/per-class metrics from torchmetrics ``MeanAveragePrecision.compute()``.
+
+    torchmetrics skips COCOeval when no held-out image has a prediction: it reports -1 and
+    omits ``map_per_class``. With annotated truth and zero detections, COCO AP/AR are 0, so the
+    quality gate fails on the measured value instead of a missing key. ``classes`` are the
+    1-based detection label names; without ground truth the metrics stay undefined.
+    """
+    import math
+
+    present = sorted({int(label) for label in true_labels})
+    if not present:
+        raise ValueError("COCO mAP undefined for this held-out split; no quality claim can be made")
+    if predicted == 0:
+        return ({key: 0.0 for key in SUMMARY_METRICS}, {classes[label - 1]: 0.0 for label in present},
+                ["The model produced no detections on the held-out split; COCO mAP/mAR are 0."])
+    values = {key: float(computed[key]) for key in SUMMARY_METRICS if key in computed}
+    metrics = {key: value for key, value in values.items() if math.isfinite(value) and value >= 0}
+    if "map" not in metrics:
+        raise ValueError("COCO mAP undefined for this held-out split; no quality claim can be made")
+    class_map = {}
+    if "map_per_class" in computed and "classes" in computed:
+        for label, value in zip(computed["classes"].reshape(-1), computed["map_per_class"].reshape(-1)):
+            class_map[classes[int(label) - 1]] = float(value) if float(value) >= 0 else None
+    return metrics, class_map, []
+
+
 def evaluate_vision(scenario, prepared_dir, model_dir, output_dir) -> dict:
     validate_scenario(scenario)
     if scenario["task"] not in IMAGE_TASKS:
@@ -538,7 +568,7 @@ def evaluate_vision(scenario, prepared_dir, model_dir, output_dir) -> dict:
     task = scenario["task"]
     dataset = VisionDataset(Path(prepared_dir) / "test", task, saved["classes"], saved["scenario"]["vision"].get("image_size", 64))
     truth, predictions, errors = [], [], []
-    metric = None
+    metric, detected, true_labels = None, 0, []
     if not task.startswith("image_classification"):
         from torchmetrics.detection.mean_ap import MeanAveragePrecision
 
@@ -559,6 +589,8 @@ def evaluate_vision(scenario, prepared_dir, model_dir, output_dir) -> dict:
                     prediction["masks"] = prediction["masks"][:, 0] >= .5
                     target["masks"] = target["masks"].bool()
                 metric.update([prediction], [target])
+                detected += len(prediction["labels"])
+                true_labels += target["labels"].tolist()
                 errors.append({
                     "image": dataset.rows[index]["image"], "true_instances": len(target["labels"]),
                     "predicted_instances_at_0_5": int((prediction["scores"] >= .5).sum()),
@@ -590,15 +622,9 @@ def evaluate_vision(scenario, prepared_dir, model_dir, output_dir) -> dict:
             labels = list(range(len(saved["classes"])))
             report["confusion_matrix"] = confusion_matrix(truth, predictions, labels=labels).tolist()
     else:
-        computed = metric.compute()
-        metrics = {key: float(computed[key]) for key in ("map", "map_50", "map_75", "mar_100")
-                   if torch.isfinite(computed[key]) and float(computed[key]) >= 0}
-        report["class_map"] = {
-            saved["classes"][int(label) - 1]: float(value) if float(value) >= 0 else None
-            for label, value in zip(computed["classes"].reshape(-1), computed["map_per_class"].reshape(-1))
-        }
-        if "map" not in metrics:
-            raise ValueError("COCO mAP undefined for this held-out split; no quality claim can be made")
+        metrics, report["class_map"], notes = detection_metrics(metric.compute(), saved["classes"],
+                                                                predicted=detected, true_labels=true_labels)
+        report["responsible_ai"]["limitations"] += notes
     report["metrics"] = metrics
     write_json(output / "metrics.json", metrics)
     write_json(output / "responsible-ai.json", report)

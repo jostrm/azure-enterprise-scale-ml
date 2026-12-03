@@ -189,3 +189,54 @@ def test_real_torchvision_optimizer_and_mlflow_roundtrip(task, workspace):
     encoded = base64.b64encode((workspace / "raw" / "0.png").read_bytes()).decode("ascii")
     scored = loaded.predict(pd.DataFrame({"image_base64": [encoded]}))
     assert len(scored) == 1 and isinstance(scored.iloc[0]["prediction"], str)
+
+
+def _detection(boxes, labels, scores=None, size=8):
+    import torch
+
+    masks = torch.zeros(len(boxes), size, size, dtype=torch.bool)
+    for index, (x0, y0, x1, y1) in enumerate(boxes):
+        masks[index, int(y0):int(y1), int(x0):int(x1)] = True
+    item = {"boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
+            "labels": torch.tensor(labels, dtype=torch.int64), "masks": masks}
+    if scores is not None:
+        item["scores"] = torch.tensor(scores, dtype=torch.float32)
+    return item
+
+
+@pytest.mark.parametrize("iou_type", ["segm", "bbox"])
+def test_zero_detections_score_zero_instead_of_missing_per_class_keys(iou_type):
+    """torchmetrics skips COCOeval without predicted images (-1, no map_per_class); COCO AP is 0 here."""
+    pytest.importorskip("torchmetrics")
+    from torchmetrics.detection.mean_ap import MeanAveragePrecision
+
+    from ml_model_factory.vision import detection_metrics
+
+    metric = MeanAveragePrecision(iou_type=iou_type, class_metrics=True)
+    truth = _detection([[2, 2, 6, 6]], [1])
+    metric.update([_detection([], [], scores=[])], [truth])
+    metrics, class_map, notes = detection_metrics(metric.compute(), ["cat", "dog"], predicted=0, true_labels=[1])
+    assert metrics == {"map": 0.0, "map_50": 0.0, "map_75": 0.0, "mar_100": 0.0}
+    assert class_map == {"cat": 0.0}
+    assert notes and "no detections" in notes[0]
+
+
+def test_detection_metrics_keep_per_class_values_when_predictions_exist():
+    pytest.importorskip("torchmetrics")
+    from torchmetrics.detection.mean_ap import MeanAveragePrecision
+
+    from ml_model_factory.vision import detection_metrics
+
+    metric = MeanAveragePrecision(iou_type="segm", class_metrics=True)
+    metric.update([_detection([[2, 2, 6, 6]], [1], scores=[0.9])], [_detection([[2, 2, 6, 6]], [1])])
+    metrics, class_map, notes = detection_metrics(metric.compute(), ["cat"], predicted=1, true_labels=[1])
+    assert metrics["map"] == pytest.approx(1.0) and class_map == {"cat": pytest.approx(1.0)} and notes == []
+
+
+def test_detection_metrics_without_ground_truth_stay_undefined():
+    from ml_model_factory.vision import detection_metrics
+
+    import torch
+    computed = {key: torch.tensor(-1.0) for key in ("map", "map_50", "map_75", "mar_100")}
+    with pytest.raises(ValueError, match="undefined"):
+        detection_metrics(computed, ["cat"], predicted=0, true_labels=[])

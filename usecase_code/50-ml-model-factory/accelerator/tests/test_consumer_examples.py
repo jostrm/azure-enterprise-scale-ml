@@ -35,7 +35,8 @@ def code_of(path: Path) -> list[str]:
 
 def test_built_in_esml_notebooks_resolve_reviewed_model_numbers():
     source = "\n".join(code_of(ROOT / LEAF / "churn-custom-pipeline.ipynb"))
-    assert 'scenario_number(config, scenario["name"])' in source
+    # The facade resolves the reviewed model number from the rollout config (scenario_number).
+    assert "uc.esml.prepare(RUN_ID)" in source
     assert "SCENARIO_NUMBERS[" not in source
 
 
@@ -70,8 +71,8 @@ def test_synthetic_consumer_copy_renders_one_notebook_that_runs_dry(tmp_path, mo
     code = code_of(factory / notebook)
     source = "\n".join(code)
     assert "RUN_SYNTHESIZE = False" in code[0] and "RUN_INGEST" not in source
-    assert 'factory("synthesize", "--scenario", SCENARIO, "--output", RAW)' in source
-    assert 'scenario_number(config, scenario["name"])' in source
+    assert "uc.synthesize()" in source and "uc.ingest()" not in source
+    assert "uc.esml.prepare(RUN_ID)" in source
     header = json.loads((factory / notebook).read_text(encoding="utf-8"))["cells"][0]["source"]
     assert "Synthetic source" in "".join(header) and "Kaggle-only" not in "".join(header)
     monkeypatch.chdir(factory / LEAF)

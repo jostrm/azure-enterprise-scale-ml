@@ -19,6 +19,14 @@ def load_forecaster(model_path: Path):
     return model
 
 
+def _naive_utc(values):
+    """Timestamps as naive UTC: AutoML/MLflow forecasters are trained on naive values, Delta stores UTC instants."""
+    import pandas as pd
+
+    parsed = pd.to_datetime(values, errors="raise")
+    return parsed.dt.tz_convert("UTC").dt.tz_localize(None) if parsed.dt.tz is not None else parsed
+
+
 def forecast_predictions(model_path: Path, future, history, scenario: dict, model=None):
     """Use the documented sklearn AutoML forecast API, never generic predict()."""
     import numpy as np
@@ -35,7 +43,7 @@ def forecast_predictions(model_path: Path, future, history, scenario: dict, mode
         scenario["features"] + forecast.get("series_columns", []) + [forecast["time_column"]]
     ))
     query = pd.concat([history.loc[:, columns], future.loc[:, columns]], ignore_index=True)
-    query[forecast["time_column"]] = pd.to_datetime(query[forecast["time_column"]], errors="raise")
+    query[forecast["time_column"]] = _naive_utc(query[forecast["time_column"]])
     observed = np.concatenate([history[scenario["target"]].to_numpy(dtype=float), np.full(len(future), np.nan)])
     # Microsoft Learn ForecastingPipelineWrapperBase.forecast signature is
     # forecast(X_pred=None, y_pred=None, forecast_destination=None, ignore_data_errors=False).
@@ -54,12 +62,12 @@ def forecast_predictions(model_path: Path, future, history, scenario: dict, mode
     if not set(keys).issubset(aligned.columns):
         raise ValueError("Forecast output is missing series/time keys; cannot safely align held-out predictions")
     aligned = aligned.loc[:, keys].copy()
-    aligned[forecast["time_column"]] = pd.to_datetime(aligned[forecast["time_column"]])
+    aligned[forecast["time_column"]] = _naive_utc(aligned[forecast["time_column"]])
     aligned["_factory_prediction"] = predictions
     if aligned.duplicated(keys).any():
         raise ValueError("Forecast output has duplicate series/time keys")
     requested = future.loc[:, keys].copy()
-    requested[forecast["time_column"]] = pd.to_datetime(requested[forecast["time_column"]])
+    requested[forecast["time_column"]] = _naive_utc(requested[forecast["time_column"]])
     merged = requested.merge(aligned, on=keys, how="left", validate="one_to_one", sort=False)
     values = merged["_factory_prediction"].to_numpy()
     if not np.isfinite(values).all():
@@ -139,6 +147,11 @@ def load_model_batch_deployment(source: Path):
     if "retry_settings" in settings:
         settings["retry_settings"] = BatchRetrySettings(**settings["retry_settings"])
     resources = ResourceConfiguration(**document.pop("resources"))
+    # Unlike the YAML loaders, the entity keeps "azureml:" and the service then builds an ARM ID
+    # ending in /computes/azureml:<name>; pass the bare compute name (or an ARM ID) instead.
+    compute = document.get("compute")
+    if isinstance(compute, str) and compute.startswith("azureml:"):
+        document["compute"] = compute.removeprefix("azureml:")
     return ModelBatchDeployment(
         **document, settings=ModelBatchDeploymentSettings(**settings), resources=resources,
     )

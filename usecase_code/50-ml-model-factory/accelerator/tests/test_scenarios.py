@@ -76,9 +76,9 @@ def test_notebooks_are_portable_valid_python(path, mode, workspace):
             assert cell["execution_count"] is None
             assert not cell["outputs"]
     source = json.dumps(notebook)
-    assert "from ml_model_factory.azureml import submit" in source
-    assert "azureml_cli.py" in source
-    assert "USE_LAKE = False" in source and "lake-plan" in source
+    # SDK v2 (ml_model_factory.azureml.submit) and CLI v2 (azureml_cli.py) routes live in the facade.
+    assert 'uc.submit(\\"sdk\\")' in source and 'uc.submit(\\"cli\\")' in source
+    assert "USE_LAKE = False" in source and "uc.use_lake(" in source
     assert "C:\\\\" not in source
     assert "SUBMIT_SDK = False" in source
 

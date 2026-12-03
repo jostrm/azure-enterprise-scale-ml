@@ -190,15 +190,16 @@ def test_notebook_paths_and_child_imports(tmp_path, monkeypatch, mode):
     monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
     namespace = {}
     exec(next(cell["source"] for cell in notebook["cells"] if cell["cell_type"] == "code"), namespace)
+    paths = namespace["uc"].paths
     assert namespace["ROOT"] == ROOT
-    assert namespace["RAW"] == ROOT / "data/in/titanic"
-    assert namespace["PREPARED"] == ROOT / "data/out/titanic" / mode / "prepared"
-    assert namespace["WORK"] == ROOT / "ml-environment/outputs/titanic" / mode
-    assert namespace["LAKE_ROOT"] == ROOT / "data/out/lake-data"
-    assert namespace["LAKE_CONFIG"] == ROOT / "user-config/lake.local.json"
-    assert namespace["RUNTIME"] == ROOT / "user-config/runtime.local.json"
+    assert paths.raw == ROOT / "data/in/titanic"
+    assert paths.prepared == ROOT / "data/out/titanic" / mode / "prepared"
+    assert namespace["WORK"] == paths.work == ROOT / "ml-environment/outputs/titanic" / mode
+    assert paths.lake_root == ROOT / "data/out/lake-data"
+    assert paths.lake_config == ROOT / "user-config/lake.local.json"
+    assert paths.runtime == ROOT / "user-config/runtime.local.json"
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
-    namespace["factory"]("validate", "--scenario", namespace["SCENARIO"])
+    namespace["uc"].factory("validate", "--scenario", paths.scenario)
     assert calls[0][1]["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(ROOT / "accelerator/src")
     assert calls[0][1]["env"]["MLFLOW_TRACKING_URI"] == (ROOT / "ml-environment/mlruns").as_uri()

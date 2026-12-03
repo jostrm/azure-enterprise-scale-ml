@@ -1,6 +1,5 @@
 """Use-case catalog, generated leaf notebooks/READMEs and their CLI contracts."""
 
-import argparse
 import ast
 import json
 import re
@@ -11,6 +10,7 @@ import pytest
 
 from ml_model_factory import cli
 from ml_model_factory.examples import render_all
+from ml_model_factory.facade import ESMLSteps, UseCaseRunner
 from ml_model_factory.usecases import PATTERNS, TASK_FOLDERS, TECHNOLOGIES, catalog, find, scenarios_by_task, selected_scenarios
 
 
@@ -68,8 +68,10 @@ def test_root_readme_cloud_status_covers_all_implementations_without_private_sco
         assert len(fields) == 7
         actual.add(tuple(fields[:2]))
         for value in fields[2:]:
-            assert re.fullmatch(r"(Tested and works|Impl TBA)(\[\^[a-z0-9-]+\])*", value)
-            passed += value == "Tested and works"
+            # Passing cells render green on GitHub; a bare "Tested and works" is not accepted.
+            assert re.fullmatch(r"(\$\\color\{green\}\{\\textsf\{Tested and works\}\}\$|Impl TBA)(\[\^[a-z0-9-]+\])*",
+                                value), value
+            passed += value == r"$\color{green}{\textsf{Tested and works}}$"
             if value.startswith("Impl TBA"):
                 assert "[^" in value
     assert actual == expected
@@ -80,28 +82,15 @@ def test_root_readme_cloud_status_covers_all_implementations_without_private_sco
     assert not re.search(r"spider|/subscriptions/|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", section, re.I)
 
 
-def _parsers():
-    root = cli.parser()
-
-    def walk(parser, prefix=()):
-        found = {prefix: parser}
-        for action in parser._actions:
-            if isinstance(action, argparse._SubParsersAction):
-                for name, child in action.choices.items():
-                    found.update(walk(child, prefix + (name,)))
-        return found
-
-    return walk(root)
-
-
-PARSERS = _parsers()
-
-
-def _factory_calls(source: str):
+def _facade_calls(source: str):
+    """Yield (owner, method) for every ``uc.<method>(...)`` and ``uc.esml.<method>(...)`` call."""
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "factory":
-            literals = [arg.value for arg in node.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
-            yield literals
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            owner = node.func.value
+            if isinstance(owner, ast.Name) and owner.id == "uc":
+                yield UseCaseRunner, node.func.attr
+            elif isinstance(owner, ast.Attribute) and owner.attr == "esml" and getattr(owner.value, "id", None) == "uc":
+                yield ESMLSteps, node.func.attr
 
 
 @pytest.mark.parametrize("leaf, scenario", NOTEBOOKS,
@@ -113,16 +102,11 @@ def test_leaf_notebooks_are_valid_cli_contracts_and_run_dry(leaf, scenario, monk
     code = [cell["source"] for cell in notebook["cells"] if cell["cell_type"] == "code"]
     text = json.dumps(notebook)
     assert "C:\\\\" not in text and "SharedAccessKey" not in text and "?sig=" not in text
-    for source in code:
-        for literals in _factory_calls(source):
-            command, position = (), 0
-            while position < len(literals) and command + (literals[position],) in PARSERS:
-                command += (literals[position],)
-                position += 1
-            assert command, f"{path.name}: unknown factory command {literals[:2]}"
-            options = {option for action in PARSERS[command]._actions for option in action.option_strings}
-            unknown = [value for value in literals[position:] if value.startswith("--") and value not in options]
-            assert not unknown, f"{path.name}: {' '.join(command)} does not accept {unknown}"
+    calls = [call for source in code for call in _facade_calls(source)]
+    assert calls, f"{path.name}: notebook steps must run through the UseCaseRunner facade"
+    for owner, method in calls:
+        assert callable(getattr(owner, method, None)), f"{path.name}: {owner.__name__} has no {method}()"
+    assert "factory(" not in text and "subprocess" not in text, "notebooks call the facade, not the CLI"
     switches = re.findall(r"^([A-Z_]+) = (True|False)$", code[0], re.M)
     assert switches and all(value == "False" for _, value in switches)
     monkeypatch.chdir(ROOT / Path(*leaf.folder.parts))
@@ -147,3 +131,10 @@ def test_usecases_cli_lists_routes_and_status(capsys):
     assert automl["supported"] is False and automl["notebooks"] == []
     custom = next(item for item in result["leaves"] if item["technology"] == "notebook")
     assert custom["notebooks"] == ["air-passengers-custom.ipynb", "delhi-weather-custom.ipynb", "orangejuice-custom.ipynb"]
+
+
+def test_every_supported_leaf_has_a_runnable_notebook():
+    """Each implementation is runnable from Jupyter: at least one generated notebook per supported leaf."""
+    missing = [leaf.folder.as_posix() for leaf in LEAVES
+               if not list((ROOT / Path(*leaf.folder.parts)).glob("*.ipynb"))]
+    assert missing == []

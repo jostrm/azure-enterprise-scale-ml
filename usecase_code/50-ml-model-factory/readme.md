@@ -122,13 +122,13 @@ Runs used reviewed runtime settings and pinned environments. These results do no
 
 | Use-case type | Problem type | azure-automl | azureml-pipeline | databricks-azureml-pipeline-step | databricks-notebook | notebook |
 |---|---|---|---|---|---|---|
-| batch | classification | Impl TBA[^automl-evaluation] | Tested and works | Impl TBA[^private-connectivity] | Impl TBA[^databricks-package] | Impl TBA[^batch-compute] |
+| batch | classification | Impl TBA[^automl-evaluation] | $\color{green}{\textsf{Tested and works}}$ | Impl TBA[^private-connectivity] | Impl TBA[^databricks-package] | Impl TBA[^batch-compute] |
 | batch | computer-vision/multi-class | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] |
-| batch | computer-vision/multi-label | Impl TBA[^gpu-quota] | Tested and works | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Tested and works |
-| batch | computer-vision/object-detection | Impl TBA[^gpu-quota] | Tested and works | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Tested and works |
+| batch | computer-vision/multi-label | Impl TBA[^gpu-quota] | $\color{green}{\textsf{Tested and works}}$ | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | $\color{green}{\textsf{Tested and works}}$ |
+| batch | computer-vision/object-detection | Impl TBA[^gpu-quota] | $\color{green}{\textsf{Tested and works}}$ | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | $\color{green}{\textsf{Tested and works}}$ |
 | batch | computer-vision/instance-segmentation | Impl TBA[^gpu-quota] | Impl TBA[^instance-segmentation-evaluation] | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Impl TBA[^instance-segmentation-evaluation] |
-| batch | regression | Impl TBA[^automl-evaluation] | Tested and works | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Impl TBA[^batch-compute] |
-| batch | timeseries-forecasting | Impl TBA[^automl-forecast-timezone][^automl-evaluation] | Tested and works | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Tested and works |
+| batch | regression | Impl TBA[^automl-evaluation] | $\color{green}{\textsf{Tested and works}}$ | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Impl TBA[^batch-compute] |
+| batch | timeseries-forecasting | Impl TBA[^automl-forecast-timezone][^automl-evaluation] | $\color{green}{\textsf{Tested and works}}$ | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | $\color{green}{\textsf{Tested and works}}$ |
 | online | classification | Impl TBA[^private-connectivity][^automl-evaluation] | Impl TBA[^private-online] | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Impl TBA[^private-online] |
 | online | computer-vision/multi-class | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] | Impl TBA[^dataset-license] |
 | online | computer-vision/multi-label | Impl TBA[^gpu-quota] | Impl TBA[^private-online] | Impl TBA[^private-connectivity] | Impl TBA[^private-connectivity] | Impl TBA[^private-online] |
@@ -155,6 +155,20 @@ Runs used reviewed runtime settings and pinned environments. These results do no
 [^private-online-storage]: Online deployment failed with an internal-server error for the lake-stored model. A separate custom-scoring diagnostic with a workspace-storage model copy returned HTTP 200 and matching predictions; the example remains Impl TBA.
 [^databricks-package]: Training failed: installation of the factory wheel tried to resolve a dependency from a public package repository that the private workspace could not reach. The selected runtime's PyYAML version was below the declared minimum. Later retries were blocked by private client connectivity; no successful training or serving result is claimed.
 [^private-connectivity]: Not run to completion: the test client's private-network connection was disconnected. Private DNS resolved correctly inside Azure, but private storage uploads and service calls from the client were blocked. This is a platform prerequisite, not an established defect in each affected implementation.
+
+### Fixes awaiting an Azure re-test
+
+The code causes behind several footnotes are fixed and covered by local tests. The table changes only after a recorded Azure re-run passes.
+
+| Footnote | Fix | Rows it can unblock |
+|---|---|---|
+| instance-segmentation-evaluation | A held-out split with no detections scored by torchmetrics (`-1`, no `map_per_class`) now reports COCO mAP/mAR `0` with a limitation note, so the quality gate decides on the measured value instead of raising `KeyError`. | Instance segmentation (batch, online, streaming) |
+| private-online | With `scoring: auto`, a runtime that declares `public_network_access` or `egress_public_network_access` as `disabled` renders the custom scoring entry point instead of no-code MLflow. `--scoring mlflow` still overrides. | Online classification, regression, multi-label, object detection |
+| batch-compute | No-code batch deployments pass the bare compute name to the SDK entity, so the compute ARM ID no longer ends in `azureml:<compute>`. | Batch classification and regression (`notebook`) |
+| automl-evaluation | The AutoML evaluation and serving environments add `azureml-core` (provides `azureml._common`) and pin `azureml-dataset-runtime==1.62.0`. All maintained environments cap `setuptools<82` (setuptools 82 removed `pkg_resources`). Both AutoML specs resolve for Python 3.10. | AutoML tabular cells |
+| automl-forecast-timezone | Forecast evaluation converts tz-aware Delta timestamps to naive UTC before `forecast()` and before aligning predictions. | AutoML forecasting (batch, online) |
+
+Not addressed in code: dataset-license (an approved multi-class dataset is a governance decision), gpu-quota, private-connectivity (client network), private-online-storage (needs an Azure diagnosis of lake-stored model deployment) and databricks-package (private package mirror).
 
 ## Start here
 
@@ -205,6 +219,30 @@ seasonal-naive streaming example or AutoML batch/online scoring with explicit hi
 | Streaming | `stream-score` micro-batches (JSONL or Event Hubs with Azure AD identity, idempotent batches, checkpoints, quarantine); `stream-job` scheduled Azure ML micro-batch jobs; Databricks `stream-score` |
 | Azure ML pipelines | `render` (custom/AutoML, gated AutoML images with lake binding) and the ESML pipeline factory via `user-config/esml-rollout.example.json` |
 | Databricks | `databricks-job render/create/run` (multi-task jobs) and `databricks-pipeline render` (Azure ML steps running single Databricks tasks) |
+
+### Run a template with one object
+
+Every generated notebook drives a `UseCaseRunner` facade (`ml_model_factory.facade`, exported by the
+ESML v2 SDK as `azure_esml.UseCaseRunner`). It binds a scenario to a leaf, knows the folder
+conventions and maps each lifecycle step to one existing factory command; it adds no ML logic.
+
+```python
+from azure_esml import UseCaseRunner      # or: from ml_model_factory.facade import UseCaseRunner
+
+uc = UseCaseRunner.open("diabetes", "usecase-type/batch/classification/azureml-pipeline")
+uc.acquire(); uc.prepare()                # Kaggle ingest (gated) or synthetic generation, then preparation
+uc.esml.prepare()                         # offline ESML IN_2_GOLD request
+uc.esml.train(component_version="1")      # charged: registers definitions once, trains, gates, registers
+uc.sample_requests()
+uc.esml.prepare_inference("inference-001"); uc.esml.submit_inference()
+```
+
+Local leaves use `uc.train()`, `uc.score()`, `uc.online_test()` and `uc.stream_local()`. Azure ML leaves use
+`uc.render()`, `uc.submit("sdk" | "cli")`, `uc.register(job)` and `uc.serving_render/deploy/invoke/delete()`.
+Streaming uses `uc.stream_job_render/submit()` and `uc.stream_schedule()`, and Databricks uses
+`uc.databricks_job_render/create/run()` and `uc.databricks_pipeline_render()`.
+`UseCaseRunner(..., dry_run=True)` records the commands in `uc.commands` without running them.
+Every supported leaf has at least one generated notebook; a test enforces this.
 
 ```powershell
 python -m ml_model_factory usecases --pattern online --task-folder classification

@@ -1,8 +1,9 @@
 """Generate one thin notebook per use-case leaf and scenario from composable sections.
 
 Notebooks only orchestrate shared engines (factory CLI, ESML pipeline factory,
-Databricks jobs); they contain no copy of training, scoring or deployment logic.
-Every cloud action sits behind a switch that defaults to ``False``.
+Databricks jobs) through the ``UseCaseRunner`` facade (``ml_model_factory.facade``, also
+``azure_esml.UseCaseRunner``): one call per step, no copy of training, scoring or deployment
+logic. Every cloud action sits behind a switch that defaults to ``False``.
 """
 
 from __future__ import annotations
@@ -73,6 +74,10 @@ This notebook is an executable template, not evidence of a completed Kaggle or A
 Install the factory's declared extras into this kernel separately. No packages,
 credentials, cloud resources, or competition terms are installed/accepted by this notebook.
 All execution switches default to false. Run **either** SDK v2 **or** CLI v2 submission, not both.
+
+Every step is one call on `uc`, a `UseCaseRunner` facade (also importable as
+`azure_esml.UseCaseRunner`) that knows this scenario, leaf, folders and factory commands.
+`uc.commands` lists what ran; `UseCaseRunner(..., dry_run=True)` previews commands without running them.
 """)])
 
 
@@ -81,50 +86,22 @@ def _setup(leaf: UseCase, scenario: dict, runtime_path: str, switches: list, set
     extra = "\n".join(f"{name} = {value}" for name, value in settings)
     return _cell("code", f"""
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
-candidates = [Path.cwd(), *Path.cwd().parents]
-ROOT = next((p for p in candidates if (p / "pyproject.toml").is_file()
-             and (p / "accelerator" / "src" / "ml_model_factory" / "config.py").is_file()), None)
+ROOT = next((p for p in [Path.cwd(), *Path.cwd().parents]
+             if (p / "accelerator" / "src" / "ml_model_factory" / "facade.py").is_file()), None)
 if ROOT is None:
     raise RuntimeError("Open this notebook from within the 50-ml-model-factory checkout")
-SOURCE = ROOT / "accelerator" / "src"
-sys.path.insert(0, str(SOURCE))
-from ml_model_factory.config import load_json, validate_scenario, validate_runtime, write_json
+sys.path.insert(0, str(ROOT / "accelerator" / "src"))
+from ml_model_factory.facade import UseCaseRunner  # same class as azure_esml.UseCaseRunner
 
-SCENARIO = ROOT / "user-config" / "model" / "scenarios" / {json.dumps(scenario["name"] + ".json")}
-scenario = validate_scenario(load_json(SCENARIO))
-MODE = {json.dumps(leaf.mode)}
-PATTERN = {json.dumps(leaf.pattern)}
-TECHNOLOGY = {json.dumps(leaf.technology.key)}
-RUNTIME = Path({json.dumps(str(runtime_path))})
-if not RUNTIME.is_absolute():
-    RUNTIME = ROOT / RUNTIME
-WORK = ROOT / "ml-environment" / "outputs" / scenario["name"] / {json.dumps(leaf.run_key)}
-RAW = ROOT / "data" / "in" / scenario["name"]
-PREPARED = ROOT / "data" / "out" / scenario["name"] / {json.dumps(leaf.run_key)} / "prepared"
-MODEL = WORK / "model"
-EVALUATION = WORK / "evaluation"
-RENDERED = WORK / "azureml"
-INFERENCE = WORK / PATTERN
-REQUESTS = INFERENCE / "requests"
-MODEL_NAME = scenario.get("model_name", scenario["name"])
+uc = UseCaseRunner(ROOT, {json.dumps(scenario["name"])}, {json.dumps(leaf.folder.as_posix())},
+                   runtime={json.dumps(str(runtime_path))})
+scenario, PATTERN, MODE, WORK = uc.scenario, uc.pattern, uc.mode, uc.paths.work
 MODEL_ID = ""  # immutable azureml:<name>:<version> after quality-gated registration
 {lines}
 {extra}
-LAKE_CONFIG = ROOT / "user-config" / "lake.local.json"
-LAKE_ROOT = ROOT / "data" / "out" / "lake-data"
-EFFECTIVE_RUNTIME = RUNTIME
-FACTORY_ENV = os.environ.copy()
-FACTORY_ENV["PYTHONPATH"] = str(SOURCE) + os.pathsep + FACTORY_ENV.get("PYTHONPATH", "")
-FACTORY_ENV.setdefault("MLFLOW_TRACKING_URI", (ROOT / "ml-environment" / "mlruns").as_uri())
-
-def factory(*arguments):
-    command = [sys.executable, "-m", "ml_model_factory", *map(str, arguments)]
-    subprocess.run(command, cwd=ROOT, env=FACTORY_ENV, check=True)
 """)
 
 
@@ -139,12 +116,10 @@ data or license review is involved. Existing different outputs are never silentl
 """),
             _cell("code", """
 if RUN_SYNTHESIZE:
-    factory("synthesize", "--scenario", SCENARIO, "--output", RAW)
-INPUT = RAW / scenario["dataset"]["file"]
+    uc.synthesize()
 if RUN_PREPARE:
-    factory("prepare", "--scenario", SCENARIO, "--input", INPUT, "--output", PREPARED)
-if (PREPARED / "manifest.json").exists():
-    print(json.dumps(load_json(PREPARED / "manifest.json"), indent=2))
+    uc.prepare()
+prepared = uc.show(uc.paths.prepared / "manifest.json")
 """),
         ], switches=("RUN_SYNTHESIZE", "RUN_PREPARE"))
     return Section([
@@ -158,12 +133,10 @@ Forecasting uses chronological holdouts, not random rows.
 """),
         _cell("code", """
 if RUN_INGEST:
-    factory("ingest", "--scenario", SCENARIO, "--output", RAW)
-INPUT = RAW / scenario["dataset"]["file"]
+    uc.ingest()
 if RUN_PREPARE:
-    factory("prepare", "--scenario", SCENARIO, "--input", INPUT, "--output", PREPARED)
-if (PREPARED / "manifest.json").exists():
-    print(json.dumps(load_json(PREPARED / "manifest.json"), indent=2))
+    uc.prepare()
+prepared = uc.show(uc.paths.prepared / "manifest.json")
 """),
     ], switches=("RUN_INGEST", "RUN_PREPARE"))
 
@@ -180,10 +153,8 @@ Small CPU vision limits demonstrate optimization, not production model quality.
 """),
         _cell("code", """
 if RUN_LOCAL_TRAIN:
-    factory("train", "--scenario", SCENARIO, "--prepared", PREPARED, "--model-output", MODEL)
-    factory("evaluate", "--scenario", SCENARIO, "--prepared", PREPARED, "--model", MODEL, "--output", EVALUATION)
-if (EVALUATION / "responsible-ai.json").exists():
-    print(json.dumps(load_json(EVALUATION / "responsible-ai.json"), indent=2))
+    uc.train()  # train on the training split, then held-out evaluation
+responsible_ai = uc.show(uc.paths.evaluation / "responsible-ai.json")
 """),
     ], switches=("RUN_LOCAL_TRAIN",))
 
@@ -220,17 +191,11 @@ it does not claim that binding an output URI alone publishes an immutable snapsh
 """),
         _cell("code", """
 if USE_LAKE:
-    factory("lake-plan", "--scenario", SCENARIO, "--config", LAKE_CONFIG)
-    if RENDER_AZURE:
-        runtime_with_lake = validate_runtime(load_json(RUNTIME))
-        runtime_with_lake["lake"] = load_json(LAKE_CONFIG)
-        EFFECTIVE_RUNTIME = WORK / "runtime.local.json"
-        write_json(EFFECTIVE_RUNTIME, runtime_with_lake)
+    uc.use_lake(for_azure=RENDER_AZURE)  # Azure rendering then uses a per-run runtime with the lake bound
 if RUN_LAKE_TRAIN:
-    if not USE_LAKE or MODE != "custom":
-        raise ValueError("Local lake training requires USE_LAKE and custom mode")
-    factory("lake-train", "--scenario", SCENARIO, "--config", LAKE_CONFIG,
-            "--root", LAKE_ROOT, "--input", INPUT)
+    if not USE_LAKE:
+        raise ValueError("Local lake training requires USE_LAKE")
+    uc.lake_train()
 """),
     ], switches=("USE_LAKE", "RUN_LAKE_TRAIN"))
 
@@ -246,42 +211,26 @@ requires a GPU-compatible compute target and the prepared remote image layout ab
 """),
         _cell("code", """
 if RENDER_AZURE:
-    validate_runtime(load_json(EFFECTIVE_RUNTIME))
-    factory("render", "--scenario", SCENARIO, "--runtime", EFFECTIVE_RUNTIME,
-            "--mode", MODE, "--output", RENDERED)
-JOB_PATH = RENDERED / "pipeline.yml" if (RENDERED / "pipeline.yml").exists() else RENDERED / "job.yml"
+    uc.render()
+print("Job to review:", uc.job_path)
 """),
     ], switches=("RENDER_AZURE",))
 
 
-def _submit(job: str = "JOB_PATH") -> Section:
+def _submit() -> Section:
     return Section([
         _cell("markdown", "## Azure ML SDK v2 submission — alternative A"),
-        _cell("code", f"""
+        _cell("code", """
+if SUBMIT_SDK and SUBMIT_CLI:
+    raise ValueError("Choose one submission route to avoid duplicate charged jobs")
 if SUBMIT_SDK:
-    if SUBMIT_CLI:
-        raise ValueError("Choose one submission route to avoid duplicate charged jobs")
-    from ml_model_factory.azureml import submit
-    runtime = validate_runtime(load_json(EFFECTIVE_RUNTIME))
-    if not {job}.exists():
-        raise RuntimeError("Render and review the job before submission")
     # Shared SDK v2 submission binds the configured tenant and rejects unresolved inputs.
-    print(submit({job}, runtime))
+    print(uc.submit("sdk"))
 """),
         _cell("markdown", "## Azure ML CLI v2 submission — alternative B"),
-        _cell("code", f"""
-if SUBMIT_CLI:
-    if SUBMIT_SDK:
-        raise ValueError("Choose one submission route to avoid duplicate charged jobs")
-    runtime = validate_runtime(load_json(EFFECTIVE_RUNTIME))
-    if not {job}.exists():
-        raise RuntimeError("Render and review the job before submission")
-    subprocess.run([sys.executable, str(ROOT / "accelerator" / "scripts" / "azureml_cli.py"),
-                    "--runtime", str(EFFECTIVE_RUNTIME), "--job", str({job})],
-                   cwd=ROOT, env=FACTORY_ENV, check=True)
-
-# Equivalent factory SDK-backed submission:
-# factory("submit", "--runtime", RUNTIME, "--job", {job})
+        _cell("code", """
+if SUBMIT_CLI and not SUBMIT_SDK:
+    uc.submit("cli")
 """),
     ], switches=("SUBMIT_SDK", "SUBMIT_CLI"))
 
@@ -297,11 +246,7 @@ into `MODEL_ID`. Registration is not production promotion.
 """),
         _cell("code", """
 if REGISTER_MODEL:
-    if not PIPELINE_JOB_NAME:
-        raise ValueError("Set PIPELINE_JOB_NAME to the completed, evaluated factory pipeline job")
-    subprocess.run([sys.executable, str(ROOT / "accelerator" / "scripts" / "azureml_sdk.py"),
-                    "--runtime", str(EFFECTIVE_RUNTIME), "register", "--job-name", PIPELINE_JOB_NAME,
-                    "--model-name", MODEL_NAME], cwd=ROOT, env=FACTORY_ENV, check=True)
+    uc.register(PIPELINE_JOB_NAME)
 print("MODEL_ID:", MODEL_ID or "not set")
 """),
     ], switches=("REGISTER_MODEL",), settings=(("PIPELINE_JOB_NAME", '""'),))
@@ -322,9 +267,8 @@ also writes `history.parquet` for AutoML scoring. Never send labels to a model.
 """),
         _cell("code", """
 if SAMPLE_REQUESTS:
-    factory("sample-requests", "--scenario", SCENARIO, "--prepared", PREPARED, "--output", REQUESTS, "--rows", 10)
-if (REQUESTS / "manifest.json").exists():
-    print(json.dumps(load_json(REQUESTS / "manifest.json"), indent=2))
+    uc.sample_requests(rows=10)
+requests = uc.show(uc.paths.requests / "manifest.json")
 """),
     ], switches=("SAMPLE_REQUESTS",))
 
@@ -339,10 +283,8 @@ Scores the unlabeled requests with the locally trained model and writes
 """),
             _cell("code", """
 if RUN_LOCAL_SCORE:
-    factory("score", "--scenario", SCENARIO, "--model", MODEL,
-            "--input", REQUESTS / "requests.parquet", "--output", INFERENCE / "predictions")
-if (INFERENCE / "predictions" / "runinfo.json").exists():
-    print(json.dumps(load_json(INFERENCE / "predictions" / "runinfo.json"), indent=2))
+    uc.score()
+runinfo = uc.show(uc.paths.inference / "predictions" / "runinfo.json")
 """),
         ], switches=("RUN_LOCAL_SCORE",))
     if leaf.pattern == "online":
@@ -354,10 +296,8 @@ in-process (no Docker, no network) and checks one prediction per request row.
 """),
             _cell("code", """
 if RUN_ONLINE_TEST:
-    factory("online-test", "--scenario", SCENARIO, "--model", MODEL,
-            "--request", REQUESTS / "online-request.json", "--output", INFERENCE / "online-response.json")
-if (INFERENCE / "online-response.json").exists():
-    print(json.dumps(load_json(INFERENCE / "online-response.json"), indent=2))
+    uc.online_test()
+response = uc.show(uc.paths.inference / "online-response.json")
 """),
         ], switches=("RUN_ONLINE_TEST",))
     return Section([
@@ -370,19 +310,10 @@ The Event Hubs consumer uses `runtime.streaming.eventhubs` and your Azure CLI id
 (Event Hubs Data Receiver role); connection strings and SAS tokens are not accepted.
 """),
         _cell("code", """
-STREAM = INFERENCE / "stream"
 if RUN_LOCAL_STREAM:
-    factory("stream-score", "--scenario", SCENARIO, "--model", MODEL, "--mode", MODE,
-            "--source", "jsonl", "--events", REQUESTS, "--checkpoint", STREAM / "checkpoint.json",
-            "--output", STREAM / "predictions", "--max-batches", 3, "--max-events", 4)
+    uc.stream_local(max_batches=3, max_events=4)
 if RUN_EVENT_HUBS_CONSUMER:
-    runtime = validate_runtime(load_json(RUNTIME))
-    hub = runtime["streaming"]["eventhubs"]
-    factory("stream-score", "--scenario", SCENARIO, "--model", MODEL, "--mode", MODE,
-            "--source", "eventhubs", "--namespace", hub["namespace"], "--eventhub", hub["eventhub"],
-            "--consumer-group", hub["consumer_group"], "--credential", "azure_cli",
-            "--tenant-id", runtime["tenant_id"], "--checkpoint", STREAM / "eventhubs-checkpoint.json",
-            "--output", STREAM / "eventhubs-predictions", "--max-batches", 1)
+    uc.stream_eventhubs(max_batches=1)
 """),
     ], switches=("RUN_LOCAL_STREAM", "RUN_EVENT_HUBS_CONSUMER"))
 
@@ -390,7 +321,6 @@ if RUN_EVENT_HUBS_CONSUMER:
 def _azure_serving(leaf: UseCase) -> Section:
     automl_forecast = leaf.mode == "automl" and leaf.task == "forecasting"
     if leaf.pattern == "online":
-        history = '\n                 "--history", REQUESTS / "history.parquet",' if automl_forecast else ""
         return Section([
             _cell("markdown", """## Azure ML managed online endpoint
 
@@ -401,29 +331,20 @@ moves traffic last. `serving-invoke` adapts the factory request to the bundle's 
 contract (AutoML image column, AutoML forecast history). Endpoints bill while deployed:
 delete them when finished.
 """),
-            _cell("code", f"""
-ONLINE_BUNDLE = INFERENCE / "azureml-online"
+            _cell("code", """
 if RENDER_ONLINE:
-    factory("serving-render", "--scenario", SCENARIO, "--runtime", EFFECTIVE_RUNTIME, "--kind", "online",
-            "--model-name", MODEL_NAME, "--mode", MODE, "--output", ONLINE_BUNDLE)
-if ONLINE_ENDPOINT is None and (ONLINE_BUNDLE / "manifest.json").exists():
-    ONLINE_ENDPOINT = load_json(ONLINE_BUNDLE / "manifest.json")["endpoint_name"]
+    uc.serving_render("online")
 if DEPLOY_ONLINE:
-    if not MODEL_ID:
-        raise ValueError("Set MODEL_ID to the immutable registered model version")
-    factory("serving-deploy", "--runtime", EFFECTIVE_RUNTIME, "--bundle", ONLINE_BUNDLE,
-            "--model-id", MODEL_ID, "--execute")
+    uc.serving_deploy(MODEL_ID)  # checks quality-gate/scope tags; moves traffic last
 if INVOKE_ONLINE:
-    factory("serving-invoke", "--runtime", EFFECTIVE_RUNTIME, "--kind", "online", "--endpoint", ONLINE_ENDPOINT,
-            "--request", REQUESTS / "online-request.json", "--bundle", ONLINE_BUNDLE,{history} "--execute")
+    uc.serving_invoke(endpoint=ONLINE_ENDPOINT)  # None: endpoint from the rendered manifest
 if DELETE_ONLINE:
-    factory("serving-delete", "--runtime", EFFECTIVE_RUNTIME, "--kind", "online", "--endpoint", ONLINE_ENDPOINT,
-            "--execute")
+    uc.serving_delete(endpoint=ONLINE_ENDPOINT)
 """),
         ], switches=("RENDER_ONLINE", "DEPLOY_ONLINE", "INVOKE_ONLINE", "DELETE_ONLINE"),
             settings=(("ONLINE_ENDPOINT", "None"),))
     if leaf.pattern == "batch":
-        history = '\n                "--history", BATCH_HISTORY_URI,' if automl_forecast else ""
+        history = ", history_uri=BATCH_HISTORY_URI" if automl_forecast else ""
         settings = (("BATCH_ENDPOINT", "None"), ("BATCH_INPUT_URI", '""  # credential-free URI of uploaded requests'))
         if automl_forecast:
             settings += (("BATCH_HISTORY_URI", '""  # credential-free URI of uploaded history.parquet'),)
@@ -438,29 +359,12 @@ contain `data.parquet`). Scoring-job bundles have no persistent deployment: each
 invocation resolves the registered model and inputs into a new job file and submits it.
 """),
             _cell("code", f"""
-BATCH_BUNDLE = INFERENCE / "azureml-batch"
 if RENDER_BATCH:
-    factory("serving-render", "--scenario", SCENARIO, "--runtime", EFFECTIVE_RUNTIME, "--kind", "batch",
-            "--model-name", MODEL_NAME, "--mode", MODE, "--output", BATCH_BUNDLE)
-if BATCH_ENDPOINT is None and (BATCH_BUNDLE / "manifest.json").exists():
-    BATCH_ENDPOINT = load_json(BATCH_BUNDLE / "manifest.json").get("endpoint_name")
+    uc.serving_render("batch")
 if DEPLOY_BATCH:
-    if not MODEL_ID:
-        raise ValueError("Set MODEL_ID to the immutable registered model version")
-    if BATCH_ENDPOINT:
-        factory("serving-deploy", "--runtime", EFFECTIVE_RUNTIME, "--bundle", BATCH_BUNDLE,
-                "--model-id", MODEL_ID, "--execute")
-    else:
-        print("Scoring-job bundle: no persistent deployment; INVOKE_BATCH submits a resolved job")
+    uc.serving_deploy(MODEL_ID)  # scoring-job bundles have no persistent deployment
 if INVOKE_BATCH:
-    if not BATCH_INPUT_URI:
-        raise ValueError("Upload unlabeled requests and set BATCH_INPUT_URI")
-    if BATCH_ENDPOINT:
-        factory("serving-invoke", "--runtime", EFFECTIVE_RUNTIME, "--kind", "batch", "--endpoint", BATCH_ENDPOINT,
-                "--input", BATCH_INPUT_URI, "--execute")
-    else:
-        factory("serving-invoke", "--runtime", EFFECTIVE_RUNTIME, "--kind", "batch", "--bundle", BATCH_BUNDLE,
-                "--model-id", MODEL_ID, "--input", BATCH_INPUT_URI,{history} "--execute")
+    uc.serving_invoke(endpoint=BATCH_ENDPOINT, model_id=MODEL_ID, input_uri=BATCH_INPUT_URI{history})
 """),
         ], switches=("RENDER_BATCH", "DEPLOY_BATCH", "INVOKE_BATCH"), settings=settings)
     return Section([
@@ -472,17 +376,12 @@ schedule. Latency is the schedule interval. Submit one bounded run first, then c
 the schedule; recurring jobs incur compute charges until the schedule is disabled.
 """),
         _cell("code", """
-STREAM_BUNDLE = INFERENCE / "azureml-stream-job"
 if RENDER_STREAM_JOB:
-    if not MODEL_ID:
-        raise ValueError("Set MODEL_ID to the immutable registered model version")
-    factory("stream-job", "render", "--scenario", SCENARIO, "--runtime", EFFECTIVE_RUNTIME,
-            "--model-id", MODEL_ID, "--mode", MODE, "--output", STREAM_BUNDLE, "--interval-minutes", 15)
+    uc.stream_job_render(MODEL_ID, interval_minutes=15)
 if SUBMIT_STREAM_JOB:
-    factory("stream-job", "submit", "--runtime", EFFECTIVE_RUNTIME, "--job", STREAM_BUNDLE / "job.yml", "--execute")
+    uc.stream_job_submit()  # one bounded run first
 if CREATE_STREAM_SCHEDULE:
-    factory("stream-job", "schedule", "--runtime", EFFECTIVE_RUNTIME,
-            "--schedule", STREAM_BUNDLE / "schedule.yml", "--execute")
+    uc.stream_schedule()
 """),
     ], switches=("RENDER_STREAM_JOB", "SUBMIT_STREAM_JOB", "CREATE_STREAM_SCHEDULE"))
 
@@ -499,53 +398,13 @@ split, `{kind}` and held-out evaluation. `AzureMLRollout` records every cloud wr
 receipt; it never resubmits after an uncertain outcome. Preparation is offline.
 """),
         _cell("code", """
-ESML_CONFIG = ROOT / "user-config" / "esml-rollout.local.json"
-ESML_OUTPUT = WORK / "esml"
-
-
-def esml_rollout(cloud=False):
-    \"\"\"Import the ESML SDK (installed or from the purple/orange checkout) and bind this scenario.\"\"\"
-    try:
-        import azure_esml  # noqa: F401
-    except ModuleNotFoundError:
-        for candidate in (ROOT.parents[1] / "esml-v2", ROOT.parents[1] / "azure-enterprise-scale-ml" / "esml-v2"):
-            if (candidate / "azure_esml" / "__init__.py").is_file():
-                sys.path.insert(0, str(candidate))
-                break
-        else:
-            raise RuntimeError("Install azure-esml-sdk or open this notebook inside the purple/orange checkout")
-    from azure_esml import ESMLProject
-    from azure_esml.domain_layer.rollout import AzureMLRollout, project_from_rollout_config
-    config = load_json(ESML_CONFIG)
-    project = project_from_rollout_config(config, ROOT / "user-config" / "model" / "scenarios",
-                                          scenario=scenario["name"], mode=MODE, base_path=ESML_CONFIG.parent)
-    if cloud:
-        from azure_esml.base_layer import AzureMLSDKBackend
-        project = ESMLProject(project.settings, backend=AzureMLSDKBackend.from_cli(project.target, subscription_bound=True))
-    return AzureMLRollout(project, ESML_OUTPUT), config
-
-
-if PREPARE_ESML or RUN_ESML_TRAINING:
-    rollout, config = esml_rollout(cloud=RUN_ESML_TRAINING)
-    binding = config["scenarios"][scenario["name"]]
-    RUN_ID = RUN_ID or binding["run_id"]
-    from azure_esml.domain_layer.rollout import scenario_number
-    if PREPARE_ESML:
-        request = rollout.prepare(model_number=scenario_number(config, scenario["name"]), mode=MODE,
-                                  data_date_utc=config["data_date_utc"], run_id=RUN_ID,
-                                  data_version=binding["data_version"])
-        print(json.dumps(request, indent=2))
-    if RUN_ESML_TRAINING:
-        if not COMPONENT_VERSION:
-            raise ValueError("Set COMPONENT_VERSION to a new pinned pipeline component version")
-        if not (ESML_OUTPUT / RUN_ID / "registered-definitions.json").exists():
-            rollout.register_definitions(RUN_ID, component_version=COMPONENT_VERSION)
-        policy = load_json(SELECTION_POLICY) if SELECTION_POLICY else None
-        print(json.dumps(rollout.execute_training(RUN_ID, selection_policy=policy, no_champion=NO_CHAMPION), indent=2))
-if RUN_ID and (ESML_OUTPUT / RUN_ID / "training-completion.json").exists():
-    MODEL_ID = load_json(ESML_OUTPUT / RUN_ID / "training-completion.json")["model_id"]
-    MODEL_NAME = load_json(ESML_OUTPUT / RUN_ID / "request.json")["model_name"]
-    print("MODEL_ID:", MODEL_ID)
+if PREPARE_ESML:
+    print(json.dumps(uc.esml.prepare(RUN_ID), indent=2))  # offline
+if RUN_ESML_TRAINING:
+    print(json.dumps(uc.esml.train(COMPONENT_VERSION, RUN_ID, selection_policy=SELECTION_POLICY,
+                                   no_champion=NO_CHAMPION), indent=2))
+MODEL_ID = MODEL_ID or uc.esml.model_id(RUN_ID)
+print("MODEL_ID:", MODEL_ID or "not set")
 """),
     ], switches=("PREPARE_ESML", "RUN_ESML_TRAINING"),
         settings=(("RUN_ID", "None  # defaults to the reviewed binding's run_id; use a new id per attempt"),
@@ -564,22 +423,14 @@ printed input path. Publish and invoke a pipeline-component batch endpoint (alte
 or submit the same plan as a pipeline job (alternative B). Receipts prevent repeats.
 """),
         _cell("code", """
-if PREPARE_ESML_INFERENCE or PUBLISH_AND_INVOKE_ESML or SUBMIT_ESML_INFERENCE:
-    if PUBLISH_AND_INVOKE_ESML and SUBMIT_ESML_INFERENCE:
-        raise ValueError("Choose one inference route to avoid duplicate charged jobs")
-    rollout, config = esml_rollout(cloud=PUBLISH_AND_INVOKE_ESML or SUBMIT_ESML_INFERENCE)
-    RUN_ID = RUN_ID or config["scenarios"][scenario["name"]]["run_id"]
-    if PREPARE_ESML_INFERENCE:
-        if not INFERENCE_RUN_ID:
-            raise ValueError("Set INFERENCE_RUN_ID to a new inference run identifier")
-        print(json.dumps(rollout.prepare_inference(RUN_ID, inference_date_utc=config["data_date_utc"],
-                                                   inference_run_id=INFERENCE_RUN_ID), indent=2))
-    if PUBLISH_AND_INVOKE_ESML:
-        if not COMPONENT_VERSION:
-            raise ValueError("Set COMPONENT_VERSION to a new pinned inference component version")
-        print(json.dumps(rollout.deploy_and_invoke(RUN_ID, component_version=COMPONENT_VERSION), indent=2))
-    if SUBMIT_ESML_INFERENCE:
-        print(json.dumps(rollout.submit_inference(RUN_ID), indent=2, default=str))
+if PUBLISH_AND_INVOKE_ESML and SUBMIT_ESML_INFERENCE:
+    raise ValueError("Choose one inference route to avoid duplicate charged jobs")
+if PREPARE_ESML_INFERENCE:
+    print(json.dumps(uc.esml.prepare_inference(INFERENCE_RUN_ID, RUN_ID), indent=2))
+if PUBLISH_AND_INVOKE_ESML:
+    print(json.dumps(uc.esml.deploy_and_invoke(COMPONENT_VERSION, RUN_ID), indent=2))
+if SUBMIT_ESML_INFERENCE:
+    print(json.dumps(uc.esml.submit_inference(RUN_ID), indent=2, default=str))
 """),
     ], switches=("PREPARE_ESML_INFERENCE", "PUBLISH_AND_INVOKE_ESML", "SUBMIT_ESML_INFERENCE"),
         settings=(("INFERENCE_RUN_ID", '""'),))
@@ -587,7 +438,6 @@ if PREPARE_ESML_INFERENCE or PUBLISH_AND_INVOKE_ESML or SUBMIT_ESML_INFERENCE:
 
 def _databricks_job(leaf: UseCase, orchestration: str = "databricks") -> Section:
     task = {"batch": "batch-score", "online": "register-serve", "streaming": "stream-score"}[leaf.pattern]
-    wait = "running" if leaf.pattern == "streaming" else "terminated"
     if orchestration == "databricks":
         intro = f"""## Databricks job: `train-evaluate` then `{task}`
 
@@ -598,14 +448,10 @@ placeholders; creating or running the job refuses them. Authentication uses your
 sign-in (or managed identity in automation), never personal access tokens."""
         if leaf.pattern == "streaming":
             intro += "\nThe stream task keeps running after `RUN_DATABRICKS_JOB` returns; cancel the run to stop it."
-        run = f"""
+        run = """
 if RUN_DATABRICKS_JOB:
-    if not DATABRICKS_JOB_ID:
-        raise ValueError("Set DATABRICKS_JOB_ID to the created job")
     # The receipt reuses the idempotency token on retry and refuses a second run while one is unresolved.
-    factory("databricks-job", "run", "--job-id", DATABRICKS_JOB_ID, "--host", DATABRICKS_HOST,
-            "--auth", "azure-cli", "--wait-for", "{wait}", "--receipt", INFERENCE / "databricks-run.json",
-            "--execute")"""
+    uc.databricks_job_run(DATABRICKS_JOB_ID, DATABRICKS_HOST)"""
         switches = ("RENDER_DATABRICKS_JOB", "CREATE_DATABRICKS_JOB", "RUN_DATABRICKS_JOB")
     else:
         intro = f"""## Databricks job for Azure ML orchestration
@@ -619,17 +465,10 @@ parameter that the second Azure ML step supplies. Create it once, then record it
     return Section([
         _cell("markdown", intro),
         _cell("code", f"""
-DATABRICKS_TEMPLATE = ROOT / "user-config" / "databricks" / "job-template.json"
-DATABRICKS_SETTINGS = ROOT / "user-config" / "databricks" / "inference-settings.local.json"
-DATABRICKS_JOB = INFERENCE / "databricks-job.json"
 if RENDER_DATABRICKS_JOB:
-    factory("databricks-job", "render", "--scenario", SCENARIO, "--pattern", PATTERN,
-            "--template", DATABRICKS_TEMPLATE, "--settings", DATABRICKS_SETTINGS,
-            "--scenario-path", DATABRICKS_SCENARIO_PATH, "--orchestration", "{orchestration}",
-            "--output", DATABRICKS_JOB)
+    uc.databricks_job_render("{orchestration}", scenario_path=DATABRICKS_SCENARIO_PATH)
 if CREATE_DATABRICKS_JOB:
-    factory("databricks-job", "create", "--job", DATABRICKS_JOB, "--host", DATABRICKS_HOST,
-            "--auth", "azure-cli", "--execute"){run}
+    uc.databricks_job_create(DATABRICKS_HOST){run}
 """),
     ], switches=switches,
         settings=(("DATABRICKS_HOST", '""  # https://adb-<workspace-id>.<n>.azuredatabricks.net'),
@@ -653,11 +492,8 @@ managed identity and have explicit timeouts. Configure the job ID, task keys and
 `user-config/databricks/azureml-step.local.json` (see the example file).
 """),
         _cell("code", """
-DATABRICKS_STEP_CONFIG = ROOT / "user-config" / "databricks" / "azureml-step.local.json"
 if RENDER_DATABRICKS_PIPELINE:
-    factory("databricks-pipeline", "render", "--scenario", SCENARIO, "--runtime", EFFECTIVE_RUNTIME,
-            "--pattern", PATTERN, "--databricks", DATABRICKS_STEP_CONFIG, "--output", RENDERED)
-JOB_PATH = RENDERED / "pipeline.yml"
+    uc.databricks_pipeline_render()  # writes the pipeline that SUBMIT_SDK/SUBMIT_CLI submit
 """),
     ], switches=("RENDER_DATABRICKS_PIPELINE",))
 
@@ -776,6 +612,13 @@ def _parent_status(prefix: tuple[str, ...]) -> str:
     return text
 
 
+def _keep_line_endings(path: Path, content: bytes) -> bytes:
+    """Match an existing file's CRLF convention so regenerating on any OS changes no unchanged file."""
+    if path.is_file() and b"\r\n" in path.read_bytes():
+        return content.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    return content
+
+
 def render_all(source: Path | None = None, *, write: bool = False) -> dict:
     """Regenerate (write=True) or verify every generated notebook and README status block."""
     from .config import load_json
@@ -792,12 +635,13 @@ def render_all(source: Path | None = None, *, write: bool = False) -> dict:
             folder = root / Path(*leaf.folder.parts)
             readme = folder / "readme.md"
             selected = selected_scenarios(leaf, scenarios[leaf.task])
-            expected[readme] = render_readme(readme.read_text(encoding="utf-8"), leaf, selected).encode("utf-8")
+            expected[readme] = _keep_line_endings(
+                readme, render_readme(readme.read_text(encoding="utf-8"), leaf, selected).encode("utf-8"))
             if not leaf.supported:
                 continue
             for scenario in selected:
                 rendered = render_example(leaf, scenario, staging / leaf.folder.as_posix())
-                expected[folder / rendered.name] = rendered.read_bytes()
+                expected[folder / rendered.name] = _keep_line_endings(folder / rendered.name, rendered.read_bytes())
     parents = set()
     for leaf in catalog():
         parts = leaf.folder.parts[1:]
@@ -806,7 +650,8 @@ def render_all(source: Path | None = None, *, write: bool = False) -> dict:
     for prefix in sorted(parents):
         readme = root / "usecase-type" / Path(*prefix) / "readme.md"
         if readme.is_file():
-            expected[readme] = _replace_status(readme.read_text(encoding="utf-8"), _parent_status(prefix)).encode("utf-8")
+            expected[readme] = _keep_line_endings(
+                readme, _replace_status(readme.read_text(encoding="utf-8"), _parent_status(prefix)).encode("utf-8"))
     stale = sorted(str(path.relative_to(root).as_posix()) for path, content in expected.items()
                    if not path.is_file() or path.read_bytes() != content)
     unexpected = []

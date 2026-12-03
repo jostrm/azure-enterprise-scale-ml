@@ -243,7 +243,7 @@ def _detection_tensors(task, rows, predictions, folder):
     from PIL import Image
     from torchmetrics.detection.mean_ap import MeanAveragePrecision
 
-    from .vision import _inside
+    from .vision import _inside, detection_metrics
 
     names = sorted({obj["label"] for row in rows for obj in row["label"]} |
                    {label for pred in predictions for label in json.loads(pred).get("label_names", [])})
@@ -251,7 +251,7 @@ def _detection_tensors(task, rows, predictions, folder):
         raise ValueError("Detection evaluation has no labels")
     label_id = {name: index + 1 for index, name in enumerate(names)}
     metric = MeanAveragePrecision(iou_type="segm" if task == "image_instance_segmentation" else "bbox", class_metrics=True)
-    errors = []
+    errors, detected, true_labels = [], 0, []
     for index, (row, pred_text) in enumerate(zip(rows, predictions)):
         with Image.open(_inside(folder, row["image"])) as opened:
             width, height = opened.size
@@ -276,13 +276,11 @@ def _detection_tensors(task, rows, predictions, folder):
                                                        for obj in row["label"]]),
                                            dtype=torch.bool).reshape(-1, height, width)
         metric.update([prediction], [target])
+        detected += len(prediction["labels"])
+        true_labels += target["labels"].tolist()
         errors.append({"image": row["image"], "true_instances": len(row["label"]),
                        "predicted_instances_at_0_5": int((prediction["scores"] >= .5).sum())})
-    computed = metric.compute()
-    metrics = {key: float(computed[key]) for key in ("map", "map_50", "map_75", "mar_100")
-               if torch.isfinite(computed[key]) and float(computed[key]) >= 0}
-    if "map" not in metrics:
-        raise ValueError("COCO mAP undefined for this held-out split; no quality claim can be made")
+    metrics, _, _ = detection_metrics(metric.compute(), names, predicted=detected, true_labels=true_labels)
     return names, metrics, errors
 
 

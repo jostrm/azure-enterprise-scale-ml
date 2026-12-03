@@ -255,3 +255,38 @@ def test_private_workspace_network_settings_and_explicit_endpoint_name(tmp_path)
     with pytest.raises(ValueError, match="egress_public_network_access"):
         render_serving(SCENARIO, {**runtime, "serving": {"egress_public_network_access": "off"}}, tmp_path / "bad2",
                        kind="online", model_name="serve-fixture", mode="custom", source=ROOT)
+
+@pytest.mark.parametrize("network", [{"public_network_access": "disabled"},
+                                     {"egress_public_network_access": "disabled"}])
+@pytest.mark.parametrize("scenario, mode", [(SCENARIO, "custom"), (SCENARIO, "automl"),
+                                            ({**SCENARIO, "task": "regression"}, "custom")])
+def test_private_online_auto_scoring_uses_the_custom_entry_point(tmp_path, network, scenario, mode):
+    """No-code MLflow online deployments failed on private endpoints; custom scoring returned HTTP 200."""
+    runtime = {**RUNTIME, "serving": {**RUNTIME["serving"], **network}}
+    paths = render_serving(scenario, runtime, tmp_path / "online", kind="online", model_name="serve-fixture",
+                           mode=mode, source=ROOT)
+    manifest = json.loads(Path(paths["manifest"]).read_text())
+    deployment = yaml.safe_load(Path(paths["online_deployment"]).read_text())
+    assert manifest["scoring"] == "custom"
+    assert deployment["code_configuration"]["scoring_script"] == "scripts/online_score.py"
+    assert any("private network" in item for item in manifest["limitations"])
+    explicit = render_serving(scenario, runtime, tmp_path / "explicit", kind="online", model_name="serve-fixture",
+                              mode=mode, source=ROOT, scoring="mlflow")
+    assert json.loads(Path(explicit["manifest"]).read_text())["scoring"] == "mlflow"
+
+
+def test_public_online_auto_scoring_keeps_no_code_mlflow(tmp_path):
+    paths = render_serving(SCENARIO, {**RUNTIME, "serving": {**RUNTIME["serving"], "public_network_access": "enabled"}},
+                           tmp_path / "online", kind="online", model_name="serve-fixture", mode="custom", source=ROOT)
+    assert json.loads(Path(paths["manifest"]).read_text())["scoring"] == "mlflow"
+
+
+def test_no_code_batch_deployment_uses_a_bare_compute_name(tmp_path):
+    """The SDK entity does not strip azureml:, which produced .../computes/azureml:<compute> ARM IDs."""
+    loaders = _loaders()
+    if not loaders:
+        pytest.skip("azure-ai-ml not installed")
+    batch = render_serving(SCENARIO, RUNTIME, tmp_path / "batch", kind="batch", model_name="serve-fixture",
+                           mode="custom", source=ROOT)
+    assert yaml.safe_load(Path(batch["batch_deployment"]).read_text())["compute"] == "azureml:cpu"
+    assert loaders[3](Path(batch["batch_deployment"])).compute == "cpu"

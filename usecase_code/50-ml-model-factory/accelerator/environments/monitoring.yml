@@ -5,7 +5,7 @@ dependencies:
   - python=3.10
   - pip
   - pip:
-      - setuptools>=75
+      - setuptools>=75,<82
       - wheel
       - PyYAML>=6.0.2,<7
       - pandas>=2.2,<3
