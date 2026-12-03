@@ -834,9 +834,11 @@ class RuntimeAdapters:
                     enrolled.get("scopes", {}).get(scope, {}).get("allow_delete") is not True for scope in scopes):
                 self.native_executor.origin = coordination["origin"]
                 stage = self.authorization.prepare(snapshot, operation_id, manifests)
+                # aif-159 runs 2750/2752 (2026-12-02/03): the key "authorization" reads as an HTTP Authorization header
+                # to no_secret_material, which refused the journal record; the proposal holds no secret.
                 return {**coordination, "stages": [stage], "continuation_required": True,
                         "review": {"kind": "deletion-authorization-only", "next": "prepare-continuation",
-                                   "authorization": stage["deletion_authorization"]}}
+                                   "deletion_authorization": stage["deletion_authorization"]}}
         planner = self.bootstrap if self.bootstrap.needed(snapshot) else self.native_planner
         if input_snapshot_hash is not None:
             return planner.prepare(snapshot, operation_id, input_snapshot_hash=input_snapshot_hash)

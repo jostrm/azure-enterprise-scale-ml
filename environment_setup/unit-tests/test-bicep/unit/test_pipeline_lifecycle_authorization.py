@@ -566,3 +566,20 @@ def test_real_body_change_after_commit_cannot_be_hidden_by_rehashed_revision(aut
     with pytest.raises(ValueError, match="authorization-live-result-changed"):
         service.observe(stage, record)
     assert len(store.writes) == 1
+
+
+def test_a_deletion_authorization_only_plan_holds_no_secret_named_key(authorization):
+    # aif-159 runs 2750 and 2752 (2026-12-02/03, Scenario 4 on an enrollment without allow_delete): Prepare stopped
+    # with secret-material-in-durable-state at plan.review.authorization, a key named like an HTTP Authorization
+    # header. The deletion-authorization review keeps the proposal under a name the secret check does not refuse.
+    from pipeline_lifecycle_adapters import RuntimeAdapters, no_secret_material
+    service, _, data, stage, record, *_ = fixture(authorization, "ado")
+    manifests = [{**copy.deepcopy(item), "locks": {**item["locks"], "coordination_mode": "single-writer"}}
+                 for item in stage["manifests"]]
+    planner = Mock(provider_context=None)
+    planner.prepare.return_value = {"origin": record["plan"]["origin"], "stages": [{"manifests": manifests}]}
+    bootstrap = Mock(**{"needed.return_value": False})
+    plan = RuntimeAdapters(planner, Mock(), bootstrap, authorization=service).prepare(data, OPERATION)
+    assert plan["review"]["kind"] == "deletion-authorization-only" and plan["continuation_required"] is True
+    assert plan["review"]["deletion_authorization"] == plan["stages"][0]["deletion_authorization"]
+    no_secret_material(plan)
