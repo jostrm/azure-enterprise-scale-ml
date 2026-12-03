@@ -201,36 +201,43 @@ def build(root: Path) -> dict:
 
     mlroot = root / "50-ml-model-factory"
     module_path = mlroot / "accelerator" / "src" / "ml_model_factory" / "usecases.py"
-    spec = importlib.util.spec_from_file_location("_quickstart_ml_catalog", module_path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    import json
-    scenarios = [json.loads(p.read_text(encoding="utf-8"))
-                 for p in sorted((mlroot / "user-config/model/scenarios").glob("*.json"))]
-    add("model-factory", "50-ml-model-factory", "ML model factory", kind="ml-root",
-        requirements=".", python=">=3.10,<3.14", source=["pyproject.toml", "accelerator/src/ml_model_factory/cli.py"],
-        run=["-m", "ml_model_factory", "usecases"], config="user-config/runtime.example.json",
-        notes="Run lists actual supported engines/scenarios. Choose a leaf below for its offline rendering workflow; original scenario notebooks remain teaching content.",
-        tests=["-m", "pytest", "-q", "accelerator/tests"])
-    for leaf in module.catalog():
-        path = "50-ml-model-factory/" + str(leaf.folder)
-        if not leaf.supported:
-            exclusions.append({"path": path, "reason": leaf.reason})
-            continue
-        depth = len(leaf.folder.parts)
-        workspace = "/".join([".."] * depth)
-        names = [s["name"] for s in scenarios if s["task"] == leaf.task
-                 and str(leaf.folder) in s.get("example_leaves", [str(leaf.folder)])]
-        item = add("ml-" + str(leaf.folder).replace("/", "-"), path,
-                   f"{leaf.pattern} / {leaf.task_folder} / {leaf.technology.title}", kind="ml",
-                   workspace=workspace, requirements=workspace, python=">=3.10,<3.14",
-                   source=[workspace + "/accelerator/src/ml_model_factory/cli.py"],
-                   run=["ml-render"], config=workspace + "/user-config/runtime.example.json",
-                   notes=leaf.training + "\n" + leaf.serving + "\n" + "\n".join(leaf.prerequisites + leaf.limitations))
-        item.update(pattern=leaf.pattern, task=leaf.task, task_folder=leaf.task_folder,
-                    technology=leaf.technology.key, engine=leaf.technology.engine,
-                    mode=leaf.mode, esml=leaf.esml, scenarios=names)
+    if module_path.is_file():
+        spec = importlib.util.spec_from_file_location("_quickstart_ml_catalog", module_path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        import json
+        scenarios = [json.loads(p.read_text(encoding="utf-8"))
+                     for p in sorted((mlroot / "user-config/model/scenarios").glob("*.json"))]
+        add("model-factory", "50-ml-model-factory", "ML model factory", kind="ml-root",
+            requirements=".", python=">=3.10,<3.14", source=["pyproject.toml", "accelerator/src/ml_model_factory/cli.py"],
+            run=["-m", "ml_model_factory", "usecases"], config="user-config/runtime.example.json",
+            notes="Run lists actual supported engines/scenarios. Choose a leaf below for its offline rendering workflow; original scenario notebooks remain teaching content.",
+            tests=["-m", "pytest", "-q", "accelerator/tests"])
+        for leaf in module.catalog():
+            path = "50-ml-model-factory/" + str(leaf.folder)
+            if not leaf.supported:
+                exclusions.append({"path": path, "reason": leaf.reason})
+                continue
+            depth = len(leaf.folder.parts)
+            workspace = "/".join([".."] * depth)
+            names = [s["name"] for s in scenarios if s["task"] == leaf.task
+                     and str(leaf.folder) in s.get("example_leaves", [str(leaf.folder)])]
+            item = add("ml-" + str(leaf.folder).replace("/", "-"), path,
+                       f"{leaf.pattern} / {leaf.task_folder} / {leaf.technology.title}", kind="ml",
+                       workspace=workspace, requirements=workspace, python=">=3.10,<3.14",
+                       source=[workspace + "/accelerator/src/ml_model_factory/cli.py"],
+                       run=["ml-render"], config=workspace + "/user-config/runtime.example.json",
+                       notes=leaf.training + "\n" + leaf.serving + "\n" + "\n".join(leaf.prerequisites + leaf.limitations))
+            item.update(pattern=leaf.pattern, task=leaf.task, task_folder=leaf.task_folder,
+                        technology=leaf.technology.key, engine=leaf.technology.engine,
+                        mode=leaf.mode, esml=leaf.esml, scenarios=names)
+    else:
+        exclusions.append({
+            "path": "50-ml-model-factory",
+            "reason": "Not runnable in this checkout; native ML catalog source is absent: "
+                      "accelerator/src/ml_model_factory/usecases.py",
+        })
     available = []
     for entry in entries:
         missing = [source for source in entry["evidence"]
