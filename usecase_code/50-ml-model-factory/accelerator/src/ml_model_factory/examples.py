@@ -508,7 +508,8 @@ def esml_rollout(cloud=False):
     try:
         import azure_esml  # noqa: F401
     except ModuleNotFoundError:
-        for candidate in (ROOT.parents[1] / "usecase_code" / "esml-v2",
+        for candidate in (ROOT.parent / "esml-v2",
+                          ROOT.parents[1] / "usecase_code" / "esml-v2",
                           ROOT.parents[1] / "azure-enterprise-scale-ml" / "usecase_code" / "esml-v2"):
             if (candidate / "azure_esml" / "__init__.py").is_file():
                 sys.path.insert(0, str(candidate))
@@ -814,6 +815,11 @@ def render_all(source: Path | None = None, *, write: bool = False) -> dict:
     for leaf in catalog():
         folder = root / Path(*leaf.folder.parts)
         for notebook in folder.glob("*.ipynb"):
+            if notebook.name == "quickstart.ipynb":
+                driver = load_json(notebook).get("metadata", {}).get("local_workflow", {})
+                if driver == {"entry": "ml-" + leaf.folder.as_posix().replace("/", "-"), "generated": True}:
+                    # The separate local_workflow generator owns and drift-checks these entry drivers.
+                    continue
             if notebook not in expected:
                 unexpected.append(notebook.relative_to(root).as_posix())
     if write:

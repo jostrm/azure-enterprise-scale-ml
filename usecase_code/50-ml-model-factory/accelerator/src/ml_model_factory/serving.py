@@ -78,7 +78,11 @@ def deploy(runtime: dict, bundle: Path, model_id: str, kind: str = "online") -> 
 
     if kind not in {"online", "batch"}:
         raise ValueError("kind must be 'online' or 'batch'")
+    if kind == "batch" and runtime.get("persona_access_mode") == "groups-v1":
+        raise ValueError("groups-v1 batch uses serving-render --kind batch --scoring custom and the identity-bound scoring bundle")
     client = _client(runtime)
+    from .storage_selection import verify_runtime_bindings
+    verify_runtime_bindings(runtime, client)
     name, version = _model_name_version(model_id)
     registered = client.models.get(name=name, version=version)
     if (registered.type != "mlflow_model" or

@@ -110,7 +110,7 @@ def _entries(acl):
     return result
 
 
-def _acl_plan(headers, *, path, inside, ancestor, ai_group, ordinary, legacy, approved, trusted):
+def _acl_plan(headers, *, path, inside, ancestor, ai_group, ordinary, legacy, approved, trusted, readers=frozenset()):
     current = _entries(headers["x-ms-acl"])
     desired = dict(current)
     blockers = []
@@ -147,10 +147,10 @@ def _acl_plan(headers, *, path, inside, ancestor, ai_group, ordinary, legacy, ap
             del desired[key]
             continue
         if inside:
-            if principal != ai_group:
+            if principal != ai_group and not (kind == "user" and principal in readers):
                 blockers.append(f"{path}: unrelated ACL principal {principal}; remove with reviewed migration before enabling personas")
         elif principal in ordinary | legacy:
-            if not (ancestor and principal == ai_group and permission == "--x" and not default):
+            if not (ancestor and (principal == ai_group or principal in readers) and permission == "--x" and not default):
                 blockers.append(f"{path or '/'}: project/legacy ACL outside authorized environment subtree; no automatic shared-path removal")
     if inside or ancestor:
         if blockers:
@@ -160,7 +160,8 @@ def _acl_plan(headers, *, path, inside, ancestor, ai_group, ordinary, legacy, ap
         raw = ",".join(f"{key}:{value}" for key, value in desired.items())
         try:
             raw = _LEGACY.merge_acl(
-                raw, [("group", ai_group, permission)], directory=is_directory, defaults=inside
+                raw, [("group", ai_group, permission), *(("user", reader, permission) for reader in sorted(readers))],
+                directory=is_directory, defaults=inside
             )
         except ValueError as error:
             return None, [f"{path or '/'}: {error}"]
@@ -205,6 +206,11 @@ def provision_lake(manifest, groups, execute=False, cli=None):
     core_ids = {str(UUID(groups[key])) for key in CORE}
     trusted = core_ids | _ids(adoption.get("trusted_lake_admin_principal_ids", []))
     ordinary = {str(UUID(value)) for key, value in groups.items() if key not in CORE}
+    readers = {str(UUID(item["principal_id"])) for item in manifest.get("_project_data", {}).get("runtimes", [])
+               if item.get("source_read") is True}
+    if readers & (trusted | set(groups.values())):
+        raise ValueError("A reviewed runtime reader must not be a trusted source writer or persona group")
+    ordinary |= readers
     legacy = _ids(adoption.get("legacy_principal_ids", []))
     approved = _ids(adoption.get("approved_acl_principal_ids", []))
     if not approved <= legacy or trusted & ordinary:
@@ -274,6 +280,7 @@ def provision_lake(manifest, groups, execute=False, cli=None):
         desired, errors = _acl_plan(
             headers, path=path, inside=inside, ancestor=path in ancestors, ai_group=ai_group,
             ordinary=ordinary, legacy=legacy, approved=approved, trusted=trusted,
+            readers=readers,
         )
         blockers.extend(errors)
         if desired is not None and set(desired.split(",")) != set(headers["x-ms-acl"].split(",")):
@@ -288,6 +295,7 @@ def provision_lake(manifest, groups, execute=False, cli=None):
     report = {
         "state": "preview", "scope": scope, "authorized_path": leaf, "group": ai_group,
         "human_access": "read-only; trusted ingestion identities own/write data",
+        "runtime_readers": sorted(readers),
         "create_directories": missing, "acl_updates": [item["path"] or "/" for item in planned],
         "data_role_assignments": [], "audited_paths": len(paths),
         "requires_prior_role_removal": sorted(deferred_removals),
@@ -307,6 +315,7 @@ def provision_lake(manifest, groups, execute=False, cli=None):
         desired, errors = _acl_plan(
             headers, path=path, inside=path == leaf, ancestor=path in ancestors, ai_group=ai_group,
             ordinary=ordinary, legacy=legacy, approved=approved, trusted=trusted,
+            readers=readers,
         )
         if errors:
             raise ValueError("New lake directory requires ACL remediation: " + "; ".join(errors))

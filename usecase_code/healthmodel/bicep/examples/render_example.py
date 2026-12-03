@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import argparse
 import sys
 from pathlib import Path
 
@@ -33,6 +34,16 @@ def render() -> dict:
     return BicepParameterRenderer().render(plan, location="swedencentral")
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Create a new parameter file without rewriting the example.")
+    args = parser.parse_args(argv)
+    target = args.output or TARGET
+    content = json.dumps(render(), indent=2) + "\n"
+    with target.open("x" if args.output else "w", encoding="utf-8") as handle:
+        handle.write(content)
+    print(f"Wrote {target}")
+
+
 if __name__ == "__main__":
-    TARGET.write_text(json.dumps(render(), indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {TARGET}")
+    main()

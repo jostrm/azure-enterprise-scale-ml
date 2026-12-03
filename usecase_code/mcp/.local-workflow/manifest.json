@@ -1,0 +1,206 @@
+{
+  "schema": 1,
+  "roots": {
+    "00-install-prereqs": "Administrator-only installer; offline prerequisite notebook, no automatic elevation.",
+    "10-azure-function": "Two Function templates; local checks/tests, not invented HTTP servers.",
+    "20-agent-foundry": "Current Responses/Fabric scripts; retired examples and imported agent definitions excluded.",
+    "30-machine-learning": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory.",
+    "40-agent-factory": "Shared operator, application, hosted framework leaves and dedicated CLIs.",
+    "50-ml-model-factory": "Canonical catalog determines supported serving/task/technology leaves.",
+    "esml-v2": "Relocated ESML SDK and application-layer examples; no retired repository-root SDK.",
+    "healthmodel": "Health model package, offline definitions and explicit deployment tooling.",
+    "mcp": "Governed MCP package and pinned API/MCP container release tooling.",
+    "copy_my_subfolders_to_my_grandparent": "Runnable ADF and MLOps templates; README-only placeholders excluded."
+  },
+  "entries": [
+    {
+      "id": "governed-mcp",
+      "path": "mcp",
+      "title": "Governed MCP tool discovery",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": ".",
+      "run": [
+        "-m",
+        "aifactory_mcp",
+        "tools",
+        "--config",
+        "{config}",
+        "--scope",
+        "{target}",
+        "--object-id",
+        "{source}"
+      ],
+      "cloud": true,
+      "evidence": [
+        "pyproject.toml",
+        "src/aifactory_mcp/__main__.py"
+      ],
+      "notes": "Run invokes the actual authenticated local stdio MCP client/server to list tools. ConfigFile must be reviewed agent settings; Target is the exact configured scope and SourceKey the explicit trusted local operator object ID. AllowAzure and AllowWrite are mandatory because runtime initialization may access configured services. Install the documented agent/azurefactory dependencies separately. This is not a fake HTTP server or an approval of factory writes; no managed Start is offered for the stdio process tree. Container API/MCP workflows are in deploy.",
+      "python": "3.13",
+      "config": null,
+      "tests": [
+        "-m",
+        "pytest",
+        "-q",
+        "tests"
+      ],
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run",
+        "Test"
+      ]
+    },
+    {
+      "id": "mcp-containers",
+      "path": "mcp/deploy",
+      "title": "API and MCP container release verification",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "..",
+      "run": [
+        "prepare-release.py",
+        "--verify",
+        "--output",
+        "{output}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "Dockerfile.api",
+        "Dockerfile.mcp",
+        "launch.py",
+        "rollout.py",
+        "prepare-release.py"
+      ],
+      "notes": "Run verifies an existing sealed local release at Output using the real release verifier. It never builds images, downloads wheels, signs in or deploys. Both Dockerfiles and launch.py are real container entrypoints: the API requires separately pinned API source; MCP requires reviewed runtime/auth configuration. Preserve those source pins and the Linux wheelhouse. Use prepare-release.py for separately reviewed packaging and rollout.py for explicit plan/approved deployment phases; the shipped rollout target is a fixed pilot, not a generic customer deployment.",
+      "python": "3.13",
+      "config": null,
+      "tests": [
+        "-m",
+        "pytest",
+        "-q",
+        "../tests/test_release_scaffold.py",
+        "../tests/test_rollout_scaffold.py"
+      ],
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run",
+        "Test"
+      ]
+    },
+    {
+      "id": "mcp-examples",
+      "path": "mcp/usecase_code",
+      "title": "MCP read-only client examples",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "..",
+      "run": [
+        "read_only_client.py",
+        "--config",
+        "{config}",
+        "--scope",
+        "{target}",
+        "--object-id",
+        "{source}"
+      ],
+      "cloud": true,
+      "evidence": [
+        "read_only_client.py",
+        "foundry_readonly.py",
+        "foundry_connection_plan.py",
+        "health_models.py"
+      ],
+      "notes": "Run selects the real read_only_client.py to discover tools and read Factory API health/capabilities, without a model or Azure writes. ConfigFile is reviewed agent settings; Target is the exact scope and SourceKey the authorized local operator object ID. AllowAzure and AllowWrite explicitly permit network reads/process state. The separate Foundry connection planner is offline; foundry_readonly.py requires its own live-read-only opt-in for paid inference. health_models.py is an extensible stdio server example, not an unauthenticated local web app.",
+      "python": "3.13",
+      "config": null,
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "path": "30-machine-learning",
+      "reason": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory."
+    },
+    {
+      "path": "20-agent-foundry/_legacy",
+      "reason": "Retired classic Assistants examples; preserved as teaching source, not a supported runnable quickstart."
+    },
+    {
+      "path": "20-agent-foundry/multi-agent",
+      "reason": "Imported create_agent definitions only; no standalone execution entrypoint."
+    },
+    {
+      "path": "40-agent-factory/40-aifactory-agent-v2",
+      "reason": "Explicit README-only placeholder; use the implemented sibling."
+    },
+    {
+      "path": "data",
+      "reason": "Source data, not an application."
+    },
+    {
+      "path": "**/images, **/data, **/tests, **/infra, **/config, **/scripts",
+      "reason": "Assets, tests, infrastructure and implementation helpers belong to their owning template; not independent runnable leaves."
+    },
+    {
+      "path": "40-agent-factory/agent_factory",
+      "reason": "Shared operator package, covered by the 40-agent-factory entry."
+    },
+    {
+      "path": "50-ml-model-factory/accelerator, ml-environment, user-config",
+      "reason": "Shared engine, environments, configuration and teaching helpers; covered by model-factory root and catalog leaves."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/notebook",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/azureml-pipeline-with-automl-step",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    },
+    {
+      "path": "copy_my_subfolders_to_my_grandparent/dataops/microsoft-fabric",
+      "reason": "README-only placeholder; no executable template."
+    },
+    {
+      "path": "copy_my_subfolders_to_my_grandparent/genaiops",
+      "reason": "README-only placeholder; no executable template."
+    },
+    {
+      "path": "esml-v2/azure_esml",
+      "reason": "Shared SDK implementation, covered by the SDK root and app-layer example."
+    },
+    {
+      "path": "healthmodel/src, catalog, definitions, bicep",
+      "reason": "Package/assets/infrastructure covered by the healthmodel root; not independent apps."
+    },
+    {
+      "path": "mcp/src, infra",
+      "reason": "Package/infrastructure covered by the MCP root and container workflow."
+    },
+    {
+      "path": "00-install-prereqs",
+      "reason": "Not runnable in this checkout; required source is absent: Install_VSCode_SDKs_RunAsAdmin.bat"
+    },
+    {
+      "path": "40-agent-factory/43-data-fabric-sharepoint",
+      "reason": "Not runnable in this checkout; required source is absent: chat.py, agents.py"
+    }
+  ]
+}

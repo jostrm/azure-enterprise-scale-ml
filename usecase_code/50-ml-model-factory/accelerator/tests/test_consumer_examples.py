@@ -47,6 +47,36 @@ def test_only_selected_leaves_render_a_consumer_scenario():
     assert [item["name"] for item in selected_scenarios(other, scenarios)] == ["churn"]
 
 
+@pytest.mark.parametrize("folder", ["usecase_code", "aifactory-usecase-code"])
+def test_notebook_discovers_relocated_sibling_esml_source(tmp_path, folder):
+    import ast
+    import builtins
+    from types import SimpleNamespace
+    from ml_model_factory.examples import _esml_training
+
+    root = tmp_path / folder / "50-ml-model-factory"
+    sdk = root.parent / "esml-v2"
+    package = sdk / "azure_esml"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    cell = next(cell["source"] for cell in _esml_training(
+        find("batch", "classification", "azureml-pipeline")).cells if cell["cell_type"] == "code")
+    function = next(node for node in ast.parse(cell).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "esml_rollout")
+    discovery = next(node for node in function.body if isinstance(node, ast.Try))
+    imports = dict(vars(builtins))
+
+    def missing_sdk(name, *args, **kwargs):
+        if name == "azure_esml":
+            raise ModuleNotFoundError(name)
+        return builtins.__import__(name, *args, **kwargs)
+
+    imports["__import__"] = missing_sdk
+    namespace = {"ROOT": root, "sys": SimpleNamespace(path=[]), "__builtins__": imports}
+    exec(compile(ast.Module(body=[discovery], type_ignores=[]), "<notebook-discovery>", "exec"), namespace)
+    assert namespace["sys"].path == [str(sdk)]
+
+
 @pytest.mark.parametrize("leaves", [
     ["usecase-type/batch/regression/azureml-pipeline"],
     ["usecase-type/batch/classification/unknown-stack"],

@@ -38,12 +38,23 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result["usecases"][CHURN]["model_name"], "M49_49_agent_training_ml_churn_prediction")
 
     def test_live_commands_need_an_approved_plan(self):
-        for command in ("create-usecase", "train", "retrain", "infer"):
+        for command in ("create-usecase", "publish-shared", "train", "retrain", "infer"):
             with self.subTest(command):
                 code, result = run(command, "--config", str(self.config_path), "--usecase", CHURN, "--apply",
                                    "--allow-paid")
                 self.assertEqual(code, 2)
                 self.assertIn("--approved-plan", result["error"])
+
+    def test_publication_requires_a_separate_admin_plan(self):
+        from ml_agent.configuration import read_json
+        code, result = run("plan", "--config", str(self.config_path), "--publish-shared")
+        self.assertEqual(code, 0)
+        plan = read_json(result["plan"])
+        self.assertIn("publish-shared", plan["usecases"][CHURN]["operations"])
+        self.assertEqual(len(plan["usecases"][CHURN]["shared_publication_roots"]), 6)
+        code, result = run("create-usecase", "--publish-shared")
+        self.assertEqual(code, 2)
+        self.assertIn("only", result["error"])
 
     def test_generated_state_cannot_be_written_inside_the_template(self):
         code, result = run("offline", "--config", str(self.config_path), "--work", str(TEMPLATE / "work"))

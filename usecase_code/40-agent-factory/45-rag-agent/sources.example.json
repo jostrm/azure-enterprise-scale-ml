@@ -3,6 +3,8 @@
     "common-documents": {
       "agent_name": "aif-rag-common",
       "binding": {
+        "staging_storage_account_resource_id": "/subscriptions/<subscription-id>/resourceGroups/<project-resource-group>/providers/Microsoft.Storage/storageAccounts/<project-data-account>",
+        "staging_container": "agent-factory",
         "blob_path": "mlops/v1/projects/project001/environments/dev/usecases/your-usecase/rag/corpora/your-corpus/versions/v1/documents.jsonl",
         "format": "shared-lake-jsonl",
         "sha256": "REPLACE_WITH_DOCUMENTS_JSONL_SHA256",

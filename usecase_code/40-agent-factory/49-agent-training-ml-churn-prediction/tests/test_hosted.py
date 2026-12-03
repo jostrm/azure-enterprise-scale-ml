@@ -13,7 +13,7 @@ import zipfile
 
 import pandas as pd
 
-from tests.support import TEMPLATE, consumer
+from tests.support import TEMPLATE, consumer, prepublished_churn
 
 from ml_agent import esml, factory, hosted, hosted_package
 from ml_agent.configuration import fingerprint, paths, read_json, write_json
@@ -416,6 +416,7 @@ class HostedTests(unittest.TestCase):
             agent.turn("Create the churn use case from scratch", user="alice")
             planned = model.tool_results()[0]["result"]
             self.assertEqual(planned["usecases"][CHURN]["data_version"], "aif49-synth-v2")
+            prepublished_churn(self.container, self.consumer, version="aif49-synth-v2")
             model.steps = [[("create_usecase_from_template", {"usecase": CHURN})],
                            [("start_training", {"usecase": CHURN})], "Training was interrupted."]
             agent.turn(f"approve {planned['approval_code']}", user="alice")

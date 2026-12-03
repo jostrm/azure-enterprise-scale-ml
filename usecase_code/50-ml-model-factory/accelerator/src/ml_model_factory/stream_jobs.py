@@ -15,11 +15,11 @@ from uuid import UUID
 
 import yaml
 
-from .azureml import SCHEMAS, _asset, _client, _name, _write_yaml
+from .azureml import SCHEMAS, _asset, _client, _name, _write_yaml, _job_identity
 from .config import load_json, validate_runtime, validate_scenario, write_json
 from .lake import LakeLayout
 from .layout import PACKAGE, source_root, write_bundle_metadata
-from .storage_selection import resolve_storage_selection, selected_profile, validate_job_storage, verify_datastore
+from .storage_selection import resolve_storage_selection, selected_profile, validate_job_storage, verify_datastore, output_runtime, verify_runtime_bindings
 from .tags import assert_scope, build_tags, scope_tags
 
 STREAMING_DEPS = ["azure-eventhub>=5.11,<6", "azure-identity>=1.25,<2"]
@@ -107,6 +107,7 @@ def _conda(source: Path, output: Path, scenario: dict, runtime: dict, mode: str)
 
 
 def _lake_bindings(scenario: dict, runtime: dict, model_version: str) -> dict:
+    runtime = output_runtime(runtime)
     lake = runtime.get("lake")
     if not lake:
         raise ValueError("Scheduled stream jobs require runtime.lake with a stable checkpoint binding")
@@ -154,8 +155,14 @@ def render_stream_job(scenario: dict, runtime: dict, output: Path, *, model_id: 
     trigger = _trigger(interval_minutes, start_time, time_zone)
     scope = scope_tags(runtime, require=True)
     tags = {**build_tags(scenario, runtime, mode=mode, engine="azureml"), "factory_streaming": "scheduled-microbatch"}
-    identity = {"type": "managed"}
-    if runtime.get("managed_identity_client_id"):
+    identity = _job_identity(runtime) or {"type": "managed"}
+    if identity.get("type") != "managed":
+        raise ValueError("Scheduled Event Hubs jobs require a managed job_identity")
+    if identity.get("client_id"):
+        if runtime.get("managed_identity_client_id") not in (None, identity["client_id"]):
+            raise ValueError("Event Hubs and storage job identity client IDs must agree")
+        runtime["managed_identity_client_id"] = identity["client_id"]
+    elif runtime.get("managed_identity_client_id"):
         identity["client_id"] = str(UUID(runtime["managed_identity_client_id"]))
         runtime["managed_identity_client_id"] = identity["client_id"]
     source, output = source_root(source), Path(output).resolve()
@@ -168,7 +175,8 @@ def render_stream_job(scenario: dict, runtime: dict, output: Path, *, model_id: 
     safe_runtime = {key: runtime[key] for key in (
         "subscription_id", "tenant_id", "resource_group", "workspace_name", "compute", "datastore",
         "managed_identity_client_id", "aifactory", "project", "environment_name", "use_common_datalake_storage",
-        "storage_targets", "storage", "common_resource_group") if key in runtime}
+        "storage_targets", "storage", "common_resource_group", "output_storage", "artifact_storage",
+        "persona_access_mode", "managed_identity_resource_id", "job_identity") if key in runtime}
     safe_runtime["streaming"] = {"eventhubs": eventhubs}
     safe_runtime["credential"] = "managed_identity"
     safe_runtime["lake"] = {**lake["config"], "storage": {k: getattr(lake["layout"], k) for k in ("account_url", "container", "datastore") if getattr(lake["layout"], k)}}
@@ -205,8 +213,9 @@ def render_stream_job(scenario: dict, runtime: dict, output: Path, *, model_id: 
                                                 "predictions": "${{parent.outputs.predictions}}"},
                                     "command": command}},
     }
-    if runtime.get("datastore"):
-        job["settings"]["default_datastore"] = _asset(runtime["datastore"])
+    destination = output_runtime(runtime)
+    if destination.get("datastore"):
+        job["settings"]["default_datastore"] = _asset(destination["datastore"])
     schedule = {"$schema": SCHEMAS + "schedule.schema.json", "name": name,
                 "description": "Scheduled Event Hubs micro-batch scoring; minutes latency, not continuous streaming.",
                 "tags": tags, "trigger": trigger, "create_job": "./job.yml"}
@@ -262,9 +271,7 @@ def create_stream_schedule(path: Path, runtime: dict, *, execute: bool = False, 
     if not execute:
         return {"preview_only": True, "name": schedule.name, "cloud_created": False}
     client = client or _client(runtime)
-    storage = selected_profile(runtime)
-    if storage is not None:
-        verify_datastore(storage, client.datastores.get(storage["datastore"]))
+    verify_runtime_bindings(runtime, client)
     created = client.schedules.begin_create_or_update(schedule).result()
     return {"name": created.name, "id": created.id, "cloud_created": True}
 
@@ -281,9 +288,7 @@ def submit_stream_job(path: Path, runtime: dict, *, execute: bool = False, clien
     if not execute:
         return {"preview_only": True, "name": getattr(job, "name", None) or job_doc.get("display_name"), "cloud_created": False}
     client = client or _client(runtime)
-    storage = selected_profile(runtime)
-    if storage is not None:
-        verify_datastore(storage, client.datastores.get(storage["datastore"]))
+    verify_runtime_bindings(runtime, client)
     submitted = client.jobs.create_or_update(job)
     return {"name": submitted.name, "id": submitted.id, "cloud_created": True}
 

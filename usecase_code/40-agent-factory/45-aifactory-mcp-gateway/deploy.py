@@ -51,7 +51,11 @@ def run(args, environ=os.environ, session_factory=AzureSession, *, skip_incomple
     if args.command == "apim-parameters":
         return apim_parameters(args, {name: environ.get(name) for name in APIM_INPUTS}, session_factory)
     try:
-        request = IntegrationRequest.from_values({name: environ.get(name) for name in INPUTS})
+        request = IntegrationRequest.from_values({
+            **{name: environ.get(name) for name in INPUTS},
+            "aifactoryMcpDeploymentMode": getattr(args, "mode", None) or "full",
+            "aifactoryMcpRegistryResourceIds": ",".join(getattr(args, "registry_resource_id", None) or []),
+        })
         decision = decide(request)
     except ValueError as error:
         if not skip_incomplete:
@@ -85,9 +89,15 @@ def main(argv=None, environ=os.environ, session_factory=AzureSession) -> int:
     parser.add_argument("command", choices=["validate", "plan", "apply", "apim-parameters"])
     parser.add_argument("--apply", action="store_true", help="Required with apply; plan and validate never write.")
     parser.add_argument("--output", help="apim-parameters: file that receives the apim-mcp-server.bicep parameters.")
+    parser.add_argument("--mode", choices=["full", "bootstrap", "update"],
+                        help="Update requires approved existing identity/RBAC/attachments; full/bootstrap remain privileged.")
+    parser.add_argument("--registry-resource-id", action="append",
+                        help="Exact approved ACR ID; repeat for each image registry. Required for owned MCP updates.")
     args = parser.parse_args(argv)
     try:
-        result = run(args, environ, session_factory, skip_incomplete=args.command == "apply" and args.apply)
+        result = run(args, environ, session_factory,
+                     skip_incomplete=(args.command == "apply" and args.apply
+                                      and args.mode != "update"))
     except ValueError as error:
         print(f"MCP & AI Gateway configuration error: {error}", file=sys.stderr)
         return 1
