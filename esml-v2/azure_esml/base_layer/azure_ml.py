@@ -369,18 +369,29 @@ class AzureMLSDKBackend(MLBackend):
         if not isinstance(target, WorkspaceTarget):
             raise TypeError("target must be a WorkspaceTarget")
         self.target = target
+        self._credential = None
         if client is None:
             if credential is None:
                 raise ValueError("Provide an explicit credential or injected client")
-            from azure.ai.ml import MLClient
-
-            client = MLClient(
-                credential=credential,
-                subscription_id=target.subscription_id,
-                resource_group_name=target.resource_group,
-                workspace_name=target.workspace_name,
-            )
+            self._credential = credential
+            client = self._new_client()
         self.client = client
+
+    def _new_client(self):
+        from azure.ai.ml import MLClient
+
+        return MLClient(
+            credential=self._credential,
+            subscription_id=self.target.subscription_id,
+            resource_group_name=self.target.resource_group,
+            workspace_name=self.target.workspace_name,
+        )
+
+    def _download_client(self):
+        """A client with new connections for a download. A run-history connection that sat idle while a job ran can
+        be dropped on the way without a reset; reusing it stalls for the full read timeout. An injected client is
+        the caller's and is used as is."""
+        return self.client if self._credential is None else self._new_client()
 
     @classmethod
     def from_cli(cls, target: WorkspaceTarget, *, subscription_bound: bool = False):
@@ -430,7 +441,8 @@ class AzureMLSDKBackend(MLBackend):
         sleep = time.sleep if sleep is None else sleep
         for attempt in range(1, attempts + 1):
             try:
-                self.client.jobs.download(name=name, download_path=str(destination), output_name=output_name)
+                self._download_client().jobs.download(name=name, download_path=str(destination),
+                                                      output_name=output_name)
                 break
             except (ServiceRequestError, ServiceResponseError):
                 if attempt == attempts:

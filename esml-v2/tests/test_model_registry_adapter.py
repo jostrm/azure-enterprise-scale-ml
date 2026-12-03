@@ -120,6 +120,32 @@ def test_a_job_output_download_survives_a_transient_service_timeout(tmp_path):
     assert client.jobs.download.call_count == 6  # a real refusal is never retried
 
 
+def test_each_job_output_download_uses_a_fresh_client_when_the_backend_owns_its_credential(tmp_path, monkeypatch):
+    """aif-220: a run-history connection left idle during a nine-minute training was reused dead (300 s read
+    timeouts); the first download of a process always worked. A download therefore never reuses an old connection."""
+    from azure_esml.base_layer.azure_ml import AzureMLSDKBackend
+    from azure_esml.base_layer.contracts import WorkspaceTarget
+    target = WorkspaceTarget("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222",
+                             "rg-project", "aml-dev")
+    built = []
+
+    def new_client(**kwargs):
+        client = MagicMock()
+        client.jobs.download.side_effect = lambda *, name, download_path, output_name: (
+            __import__("pathlib").Path(download_path) / "comparison.json").write_text("{}")
+        built.append((client, kwargs))
+        return client
+    monkeypatch.setattr("azure.ai.ml.MLClient", new_client)
+    backend = AzureMLSDKBackend(target, credential="the-credential")
+    backend.download_job("job-1", tmp_path / "champion", "report")
+    backend.download_job("job-2", tmp_path / "candidate", "report")
+    assert len(built) == 3  # the backend's own client, then one per download
+    assert built[1][0] is not built[2][0] and backend.client is built[0][0]
+    assert all(kwargs == {"credential": "the-credential", "subscription_id": target.subscription_id,
+                          "resource_group_name": "rg-project", "workspace_name": "aml-dev"} for _, kwargs in built)
+    built[0][0].jobs.download.assert_not_called()
+
+
 def test_a_download_that_brings_no_files_is_an_error(tmp_path):
     client = MagicMock()
     with pytest.raises(RuntimeError, match="no files"):
