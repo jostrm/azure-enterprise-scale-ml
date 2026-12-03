@@ -318,14 +318,18 @@ module rbacReaderByoVNet '../modules/vnetRBACReaderOnly.bicep' = if (empty(basti
 // Grants users, groups, service principals, and managed identities access to:
 // - Azure Container Registry (ACR) Push/Pull roles
 // - Allows publishing and consuming container images
-// Uses filtered arrays to skip principals that already have the role (idempotent)
+// Filter only existing AcrPush grants; registry read/credential access must also
+// be applied to principals that already have push/pull.
 module cmnRbacACR '../modules/commonRGRbac.bicep' = if(useCommonACR) {
   scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
   name: take('08b-rbacUsCmnACR${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
     commonRGId: resourceId(subscriptionIdDevTestProd, 'Microsoft.Resources/resourceGroups', commonResourceGroup)
+    acrName: namingConvention.outputs.acrCommonName
     servicePrincipleAndMIArray: spAndMiFiltered
     userObjectIds: userIdsFiltered
+    acrReaderUserObjectIds: userIdsUnique
+    acrReaderServicePrincipalIds: spAndMiUnique
     useAdGroups: useAdGroups
   }
   dependsOn: [
