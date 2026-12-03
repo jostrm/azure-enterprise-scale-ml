@@ -106,6 +106,15 @@ def test_setup_binds_the_lake_datastore_and_creates_the_pinned_environment(life,
     assert code == 1 and "pinned workspace environment" in error
 
 
+def test_a_missing_module_shows_where_the_import_came_from(life, capsys):
+    life.leader.side_effect = ModuleNotFoundError("No module named 'six'")
+    code, printed, error = run(capsys, "mlops-leader", *COMMON)
+    assert code == 1 and printed is None
+    assert "Traceback" in error and "ERROR: No module named 'six'" in error
+    life.leader.side_effect = ValueError("a user error")
+    assert "Traceback" not in run(capsys, "mlops-leader", *COMMON)[2]
+
+
 def test_export_import_score_and_leader_map_to_the_facade(life, capsys):
     life.export_model.return_value = {"package_sha256": "a" * 64}
     life.import_model.return_value = {"model_id": "azureml:M05_air_passengers:1"}

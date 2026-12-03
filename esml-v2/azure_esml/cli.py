@@ -306,7 +306,13 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         result = execute(args)
-    except (ValueError, OSError, RuntimeError, ImportError) as exc:
+    except ImportError as exc:
+        # A missing module is a broken installation, not a user error: show where the import came from.
+        import traceback
+        traceback.print_exc()
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2, allow_nan=False))
