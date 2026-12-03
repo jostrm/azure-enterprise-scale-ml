@@ -90,6 +90,8 @@ LOCAL_COMMAND_TIMEOUT_SECONDS = 240
 LEAF_DELETE_POLLS = 240                 # 20 min
 RESOURCE_GROUP_DELETE_POLLS = 2880      # 4 h: whole resource groups routinely outlast the leaf budget
 HELD_RECHECK_SECONDS = 60               # a read-only absence wait proves the held claim once a minute
+FOUNDRY_PREVIEW_ATTEMPTS = 6            # pre-mutation Foundry phase previews before a difference blocks
+FOUNDRY_PREVIEW_RETRY_SECONDS = 120     # backoff between them (aif-158 run 2764: the difference was transient)
 WHAT_IF_POLLS = 240                     # 20 min
 FOUNDRY_READINESS_POLLS = 360           # 30 min
 ARM_DEPLOYMENT_POLLS = 2880             # 4 h
@@ -6861,6 +6863,24 @@ def verify_foundry_live_readiness(cloud, locks, document, receipt, sleep, *, obs
                 and digest(body) == host["body_hash"], "native-foundry-capability-host-changed")
 
 
+def log_foundry_preview_drift(phase, observed, attempt, limit=20):
+    """Name the preview rows that differ from the review: ids, change types and hash prefixes, never bodies."""
+    def keyed(rows):
+        return {str(row.get("resource_id", "")).lower(): row for row in rows if isinstance(row, dict)} \
+            if isinstance(rows, list) else {}
+
+    def short(row):
+        return {key: (str(value)[:12] if key.endswith("_hash") and value else value) for key, value in (row or {}).items()
+                if key in ("change_type", "before_hash", "after_hash")}
+    reviewed, live = keyed(phase["changes"]), keyed(observed)
+    rows = [{"resource_id": (reviewed.get(key) or live.get(key))["resource_id"], "reviewed": short(reviewed.get(key)),
+             "live": short(live.get(key))} for key in sorted(set(reviewed) | set(live)) if reviewed.get(key) != live.get(key)]
+    print(json.dumps({"event": "foundry-preview-changed", "phase": phase["id"], "attempt": attempt,
+                      "differing_rows": len(rows), "rows": rows[:limit],
+                      "order_only": not rows and observed != phase["changes"]}, sort_keys=True),
+          file=sys.stderr, flush=True)
+
+
 def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sleep):
     data = document["deployment"]["foundry_lifecycle"]
     require("account_resource_id" in data and all(isinstance(phase.get("changes"), list)
@@ -6870,13 +6890,21 @@ def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sl
     verify_foundry_identity_current(cloud, locks, document)
     if "foundry_identity_continuation" in document["deployment"]:
         receipt["foundry_identity_continuation"] = copy.deepcopy(document["deployment"]["foundry_identity_continuation"])
-    # Before any mutation, every cumulative preview must still equal its reviewed bytes.
+    # Before any mutation, every cumulative preview must still equal its reviewed bytes. A differing preview is taken
+    # again after a backoff (aif-158 run 2764, 2026-12-03: it differed at 09:29-09:56 UTC and a read-only replay at
+    # 10:05-10:50 UTC equalled the review row for row); a difference that stays still blocks.
     for phase in data["phases"]:
         cumulative.extend(phase["step_ids"])
-        locks.assert_held()
-        captured, source_changes = {}, {}
-        observed = plan_what_if(cloud, document, source_root, {"id": phase["id"], "scope": "subscription"},
-            list(cumulative), sleep, resource_payloads=captured, source_changes=source_changes)
+        for attempt in range(1, FOUNDRY_PREVIEW_ATTEMPTS + 1):
+            locks.assert_held()
+            captured, source_changes = {}, {}
+            observed = plan_what_if(cloud, document, source_root, {"id": phase["id"], "scope": "subscription"},
+                list(cumulative), sleep, resource_payloads=captured, source_changes=source_changes)
+            if observed == phase["changes"]:
+                break
+            log_foundry_preview_drift(phase, observed, attempt)
+            if attempt < FOUNDRY_PREVIEW_ATTEMPTS:
+                sleep(FOUNDRY_PREVIEW_RETRY_SECONDS)
         require(observed == phase["changes"], "native-foundry-preview-changed")
         verify_bootstrap_preservation(document, observed)
         payloads.append(captured)
