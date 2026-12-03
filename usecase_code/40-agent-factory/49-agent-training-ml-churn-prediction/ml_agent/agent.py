@@ -36,7 +36,8 @@ def tool_definitions() -> list[dict]:
          "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False}},
         _tool("get_usecase_status", "Read local receipts for a use case in the approved plan.", USECASE_ENUM),
         _tool("create_usecase_from_template",
-              "Create the M49 churn use case: scenario, notebook copy, synthetic data and shared-lake publication.",
+              "Create the M49 churn project copy and consume the verified prepublished project dataset. "
+              "Never publish shared master data or blueprints; missing releases require the ingestion operator.",
               [CHURN]),
         _tool("start_training", "Train the first M49 churn model with the ESML custom pipeline.", [CHURN]),
         _tool("start_retraining", "Retrain the existing air-passengers M05 model and compare it with the champion.",

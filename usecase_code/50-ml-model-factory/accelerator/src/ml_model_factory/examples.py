@@ -813,6 +813,11 @@ def render_all(source: Path | None = None, *, write: bool = False) -> dict:
     for leaf in catalog():
         folder = root / Path(*leaf.folder.parts)
         for notebook in folder.glob("*.ipynb"):
+            if notebook.name == "quickstart.ipynb":
+                driver = load_json(notebook).get("metadata", {}).get("local_workflow", {})
+                if driver == {"entry": "ml-" + leaf.folder.as_posix().replace("/", "-"), "generated": True}:
+                    # The separate local_workflow generator owns and drift-checks these entry drivers.
+                    continue
             if notebook not in expected:
                 unexpected.append(notebook.relative_to(root).as_posix())
     if write:

@@ -199,3 +199,73 @@ select `tool_profile: "expanded-readonly"` and deploy the chosen agents through
 the root [run sequence](../readme.md#how-to-run-the-code). Do not deploy the whole
 catalog just to test MCP. No secret retrieval, storage-content reads, arbitrary
 CLI execution or Azure resource writes are exposed by this initial allowlist.
+
+## Separate approved subscription-audit context
+
+Connection verification deliberately enumerates the hosting principal's
+subscription role assignments, including inherited assignments. Project-RG
+metadata read cannot prove that the identity has no excessive inherited rights.
+A **403 is fatal**, never replaced by a weaker RG-only check.
+
+When the normal operator lacks subscription `Microsoft.Authorization/roleAssignments/read`,
+an administrator must approve an auditor with that read capability at the target
+subscription (a narrowly scoped read-only custom role is sufficient; no RBAC
+Administrator, Owner or identity-administration role is required). This is an
+explicit privileged prerequisite, not a role granted by the project command.
+Keep the auditor's CLI cache separate from the deployment/operator cache.
+
+For example, after preparing `$Consumer`, `$Config`, `$Target` and `$Plan` as
+above, initialize the approved auditor's cache explicitly. This changes neither
+the default CLI account/cache nor the operator's active subscription:
+
+```powershell
+$AuditCache = Join-Path $Consumer ".azure-subscription-audit"
+New-Item -ItemType Directory -Force $AuditCache | Out-Null
+$PreviousAzureConfigDir = $env:AZURE_CONFIG_DIR
+try {
+    $env:AZURE_CONFIG_DIR = $AuditCache
+    # Explicit auditor sign-in, only if its cached OAuth is unavailable:
+    az login --tenant $Plan.target.tenant_id
+    if ($LASTEXITCODE -ne 0) { throw "Auditor sign-in failed." }
+} finally {
+    $env:AZURE_CONFIG_DIR = $PreviousAzureConfigDir
+}
+$AuditConfig = Join-Path $Consumer "subscription-audit.local.json"
+@{
+    tenant_id = $Plan.target.tenant_id
+    subscription_id = $Plan.target.subscription_id
+    principal_id = "<approved auditor object ID supplied by your administrator>"
+    azure_config_dir = $AuditCache
+} | ConvertTo-Json | Set-Content -Encoding utf8 $AuditConfig
+```
+
+Replace the auditor object-ID placeholder before saving; do not include client
+secrets or tokens in this JSON or commit the cache. Paths may be absolute or
+relative to the audit-config file. Only these four keys are accepted.
+The tool obtains ARM tokens through `az account get-access-token --subscription`
+with `AZURE_CONFIG_DIR` set **only on that child process**, verifies the returned
+subscription, tenant and token object ID/audience/expiry, and restricts this
+credential to the exact subscription role-assignment collection. It never signs
+in automatically, runs `az account set`, or falls back to deployment credentials.
+Wrong auditor/tenant/subscription, missing cache, failed authentication and 403
+all stop verification.
+
+Pass the same config to each expanded-profile operation requiring the audit:
+
+```powershell
+.\.venv\Scripts\python.exe -m agent_factory configure-azure-mcp --config $Config --target $Target `
+  --subscription-audit-config $AuditConfig --apply
+# Billable inference/tool verification, only when separately approved:
+.\.venv\Scripts\python.exe -m agent_factory verify-azure-mcp --config $Config --target $Target `
+  --subscription-audit-config $AuditConfig
+# After verification; deploy only the reviewed selected agent(s):
+.\.venv\Scripts\python.exe -m agent_factory deploy --config $Config --target $Target `
+  --agent aif-knowledge --subscription-audit-config $AuditConfig --apply
+```
+
+Project/resource reads, exact RG assignment reads, connection creation and agent
+operations still use the normal operator session; runtime calls still use their
+existing managed identities. Omitting the flag preserves the existing single
+context path, which still requires subscription audit permission and still fails
+on 403. Identity preparation (`prepare-identity --apply`) and infrastructure
+deployment remain separately authorized admin operations, not ordinary updates.

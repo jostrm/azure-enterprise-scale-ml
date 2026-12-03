@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent_factory.azure import AzureSession
 from agent_factory.cli import load_selection, write_json
 from sales_demo.configuration import load_config, make_config, read_json, readiness
-from sales_demo.deployment import preflight, publication_plan, publish, StorageWriter
+from sales_demo.deployment import consume_existing, preflight, publication_plan, publish, StorageWriter
 
 
 MUTATIONS = {"publish", "configure", "ingest", "deploy", "resync", "images-configure"}
@@ -21,7 +21,7 @@ PAID = {"configure", "ingest", "deploy", "ask", "evaluate", "images-configure", 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("command", choices=[
-        "generate", "init-config", "plan", "discover", "publish", "configure", "ingest",
+        "generate", "init-config", "plan", "discover", "consume-existing", "publish", "configure", "ingest",
         "verify", "deploy", "ask", "evaluate", "resync", "images-plan", "images-configure", "images-ask",
     ])
     result.add_argument("--config", type=Path)
@@ -128,6 +128,11 @@ def run(args) -> dict:
         if not report["acl_test_ready"]:
             raise ValueError("Broad-role/identity preflight did not establish a valid ACL test boundary.")
         result = publish(config, StorageWriter(config, session), apply=args.apply)
+        write_json(state_path(args.config, config, "publication-copy.json"), result)
+        return result
+    if args.command == "consume-existing":
+        session, _ = operator(config)
+        result = consume_existing(config, StorageWriter(config, session, read_only=True))
         write_json(state_path(args.config, config, "publication-copy.json"), result)
         return result
     return run_services(args, config)

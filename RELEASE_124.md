@@ -25,6 +25,29 @@ Rerun the updated project pipeline (GenAI `101-rbac-common-rg`, or the classic
 project deployment), allow RBAC propagation, and refresh credentials. Source
 publication alone does not grant access to existing Azure resources.
 
+## Use-case local workflows and permission boundaries
+
+Source-backed `quickstart.ipynb` and `Start-Local.ps1` entries share the thin
+`usecase_code/local_workflow` backend. Defaults only inspect offline; installation,
+local writes, cloud execution and server startup require explicit switches.
+Generation uses this release's actual templates, not absent SharePoint examples.
+Managed Windows servers retain their virtual environment and use verified process
+handles, including bypassing the virtualenv redirector so Stop owns the server PID.
+
+ML runtimes can opt into separate project `output_storage`, workspace
+`artifact_storage`, and an explicit project `managed_identity_resource_id` plus
+matching `job_identity`. Submission verifies configured datastore bindings and
+actual CPU/GPU identity attachments. Legacy defaults remain unchanged; v1.24 does
+not acquire the newer personas subsystem or its deployment settings.
+
+RAG Common sources require explicit private project staging. Split-table and
+churn examples can verify prepublished project inputs read-only; shared
+publication remains a separate approved administrator operation. Application and
+MCP routine updates reuse approved identities and grants without provisioning
+RBAC or identity attachments. Optional subscription permission auditing uses a
+separate, restricted credential context, never the project deployment identity.
+No live Azure access or permission grant is implied by installing this backport.
+
 ## Deleting a project removes its AI Foundry account
 
 `delete-services-if-disabled.sh` (step 18 of the project pipeline, GitHub Actions and Azure

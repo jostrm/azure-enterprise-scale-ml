@@ -12,7 +12,7 @@ from tests.support import air_passengers_csv, consumer
 
 from ml_agent import esml
 from ml_agent.configuration import paths, read_json, write_json
-from ml_agent.lake import LakeIO
+from ml_agent.lake import LakeIO, bootstrap_config
 from ml_agent.plan import build_plan, published_versions
 from ml_agent.runtime import ApprovalRequired, MLRuntime
 from ml_agent.usecases import AIR, CHURN, CHURN_LEAF
@@ -117,8 +117,27 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.runtime().create_usecase(AIR)
 
-    def test_02_create_usecase_writes_the_m49_copy_and_publishes_synthetic_data(self):
-        result = self.runtime().create_usecase(CHURN)
+    @patch("ml_agent.lake.bootstrap_config", side_effect=lambda config: {
+        **bootstrap_config(config), "table_format": "parquet", "aml_table_format": "parquet",
+    })
+    def test_02_admin_publishes_then_project_creates_from_existing_data(self, _bootstrap):
+        runtime = self.runtime()
+        runtime.plan = build_plan(self.config, now=NOW, publish_shared=True)
+
+        def publish(config, staged):
+            for publication in staged["plan"]["publications"]:
+                for item in publication["files"]:
+                    self.container.blobs[item["blob"]] = (Path(staged["root"]) / item["blob"]).read_bytes()
+            return {"written": staged["plan"]["files"], "reused": 0}
+
+        runtime._publisher = MagicMock(side_effect=publish)
+        runtime.publish_shared(CHURN, publish_shared=True)
+        runtime.plan = self.plan
+        before = dict(self.container.blobs)
+        result = runtime.create_usecase(CHURN)
+        runtime._publisher.assert_called_once()
+        self.assertEqual(self.container.blobs, before)
+        self.assertEqual(result["publication"]["written"], 0)
         self.assertEqual(result["model"], "M49_49_agent_training_ml_churn_prediction")
         self.assertEqual(result["rows"], 7043)
         self.assertEqual(result["data_version"], "aif49-synth-v1")

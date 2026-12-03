@@ -11,6 +11,30 @@
 > application's environment. References below to newer pipeline integration or
 > v1.25 documentation do not establish that those features exist in v1.24.
 
+## Local quickstart notebooks and launchers
+
+Open [quickstart.ipynb](quickstart.ipynb) for the shared operator, or the
+`quickstart.ipynb` in the specific application/framework template. The matching
+`Start-Local.ps1` is a thin client of the **same included `.local-workflow`
+backend**. Default Run All performs only offline prerequisites/configuration
+inspection: no packages, sign-in, Azure request, download, write or server start.
+The existing FoundryVoiceSales notebook/launcher remains unchanged.
+
+Run `.\Start-Local.ps1` to see the actions supported by that template. Setup
+requires `-AllowInstall -AllowWrite`, creates only its local `.venv`, and never
+registers a global kernel. Run uses the actual offline plan/render or explicitly
+approved cloud CLI; hosted framework notebooks call the shared operator, not
+their service `main.py` on a workstation. Only implemented local apps offer
+Start/Stop. Managed Start binds loopback, checks readiness, and Stop verifies
+PID/executable/root/start-time before stopping its owned process.
+
+Keep the **entire numbered subtree including `.local-workflow`** in consumer
+copies. A lone notebook/script fails with a repair instruction rather than
+guessing another environment. Source, inventory, exclusions and regeneration
+instructions live in `usecase_code\local_workflow`; generated files are not
+hand-edited. Static validation and offline plans are not evidence of cloud/data
+permissions: management access remains separate from data-plane access.
+
 This directory is a factory-neutral starter for persistent Foundry prompt agents,
 framework-based hosted agents, and a hosted multi-agent team. The operator runs
 Python locally; Foundry runs the deployed agents. **There is no single

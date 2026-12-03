@@ -47,7 +47,11 @@ APIM_INPUTS = (
 def run(args, environ=os.environ, session_factory=AzureSession) -> dict:
     if args.command == "apim-parameters":
         return apim_parameters(args, {name: environ.get(name) for name in APIM_INPUTS}, session_factory)
-    request = IntegrationRequest.from_values({name: environ.get(name) for name in INPUTS})
+    request = IntegrationRequest.from_values({
+        **{name: environ.get(name) for name in INPUTS},
+        "aifactoryMcpDeploymentMode": getattr(args, "mode", None) or "full",
+        "aifactoryMcpRegistryResourceIds": ",".join(getattr(args, "registry_resource_id", None) or []),
+    })
     decision = decide(request)
     if args.command == "apply" and not args.apply:
         raise ValueError("apply requires --apply.")
@@ -77,6 +81,10 @@ def main() -> int:
     parser.add_argument("command", choices=["validate", "plan", "apply", "apim-parameters"])
     parser.add_argument("--apply", action="store_true", help="Required with apply; plan and validate never write.")
     parser.add_argument("--output", help="apim-parameters: file that receives the apim-mcp-server.bicep parameters.")
+    parser.add_argument("--mode", choices=["full", "bootstrap", "update"],
+                        help="Update requires approved existing identity/RBAC/attachments; full/bootstrap remain privileged.")
+    parser.add_argument("--registry-resource-id", action="append",
+                        help="Exact approved ACR ID; repeat for each image registry. Required for owned MCP updates.")
     try:
         result = run(parser.parse_args())
     except ValueError as error:

@@ -168,7 +168,8 @@ def configure_indexing(session, target, source, *, apply=False):
     if type(apply) is not bool:
         raise ValueError("apply must be an explicit boolean.")
     dest = destination(source)
-    storage = session.arm("GET", target.storage_id, api_version=STORAGE_API).get("properties", {})
+    staging = source.staging_target()
+    storage = session.arm("GET", staging.storage_id, api_version=STORAGE_API).get("properties", {})
     service = session.arm("GET", _search_id(target), api_version=SEARCH_ARM_API)
     props, identity = service.get("properties", {}), service.get("identity", {})
     if (storage.get("publicNetworkAccess", "").lower() != "disabled"
@@ -181,7 +182,7 @@ def configure_indexing(session, target, source, *, apply=False):
     if "SystemAssigned" not in identity.get("type", "") or not principal:
         raise ValueError("Search requires its existing system-assigned managed identity.")
     UUID(principal)
-    link = _private_link(session, target)
+    link = _private_link(session, staging)
     prerequisites = []
     if not link or link["properties"].get("status") != "Approved" or link["properties"].get("provisioningState") != "Succeeded":
         prerequisites.append("Existing project Search Blob shared private link to selected storage must be Approved/Succeeded.")
@@ -193,7 +194,11 @@ def configure_indexing(session, target, source, *, apply=False):
             "prerequisites": prerequisites, "binding_fingerprint": source.binding_fingerprint,
             "search_identity_principal_id": principal, "private_link": link,
             "destination": dest, "destination_verification": verified,
-            "storage": target.storage_summary(legacy="agent-factory-rag"),
+            "storage": staging.storage_summary(legacy="agent-factory-rag"),
+            "required_storage_permissions": [
+                f"Search system-assigned MI {principal} requires read/list access to {dest['blob_url']}; "
+                "scope to the project staging container/subtree, independently of ADF's UAMI source-reader grant."
+            ],
             "original_source_blob": source.blob_url, "materialized_blob": dest["blob_url"],
             "content_verified": False}
 
@@ -253,7 +258,7 @@ def start_indexing(session, target, source, *, retry_failed=False):
         else:
             status = "reused" if _execution(response) == "success" else "running"
     return {**artifact_names(source), "status": status, "binding_fingerprint": source.binding_fingerprint,
-            "storage": target.storage_summary(legacy="agent-factory-rag"),
+            "storage": source.staging_target().storage_summary(legacy="agent-factory-rag"),
             "indexer_etag": (current or {}).get("@odata.etag"), "content_verified": False,
             "destination_verification": verified}
 
@@ -273,7 +278,7 @@ def poll_indexing(session, target, source, *, timeout=900, interval=5):
             if latest is None or latest.get("@odata.etag") != current.get("@odata.etag"):
                 raise RuntimeError("Pinned indexer version changed during polling; inspect before accepting execution.")
             return {**artifact_names(source), "status": "success", "binding_fingerprint": source.binding_fingerprint,
-                    "storage": target.storage_summary(legacy="agent-factory-rag"),
+                    "storage": source.staging_target().storage_summary(legacy="agent-factory-rag"),
                     "indexer_etag": latest.get("@odata.etag"), "content_verified": False,
                     "execution": {key: response["lastResult"][key] for key in ("startTime", "endTime", "itemsProcessed", "itemsFailed")}}
         remaining = deadline - time.monotonic()
@@ -338,7 +343,7 @@ def verify_indexed(session, target, source, expected_rows):
         hashes.append({"topic_sha256": sha256(topic.encode("utf-8")), "content_sha256": digest})
     hashes.sort(key=lambda item: item["topic_sha256"])
     return {**artifact_names(source), "binding_fingerprint": source.binding_fingerprint,
-            "storage": target.storage_summary(legacy="agent-factory-rag"),
+            "storage": source.staging_target().storage_summary(legacy="agent-factory-rag"),
             "document_count": len(rows), "content_verified": True, "documents": hashes,
             "original_source_blob": source.blob_url, "materialized_blob": verified["destination"]["blob_url"],
             "source_sha256": source.sha256, "materialized_sha256": verified["sha256"],

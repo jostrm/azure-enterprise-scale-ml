@@ -55,12 +55,14 @@ def _lake(config: dict, dataset: str, version: str, use_case: str) -> dict:
 
 
 def build_plan(config: dict, *, now: datetime | None = None, fresh: bool = False,
-               usecases: list[str] | None = None, hosted: bool = False) -> dict:
+               usecases: list[str] | None = None, hosted: bool = False, publish_shared: bool = False) -> dict:
     """Describe every name, path, run and Azure write before anything is executed.
 
     `usecases` limits the approved operations to the use cases the user asked for. Both use cases
     stay described because the ESML rollout binding names both. `hosted` words the agent's own writes.
     """
+    if type(publish_shared) is not bool or (publish_shared and hosted):
+        raise ValueError("Shared publication is an explicit ingestion-operator plan, never a hosted-agent operation.")
     selected = list(USECASES) if usecases is None else list(usecases)
     if not selected or len(set(selected)) != len(selected) or any(name not in USECASES for name in selected):
         raise ValueError(f"Select one or both use cases without repeats: {', '.join(USECASES)}")
@@ -90,6 +92,16 @@ def build_plan(config: dict, *, now: datetime | None = None, fresh: bool = False
         if name == CHURN:
             entry["inference_seed"] = settings["inference_seed"]
             entry["synthetic"] = True
+            if publish_shared and name in selected:
+                from azure_esml.domain_layer.shared_lake import SharedLake
+                layout = SharedLake(config["aifactory"], config["environment"], config["shared_lake"]["prefix"])
+                entry["operations"].append("publish-shared")
+                entry["shared_publication_roots"] = [
+                    f"{layout.prefix}/_system/blueprints/{version}", layout.master(name, version),
+                    layout.product(name, version), entry["lake"]["project_in"].removesuffix("/in"),
+                    f"{entry['lake']['use_case_root']}/dataops/runs/{version}",
+                    f"{entry['lake']['use_case_root']}/training/snapshots/{version}",
+                ]
         else:
             entry["input_path"] = air_binding["input_path"]
             entry["champion_model_id"] = settings["champion_model_id"]
@@ -98,10 +110,12 @@ def build_plan(config: dict, *, now: datetime | None = None, fresh: bool = False
     writes = []
     if CHURN in selected:
         writes += [
-            f"Create-only lake publication of synthetic {CHURN} data version {churn_version} (master, shared silver, project IN).",
             f"Azure ML data assets and pipeline component for {model_name(CHURN)}; training job on {entries[CHURN]['compute']}.",
             f"Quality-gated registration of {model_name(CHURN)} (next version, explicit no-champion selection).",
         ]
+        if publish_shared:
+            writes.insert(0, "Ingestion operator only: create-only publication (including per-release locks) at " +
+                          ", ".join(entries[CHURN]["shared_publication_roots"]) + ".")
     if AIR in selected:
         writes.append(f"Azure ML data assets, component and retraining job for {model_name(AIR)} on "
                       f"{entries[AIR]['compute']}; registration only if the selection policy promotes the candidate.")
@@ -117,6 +131,8 @@ def build_plan(config: dict, *, now: datetime | None = None, fresh: bool = False
                   "workspace": reviewed["runtime"]["workspace_name"],
                   "resource_group": reviewed["runtime"]["resource_group"]},
         "usecases": entries,
+        "input_mode": "consume-existing",
+        "shared_publication": publish_shared,
         "azure_writes": writes,
         "never": ["role assignments", "networking, private endpoints or DNS", "Search", "SKUs or tiers",
                   "model deployments", "compute creation or deletion", "endpoint creation",

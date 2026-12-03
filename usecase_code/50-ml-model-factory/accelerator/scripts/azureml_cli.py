@@ -68,6 +68,10 @@ def main():
     definition = yaml.safe_load(args.job.read_text(encoding="utf-8"))
     assert_scope(definition.get("tags", {}), runtime)
     validate_job_storage(definition, runtime)
+    if any(runtime.get(key) for key in ("output_storage", "artifact_storage", "managed_identity_resource_id")):
+        from ml_model_factory.azureml import _client
+        from ml_model_factory.storage_selection import verify_runtime_bindings
+        verify_runtime_bindings(runtime, _client(runtime))
     storage = selected_profile(runtime)
     if storage is not None:
         from ml_model_factory.project import azure_cli

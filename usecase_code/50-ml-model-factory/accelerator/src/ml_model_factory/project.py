@@ -78,6 +78,7 @@ def discover(project_file: Path) -> dict:
         **{key: project[key] for key in (
             "input_data", "input_path", "gpu_compute", "datastore", "serving", "credential",
             "managed_identity_client_id", "use_common_datalake_storage", "storage_targets", "common_resource_group",
+            "output_storage", "artifact_storage", "job_identity", "managed_identity_resource_id",
         ) if key in project},
     }
     if project.get("lake"):
