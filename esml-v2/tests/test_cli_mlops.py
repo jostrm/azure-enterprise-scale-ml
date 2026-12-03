@@ -1,0 +1,78 @@
+"""`esml mlops-*`: a thin client over ModelLifecycle (the CLI only maps arguments and prints the outcome)."""
+import json
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from azure_esml import cli
+from ml_model_factory.azureml import ModelSelectionRejected
+from ml_model_factory.config import write_json
+
+
+COMMON = ["--config", "rollout.json", "--scenarios", "scenarios", "--scenario", "air-passengers", "--output", "out"]
+CONFIG = {"data_date_utc": "2026-12-03",
+          "scenarios": {"air-passengers": {"mode": "custom", "data_version": "v3", "compute": "cpu", "input_path": "x"}}}
+
+
+@pytest.fixture
+def life(monkeypatch):
+    fake = MagicMock()
+    monkeypatch.setattr(cli, "_lifecycle", lambda args: (fake, CONFIG))
+    return fake
+
+
+def run(capsys, *argv):
+    code = cli.main(list(argv))
+    captured = capsys.readouterr()
+    return code, (json.loads(captured.out) if captured.out.strip() else None), captured.err
+
+
+def test_train_takes_date_version_and_mode_from_the_reviewed_binding(life, capsys, tmp_path):
+    policy = tmp_path / "policy.json"
+    write_json(policy, {"schema": "aifactory.model-selection-policy/v1"})
+    life.retrain.return_value = {"decision": "candidate_wins", "model_id": "azureml:M05_air_passengers:2"}
+    code, printed, _ = run(capsys, "mlops-train", *COMMON, "--run-id", "ci-41", "--component-version", "1.0.41",
+                           "--selection-policy", str(policy))
+    assert code == 0 and printed["decision"] == "candidate_wins"
+    life.retrain.assert_called_once_with(
+        run_id="ci-41", mode="custom", data_date_utc="2026-12-03", data_version="v3", component_version="1.0.41",
+        selection_policy={"schema": "aifactory.model-selection-policy/v1"}, timeout_seconds=7200, poll_seconds=30)
+
+
+def test_a_kept_champion_succeeds_and_a_blocked_comparison_fails(life, capsys, tmp_path):
+    policy = tmp_path / "policy.json"
+    write_json(policy, {})
+    life.retrain.return_value = {"decision": "champion_kept", "model_id": "azureml:M05_air_passengers:1"}
+    arguments = ("mlops-train", *COMMON, "--run-id", "ci-42", "--component-version", "1.0.42",
+                 "--selection-policy", str(policy))
+    assert run(capsys, *arguments)[0] == 0
+    life.retrain.side_effect = ModelSelectionRejected({"decision": "blocked", "reasons": ["evaluation differs"]})
+    code, printed, error = run(capsys, *arguments)
+    assert code == 1 and printed is None and "evaluation differs" in error
+
+
+def test_export_import_score_and_leader_map_to_the_facade(life, capsys):
+    life.export_model.return_value = {"package_sha256": "a" * 64}
+    life.import_model.return_value = {"model_id": "azureml:M05_air_passengers:1"}
+    life.plan_batch_scoring.return_value = {"input": "in", "output": "out"}
+    life.run_batch_scoring.return_value = {"job": "score-job", "status": "Completed"}
+    life.leader.return_value = {"version": "4", "tags": {"leading": "true"}}
+    life.model_name = "M05_air_passengers"
+    assert run(capsys, "mlops-export", *COMMON, "--model-id", "azureml:M05_air_passengers:2", "--package", "pkg")[0] == 0
+    life.export_model.assert_called_once_with("azureml:M05_air_passengers:2", Path("pkg"))
+    assert run(capsys, "mlops-import", *COMMON, "--package", "pkg")[1]["model_id"] == "azureml:M05_air_passengers:1"
+    life.import_model.assert_called_once_with(Path("pkg"))
+    code, printed, _ = run(capsys, "mlops-score", *COMMON, "--model-id", "azureml:M05_air_passengers:1",
+                           "--inference-date", "2026-12-03", "--inference-run-id", "score-7", "--plan-only")
+    assert code == 0 and printed == {"input": "in", "output": "out"}
+    life.plan_batch_scoring.assert_called_once_with(model_id="azureml:M05_air_passengers:1", mode="custom",
+                                                    inference_date_utc="2026-12-03", inference_run_id="score-7")
+    life.run_batch_scoring.assert_not_called()
+    code, printed, _ = run(capsys, "mlops-score", *COMMON, "--inference-run-id", "score-7")
+    assert code == 0 and printed["status"] == "Completed"
+    life.run_batch_scoring.assert_called_once_with("score-7", timeout_seconds=7200, poll_seconds=30)
+    code, printed, _ = run(capsys, "mlops-leader", *COMMON)
+    assert printed == {"model_id": "azureml:M05_air_passengers:4", "tags": {"leading": "true"}}
+    life.leader.return_value = None
+    assert run(capsys, "mlops-leader", *COMMON)[1] == {"model_id": None, "tags": {}}
