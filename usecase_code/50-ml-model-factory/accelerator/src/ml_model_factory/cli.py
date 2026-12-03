@@ -206,7 +206,9 @@ def execute(args):
     if args.command == "lake-publish":
         from .lake import LakeLayout
         from .lake_storage import publication_plan, publish
-        layout = LakeLayout.from_config(load_json(args.config), scenario)
+        from .storage_selection import output_runtime
+        config = output_runtime(load_json(args.config))
+        layout = LakeLayout.from_config(config.get("lake", config), scenario)
         if not args.execute:
             return publication_plan(layout, args.root, args.area)
         if not args.tenant_id:

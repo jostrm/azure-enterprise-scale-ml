@@ -1,5 +1,7 @@
 targetScope = 'resourceGroup'
 
+// Privileged bootstrap/full deployment only. Routine deploy.py --mode update never submits this
+// template (even with a precreated identity): assignments still require access-administration rights.
 param location string
 param identityName string = 'mi-aifactory-agent-dev'
 param searchName string

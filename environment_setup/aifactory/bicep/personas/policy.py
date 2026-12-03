@@ -115,6 +115,7 @@ def validate_manifest(manifest, *, require_lake=False):
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise ValueError(f"Manifest schema must be {SCHEMA}")
     value = deepcopy(manifest)
+    value.pop("_project_data", None)
     value["tenant_id"] = guid(value.get("tenant_id"), "tenant_id")
     for name, pattern in (("factory", r"[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?"),
                           ("scaleset", r"[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?"),
@@ -229,6 +230,9 @@ def validate_manifest(manifest, *, require_lake=False):
             raise ValueError("Lake must belong to the explicit common/project RG and subscription")
         if type(lake.setdefault("legacy_layout", False)) is not bool:
             raise ValueError("lake.legacy_layout must be boolean")
+    if "project_data" in value:
+        from .project_data import validate
+        value["project_data"] = validate(value["project_data"], value)
     return value
 
 

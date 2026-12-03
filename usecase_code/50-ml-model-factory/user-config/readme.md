@@ -40,6 +40,83 @@ silently change which scenario, storage profile or registered model it uses.
 | `streaming_environment` | Optional pinned stream-job environment; required for AutoML image streaming. |
 | `lake` with a datastore | Stable stream-job checkpoints, lake-bound AutoML image pipelines, run-scoped prepared/split/model/evaluation outputs, and batch scoring-job predictions under `inference/batch/models/<version>/runs/<inference_run_id>/out`. Use a new `run_id` per training attempt; each `serving-invoke --kind batch --bundle` gets its own inference run (`--inference-run-id`, or generated and reported), never the training `run_id`. Batch requests need a unique `request_id` column. |
 
+### groups-v1 project outputs and upload artifacts
+
+Legacy runtimes remain unchanged when these opt-in fields are absent.
+For a groups-v1 deployment, merge the following fields into the existing
+runtime (replace all fictional values with reviewed resources):
+
+```json
+{
+  "persona_access_mode": "groups-v1",
+  "resource_group": "example-project001-dev",
+  "output_storage": {
+    "account_name": "exampleprojectdata",
+    "resource_group": "example-project001-dev",
+    "container": "ml-model-factory",
+    "datastore": "ml_model_factory"
+  },
+  "artifact_storage": {
+    "account_name": "exampleamlstorage",
+    "resource_group": "example-project001-dev",
+    "container": "azureml-blobstore-actual-workspace-id",
+    "datastore": "workspaceblobstore"
+  },
+  "job_identity": {
+    "type": "managed",
+    "client_id": "33333333-3333-3333-3333-333333333333"
+  },
+  "managed_identity_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/example-project001-dev/providers/Microsoft.ManagedIdentity/userAssignedIdentities/jobs"
+}
+```
+
+`use_common_datalake_storage` and `storage_targets` now select **input** storage
+when `output_storage` is supplied. Training preparation/splits/model/evaluation,
+batch scoring, and streaming predictions/checkpoints use project `output_storage`.
+Their logical lake keys and lineage remain unchanged. `lake-publish --config`
+must receive this **full runtime**, not a source-only lake JSON, to publish local
+artifacts into project storage. Nothing copies protected source data implicitly.
+Common source inputs additionally require the reviewed runtime read-only ACL
+described below. Set the selector to `false` for entirely project-local data.
+
+`artifact_storage` is separate: it names the **actual AML default Blob datastore**
+used for uploads, and must also match `workspaceblobstore`, which the SDK
+explicitly uses for code/environment artifacts and `LocalUpload`. A changed job
+`settings.default_datastore` alone does not move these uploads. The supported
+groups-v1 workflow keeps these two workspace artifact bindings on the same
+reviewed account/container; a mismatch fails before submission. All source,
+output and artifact datastores must be credentialless. Stored keys, SAS or
+service-principal credentials cannot override the reviewed job identity.
+
+Have the platform operator configure
+[`project_data` in the persona manifest](../../../environment_setup/aifactory/bicep/personas/readme.md#project-uploads-aml-artifacts-and-runtime-outputs),
+provision the containers/datastore bindings, attach the actual UAMI to each used
+CPU/GPU compute, and run the authorized project preflight/apply. The bridge
+resolves actual principal/client IDs and reconciles exact container grants;
+`source_read: true` adds only reviewed environment source-reader ACLs.
+Never put this compute UAMI in `trusted_lake_admin_principal_ids`.
+
+Rendering is offline, not an authorization receipt. SDK submission, the CLI
+wrapper, and stream submit/schedule recheck actual datastore bindings and
+compute attachment before uploading. The CLI wrapper uses the already-declared
+`azure` extra for this SDK preflight. Existing discovery propagates the
+deployment's `enablePersonas`/`persona_access_mode`; it cannot silently downgrade
+groups-v1. Carry these fields in project configuration so discovery retains them.
+
+For groups-v1 batch scoring, `serving-render --kind batch --scoring auto` selects
+the identity-bound custom scoring **job**, not an unbound no-code batch endpoint.
+Invoke its bundle with `--model-id` and a new inference run ID. Explicit no-code
+batch requests fail with guidance rather than guessing an identity. Managed
+online endpoint YAML uses the UAMI resource-ID endpoint schema, not the job
+`type: managed` schema; that UAMI also needs the existing workspace registry
+image-pull authorization and private connectivity. Endpoint creation still
+requires explicit execution and may fail if those prerequisites are absent.
+
+Stream jobs use the **same client ID** for storage mounts and Event Hubs tokens;
+conflicting IDs fail. Select the exact project Event Hub resource in the persona
+runtime's `eventhub_resource_ids` to grant Data Receiver. No namespace-wide
+sender/owner permission or automatic consumer-group creation is performed.
+
 ## Project-specific settings
 
 Create `runtime.local.json` here in the orange project. Set your existing

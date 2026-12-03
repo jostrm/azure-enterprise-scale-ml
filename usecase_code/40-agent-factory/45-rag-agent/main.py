@@ -172,8 +172,10 @@ def run(args):
     if args.command == "deploy":
         poll_indexing(session, target, source, timeout=args.timeout_seconds)
         verified = verify_indexed(session, target, source, validated_documents(session, source))
+        # JSONL maps metadata_storage_path; arrays retain the pinned source's document_url.
+        document_target = source.staging_target() if source.format == "shared-lake-jsonl" else target
         knowledge = configure_knowledge(
-            session, target, index_name=names["index_name"],
+            session, document_target, index_name=names["index_name"],
             knowledge_source_name=names["knowledge_source_name"],
             knowledge_base_name=names["knowledge_base_name"], connection_name=names["connection_name"],
         )
@@ -182,6 +184,7 @@ def run(args):
             knowledge_base_name=names["knowledge_base_name"],
             knowledge_source_name=names["knowledge_source_name"],
         ))
+        knowledge["storage"] = source.staging_target().storage_summary(legacy="agent-factory-rag")
         spec = source_spec(source, selected["agent_name"])
         with project_client(session, target) as project:
             try:
@@ -198,7 +201,7 @@ def run(args):
             "source": source.as_dict(), "agent": result, "knowledge": knowledge, "verification": verified,
         })
         return {"agent": result, "source": source.blob_url, "document_count": verified["document_count"],
-                "storage": target.storage_summary(legacy="agent-factory-rag"),
+                "storage": source.staging_target().storage_summary(legacy="agent-factory-rag"),
                 "retrieval_verified": knowledge["retrieval_verified"]}
     if args.command == "ask":
         if not args.input or not args.input.strip() or len(args.input) > 6000:
@@ -229,7 +232,7 @@ def run(args):
             raise RuntimeError("The RAG response lacks a completed answer and successful source-specific retrieval.")
         return {
             "agent": selected["agent_name"], "source": source.source_key,
-            "storage": target.storage_summary(legacy="agent-factory-rag"),
+            "storage": source.staging_target().storage_summary(legacy="agent-factory-rag"),
             "version": deployment["agent"]["version"], "response_id": response.id,
             "text": response.output_text, "tool_calls": [{"name": item.name, "server_label": item.server_label} for item in calls],
         }

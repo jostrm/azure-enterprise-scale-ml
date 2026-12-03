@@ -220,6 +220,37 @@ class ConnectionTests(unittest.TestCase):
         self.assertTrue(all("deployments" not in call[1] for call in self.azure.calls))
         self.assertIn(self.azure.assignment_id, [call[1] for call in self.azure.calls])
 
+    def test_separate_audit_context_only_reads_subscription_assignments(self):
+        audit = FakeAzure(self.target, self.plan)
+        self.azure.role_error = 403
+        result = self.configure(apply=True, audit_session=audit)
+        self.assertTrue(result["infrastructure_verified"])
+        self.assertTrue(audit.calls)
+        self.assertTrue(all(call[0] == "GET" and audit.role_path in call[1] for call in audit.calls))
+        self.assertFalse(any(self.azure.role_path in call[1] for call in self.azure.calls))
+        self.assertEqual(1, len(self.azure.writes))
+        self.assertIn(self.azure.assignment_id, [call[1] for call in self.azure.calls])
+
+    def test_wrong_audit_scope_and_forbidden_fail_closed_without_fallback(self):
+        for field in ("tenant_id", "subscription_id", "role_error"):
+            audit = FakeAzure(self.target, self.plan)
+            setattr(audit, field, 403 if field == "role_error" else CLIENT)
+            with self.subTest(field=field), self.assertRaises((ValueError, RuntimeError)):
+                self.configure(apply=True, audit_session=audit)
+            self.assertEqual([], self.azure.writes)
+            self.assertFalse(any(self.azure.role_path in call[1] for call in self.azure.calls))
+            self.azure.calls.clear()
+
+    def test_separate_auditor_still_rejects_excessive_inherited_permissions(self):
+        audit = FakeAzure(self.target, self.plan)
+        inherited = deepcopy(audit.role_pages[0]["value"][0])
+        inherited["properties"]["scope"] = f"/subscriptions/{SUB}"
+        audit.role_pages[0]["value"].append(inherited)
+        with self.assertRaisesRegex(RuntimeError, "exactly one"):
+            self.configure(apply=True, audit_session=audit)
+        self.assertEqual([], self.azure.writes)
+        self.probe.assert_not_called()
+
     def test_apply_creates_conditionally_then_reads_persisted_connection(self):
         result = self.configure(apply=True)
         self.assertEqual(self.azure.connection_id, result["connection_id"])

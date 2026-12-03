@@ -47,7 +47,7 @@ def _directories(config: dict, files: list[dict]) -> list[dict]:
     ]
 
 
-def publication_plan(config: dict) -> dict:
+def publication_plan(config: dict, *, verify_local: bool = True) -> dict:
     roots = owned_roots(config)
     root = Path(config["artifacts_root"])
     files, excluded, seen = [], [], set()
@@ -62,10 +62,13 @@ def publication_plan(config: dict) -> dict:
         if not path.startswith(("ingestion/json/", "ingestion/excel/", "structured/json/",
                                 "structured/excel/", "originals/")):
             raise ValueError("Only sales input, authoritative rows and originals may enter the sales lake.")
-        master = local_file(root / "master", path).read_bytes()
-        project = local_file(root / "project", path).read_bytes()
-        if digest(master) != entry["sha256"] or master != project:
-            raise ValueError("Master and project publication copies must match the pinned bytes.")
+        if not isinstance(entry["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"]):
+            raise ValueError("Every publication file requires a SHA-256 pin.")
+        if verify_local:
+            master = local_file(root / "master", path).read_bytes()
+            project = local_file(root / "project", path).read_bytes()
+            if digest(master) != entry["sha256"] or master != project:
+                raise ValueError("Master and project publication copies must match the pinned bytes.")
         source = "json" if path.startswith(("ingestion/json/", "structured/json/")) else "excel"
         files.append({
             "path": path, "source": source, "sha256": entry["sha256"],
@@ -236,14 +239,18 @@ class _NoRedirects(HTTPRedirectHandler):
 class StorageWriter:
     """Operator transport; never used as an end-user calculator source reader."""
 
-    def __init__(self, config: dict, session):
+    def __init__(self, config: dict, session, *, read_only: bool = False):
         self.config, self.session = config, session
-        self.roots = owned_roots(config)
+        roots = owned_roots(config)
+        self.read_only = read_only
+        self.roots = (config["project_prefix"],) if read_only else roots
         self.opener = build_opener(ProxyHandler({}), _NoRedirects())
 
     def request(self, method: str, path: str, *, dfs: bool = True, query=None,
                 body: bytes | None = None, headers=None):
         relative_path(path)
+        if self.read_only and method not in {"GET", "HEAD"}:
+            raise ValueError("Consume-existing transport permits only project-version reads; use admin publish separately.")
         if method not in {"GET", "HEAD", "PUT", "PATCH"}:
             raise ValueError("Only scoped reads, creation and permission updates are supported; deletion is forbidden.")
         if not any(path == root or path.startswith(root + "/") for root in self.roots):
@@ -328,6 +335,27 @@ class StorageWriter:
 
     def read(self, path: str) -> bytes:
         return self.request("GET", path, dfs=False)[0]
+
+
+def consume_existing(config: dict, store) -> dict:
+    """Verify prepublished project copies without touching master, directories or ACLs."""
+    plan = publication_plan(config, verify_local=False)
+    for item in plan["files"]:
+        try:
+            raw = store.read(item["project"])
+        except StorageError as error:
+            if error.status != 404:
+                raise
+            raise ValueError(f"Missing prepublished project file: {item['project']}. Ask an approved ingestion "
+                             "operator to review `plan` and run `publish --apply`; no publication was attempted.") from None
+        if digest(raw) != item["sha256"]:
+            raise ValueError(f"Prepublished project file differs from its approved SHA-256: {item['project']}.")
+    return {
+        "owner": config["owner"], "dataset": config["dataset"], "version": config["version"],
+        "state": "copied-not-indexed", "files": plan["files"], "mutations": False,
+        "verified_publication": False, "complete_acl_acceptance": False,
+        "mode": "consume-existing",
+    }
 
 
 def publish(config: dict, store, *, apply: bool = False, single_user_preview: bool = False,
