@@ -211,7 +211,7 @@ class MLRuntime:
         return self._record("predictions_summary", name, summary)
 
     # ---- live tools ---------------------------------------------------------------------
-    def _prepare(self, plan: dict) -> tuple[dict, dict]:
+    def _prepare(self, plan: dict, *, stage_shared: bool = True) -> tuple[dict, dict | None]:
         if self.hosted:
             # The hosted package bundles the reviewed M49 scenario; notebooks belong to the orange checkout.
             result = {"scenario": {"status": "bundled"}, "rollout": factory.write_rollout(self.config, self.location, plan),
@@ -224,6 +224,8 @@ class MLRuntime:
                 "notebook": factory.render_notebook(self.location),
                 "data": factory.synthesize(self.location),
             }
+        if not stage_shared:
+            return result, None
         staged = lake.stage(self.config, self.location, plan["usecases"][CHURN]["data_version"])
         result["staged"] = {"root": staged["root"], "publications": staged["publications"],
                             "files": staged["plan"]["files"], "bytes": staged["plan"]["bytes"]}
@@ -237,8 +239,8 @@ class MLRuntime:
         if name != CHURN:
             raise ValueError("Only the M49 churn use case is created from the template; air-passengers exists.")
         entry = self._entry(name, "create-usecase", paid=False)
-        local, staged = self._prepare(self.plan)
-        receipt = self._publisher(self.config, staged)
+        local, _ = self._prepare(self.plan, stage_shared=False)
+        receipt = lake.consume_existing(self.config, entry, container_client=self.lake_io.client)
         record_publication(self.location.state, entry["data_version"])
         result = {**local, "publication": receipt, "data_version": entry["data_version"],
                   "lake": entry["lake"], "model": entry["model_name"]}
@@ -247,6 +249,22 @@ class MLRuntime:
             "model": entry["model_name"], "data_version": entry["data_version"], "lake": entry["lake"],
             "scenario": local["scenario"]["status"], "notebook": local["notebook"]["notebook"],
             "rows": local["data"].get("rows"), "publication": {key: receipt.get(key) for key in ("written", "reused")}})
+
+    def publish_shared(self, name: str, *, publish_shared: bool = False) -> dict:
+        """Separate ingestion-operator command; never exposed as a hosted/project agent tool."""
+        if self.hosted or publish_shared is not True:
+            raise ApprovalRequired("Shared publication needs the separate approved publish-shared command; "
+                                   "it is unavailable to hosted agents.")
+        entry = self._entry(name, "publish-shared", paid=False)
+        if name != CHURN:
+            raise ValueError("Shared publication is limited to the approved M49 synthetic release.")
+        _, staged = self._prepare(self.plan)
+        if [item["key"] for item in staged["plan"]["publications"]] != entry["shared_publication_roots"]:
+            raise ValueError("Staged shared publication paths differ from the approved plan.")
+        receipt = self._publisher(self.config, staged)
+        record_publication(self.location.state, entry["data_version"])
+        lake.record(self.location, f"{name}-publish-{entry['data_version']}.json", redact(receipt))
+        return self._record("publish_shared", name, receipt)
 
     def _running(self, operation: str, name: str, run_dir, error: TimeoutError, **extra) -> dict:
         """A bounded hosted wait ended before Azure ML finished; receipts make the next call resume."""
@@ -262,8 +280,8 @@ class MLRuntime:
             raise ValueError("start_training creates the first M49 model; use start_retraining for air-passengers.")
         entry = self._entry(name, "train")
         if entry["data_version"] not in published_versions(self.location.state):
-            raise ValueError(f"Create the use case first: synthetic data version {entry['data_version']} is not "
-                             "published to the shared lake yet (create_usecase_from_template).")
+            raise ValueError(f"Create the use case first: prepublished synthetic data version {entry['data_version']} "
+                             "has not been verified by this project (create_usecase_from_template).")
         project = self._project(name)
         rollout = esml.build_rollout(project, self.location, name)
         try:

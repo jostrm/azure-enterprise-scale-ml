@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "roots": {
+    "00-install-prereqs": "Administrator-only installer; offline prerequisite notebook, no automatic elevation.",
+    "10-azure-function": "Two Function templates; local checks/tests, not invented HTTP servers.",
+    "20-agent-foundry": "Current Responses/Fabric scripts; retired examples and imported agent definitions excluded.",
+    "30-machine-learning": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory.",
+    "40-agent-factory": "Shared operator, application, hosted framework leaves and dedicated CLIs.",
+    "50-ml-model-factory": "Canonical catalog determines supported serving/task/technology leaves."
+  },
+  "entries": [
+    {
+      "id": "storage-function",
+      "path": "10-azure-function/11_func_read_from_storage",
+      "title": "Storage Azure Function",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": [
+        "function-health"
+      ],
+      "cloud": false,
+      "evidence": [
+        "function_app.py",
+        "host.json",
+        "azure_func.py"
+      ],
+      "notes": "Run invokes the existing health_check Python Function in-process, offline (not a server or a blob read). Function Core Tools v4 is a separate prerequisite. The standalone azure_func.py contains placeholders and downloads data; review it manually. No managed Start: Core Tools launches workers and is not a single owned loopback process. Deployment is not local execution.",
+      "python": "3.13",
+      "config": "local.settings.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ]
+    },
+    {
+      "id": "lifecycle-function",
+      "path": "10-azure-function/12_func_aifactory_lifecycle",
+      "title": "Lifecycle Azure Function",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": null,
+      "cloud": false,
+      "evidence": [
+        "function_app.py",
+        "host.json"
+      ],
+      "notes": "Test runs the existing offline service/adapter tests. Live Function routes can mutate infrastructure; use the documented approved L1/L2 flow. No managed Start because Core Tools owns a worker tree.",
+      "python": "3.13",
+      "config": "local.settings.example.json",
+      "tests": [
+        "-m",
+        "pytest",
+        "-q",
+        "tests"
+      ],
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Test"
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "path": "30-machine-learning",
+      "reason": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory."
+    },
+    {
+      "path": "20-agent-foundry/_legacy",
+      "reason": "Retired classic Assistants examples; preserved as teaching source, not a supported runnable quickstart."
+    },
+    {
+      "path": "20-agent-foundry/multi-agent",
+      "reason": "Imported create_agent definitions only; no standalone execution entrypoint."
+    },
+    {
+      "path": "40-agent-factory/40-aifactory-agent-v2",
+      "reason": "Explicit README-only placeholder; use the implemented sibling."
+    },
+    {
+      "path": "data",
+      "reason": "Source data, not an application."
+    },
+    {
+      "path": "**/images, **/data, **/tests, **/infra, **/config, **/scripts",
+      "reason": "Assets, tests, infrastructure and implementation helpers belong to their owning template; not independent runnable leaves."
+    },
+    {
+      "path": "40-agent-factory/agent_factory",
+      "reason": "Shared operator package, covered by the 40-agent-factory entry."
+    },
+    {
+      "path": "50-ml-model-factory/accelerator, ml-environment, user-config",
+      "reason": "Shared engine, environments, configuration and teaching helpers; covered by model-factory root and catalog leaves."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/notebook",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/azureml-pipeline-with-automl-step",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    }
+  ]
+}

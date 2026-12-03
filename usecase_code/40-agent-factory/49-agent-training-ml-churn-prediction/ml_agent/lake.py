@@ -1,7 +1,10 @@
 """Shared-lake publication and create-only inference IO through the esml-v2 contracts."""
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 from .configuration import read_json, write_json
@@ -53,6 +56,51 @@ def publish(config: dict, staged: dict, *, credential_factory=credential) -> dic
     if f"{target.scheme}://{target.netloc}" != lake["account_url"] or target.path.strip("/") != lake["container"]:
         raise ValueError("Staged publication targets a different storage account or container")
     return publish_plan(Path(staged["root"]), staged["plan"], credential=credential_factory(config))
+
+
+def consume_existing(config: dict, entry: dict, *, container_client) -> dict:
+    """Read the exact prepublished project release; never create locks, blobs or shared blueprints."""
+    from azure.core.exceptions import ResourceNotFoundError
+    from azure_esml.domain_layer.shared_lake import SharedLake
+
+    layout = SharedLake(config["aifactory"], config["environment"], config["shared_lake"]["prefix"])
+    project = f"{config['project_number']:03d}"
+    root = layout.project(project, CHURN, entry["data_version"])
+    if entry["lake"]["project_in"] != root + "/in":
+        raise ValueError("Prepublished input must match the approved project/environment/dataset/version.")
+
+    def read(path):
+        try:
+            return container_client.download_blob(path).readall()
+        except ResourceNotFoundError:
+            raise ValueError(f"Missing prepublished resource: {path}. Ask an approved ingestion operator to run "
+                             "`plan --publish-shared`, review its exact paths, then `publish-shared` with that "
+                             "approved plan and --apply. No shared writes or identity fallback were attempted.") from None
+
+    marker_path = root + "/_SUCCESS.json"
+    marker = read(marker_path)
+    manifest = json.loads(marker)
+    expected = {"schema": "ml-model-factory-publication/v1", "state": "committed", "kind": "shared-project",
+                "project": project, "dataset": CHURN, "version": entry["data_version"],
+                "environment": config["environment"], "aifactory": config["aifactory"]}
+    if not isinstance(manifest, dict) or any(manifest.get(key) != value for key, value in expected.items()):
+        raise ValueError(f"Prepublished project manifest differs from the approved release: {marker_path}")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not 1 <= len(files) <= 1000 or "in/" + DATA_FILE not in files:
+        raise ValueError("Prepublished project manifest lacks its bounded training input inventory.")
+    for name, digest in files.items():
+        if (not isinstance(name, str) or any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part)
+                                            or ".." in part for part in name.split("/"))
+                or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise ValueError("Prepublished project inventory has an unsafe path or missing SHA-256.")
+    for name, digest in files.items():
+        if hashlib.sha256(read(root + "/" + name)).hexdigest() != digest:
+            raise ValueError(f"Prepublished project content differs from its manifest: {root}/{name}")
+    if read(marker_path) != marker:
+        raise ValueError("Prepublished project manifest changed during verification; no state was accepted.")
+    return {"state": "consumed-existing", "written": 0, "reused": len(files) + 1,
+            "project_root": root, "manifest_sha256": hashlib.sha256(marker).hexdigest(),
+            "shared_writes": False}
 
 
 class LakeIO:

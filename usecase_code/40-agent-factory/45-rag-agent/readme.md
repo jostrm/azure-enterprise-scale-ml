@@ -29,7 +29,7 @@ to model training. This example adds the retrieval integration, not a lake renam
 Explicit source binding + SHA-256 pin
   -> operator validates source bytes, schema, manifest and approved project audience
   -> existing ADF copies exactly that file using the project UAMI
-  -> separate, source-versioned retrieval folder in the selected storage profile
+  -> separate, source-versioned retrieval folder in project data storage
   -> operator verifies copied bytes against the original SHA-256
   -> Search system identity privately indexes only that retrieval folder
   -> verify every indexed document's count, text hash and mapped provenance
@@ -48,7 +48,7 @@ Pointing it at a whole source snapshot could include `chunks/` or other
 non-source records. The isolated retrieval copy avoids that ambiguity:
 
 ```text
-Selected account / selected private container
+Project staging account / reviewed private staging container
   sources/<full-binding-fingerprint>/knowledge/items.jsonl  # shared-lake-jsonl format
   sources/<full-binding-fingerprint>/knowledge/items.json   # knowledge-json-array format
 ```
@@ -60,8 +60,8 @@ are not overwritten. A changed source hash creates a new binding/index namespace
 
 ### Current storage-profile behavior
 
-With root `use_common_datalake_storage` explicitly set, **both the source and
-retrieval copy use that profile's account and container**:
+The root `use_common_datalake_storage` selects the **read-only source**, not
+permission to write the Common lake:
 
 - `true`: configured common resource-group storage (default container `lake3`);
 - `false`: configured project data storage (default container `agent-factory`).
@@ -73,11 +73,27 @@ in either explicit profile, subject to its path, schema, audience and hash check
 The selected private container must already exist. ADF, Search and Foundry
 identities remain project-scoped; profile selection grants no roles.
 
+When the source profile is Common, each binding must also specify
+`staging_storage_account_resource_id` and `staging_container`: an existing private
+**project resource-group data account and container** in the same subscription.
+There is no discovery fallback to the source account and no Common-lake staging
+mode. For a project source, staging defaults to its project profile; these fields
+can explicitly select a separate project data account/container.
+
+```json
+"staging_storage_account_resource_id": "/subscriptions/<subscription>/resourceGroups/<project-rg>/providers/Microsoft.Storage/storageAccounts/<project-data-account>",
+"staging_container": "agent-factory"
+```
+
+The staging selection is pinned into the binding fingerprint, ADF sink,
+destination hash verification, Search data source/private-link checks and output
+journals. Changing it requires fresh materialization/indexing; old Common staging
+is neither reused nor deleted.
+
 Only **legacy configuration with the flag omitted** couples `common` to
 `shared-lake-jsonl` and `project` to `knowledge-json-array`, and stages into
 project `2001` storage/container `agent-factory-rag`. That legacy path can create
-its owned private destination container. Older project-materialization notes
-and the reference paths below do not override the current explicit profile.
+its owned private destination container.
 In all modes the source blob is read-only; materialization writes a separate
 `sources/<binding-fingerprint>/knowledge/` prefix, never the original source.
 See the root [storage selection](../readme.md#one-storage-selection-for-every-example).
@@ -153,9 +169,11 @@ publication and is not accepted by these adapters.
   storage must already be private HNS storage without anonymous access.
 - ADF must already use the project UAMI through `ls_cred_project_uami` and managed
   VNet `AutoResolveIntegrationRuntime`. The UAMI needs source read access and
-  Storage Blob Data Contributor on the selected destination container; the
-  workflow grants no write roles. Search's existing system identity needs
-  Storage Blob Data Reader there. Foundry's project identity separately needs
+  write/read access only on the project staging container/subtree; the
+  workflow grants no write roles. Search's existing system identity separately needs
+  read/list access there. The conditional source-reader assignment for ADF's UAMI
+  does **not** authorize Search. Never grant whole-Common-lake write/read roles
+  to work around a missing staging configuration. Foundry's project identity separately needs
   Search Index Data Reader and a private runtime path to Search.
 - The existing Search Blob shared private link to the **selected destination
   account** must be Approved/Succeeded. Existing ADF Blob links must reach both

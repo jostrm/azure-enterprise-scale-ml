@@ -118,6 +118,31 @@ def test_ai_only_read_access_environment_boundary_idempotence(monkeypatch):
     assert lake.writes == []
 
 
+def test_reviewed_compute_reader_gets_only_environment_read_acls(monkeypatch):
+    lake, _, cli = harness(monkeypatch)
+    value = manifest()
+    reader = "55555555-5555-5555-5555-555555555555"
+    value["_project_data"] = {"runtimes": [{"source_read": True, "principal_id": reader}]}
+    MODULE.provision_lake(value, GROUPS, True, cli)
+    assert f"user:{reader}:--x" in lake.values[""]
+    assert f"user:{reader}:r-x" in lake.values[LEAF]
+    assert f"default:user:{reader}:r-x" in lake.values[LEAF]
+    assert f"user:{reader}:r--" in lake.values[LEAF + "/data.txt"]
+    assert reader not in lake.values["mlops/v1/projects/project002"]
+    lake.writes.clear()
+    MODULE.provision_lake(value, GROUPS, True, cli)
+    assert lake.writes == []
+
+
+def test_source_reader_cannot_be_a_trusted_source_writer(monkeypatch):
+    lake, _, cli = harness(monkeypatch)
+    value = manifest()
+    value["_project_data"] = {"runtimes": [{"source_read": True, "principal_id": ADMIN}]}
+    with pytest.raises(ValueError, match="reader|trusted"):
+        MODULE.provision_lake(value, GROUPS, True, cli)
+    assert not lake.writes
+
+
 def test_new_paths_are_created_private_before_persona_acls(monkeypatch):
     lake, _, cli = harness(monkeypatch)
     lake.values = {"": "user::rwx,group::r-x,other::---"}

@@ -26,14 +26,15 @@ READER_ROLE = "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1"
 
 
 def destination(source: RagSource) -> dict:
-    validate_target(source.target)
-    container = source.target.resolve_container(legacy=CONTAINER)
+    target = source.staging_target()
+    validate_target(target)
+    container = target.resolve_container(legacy=CONTAINER)
     folder = f"sources/{source.binding_fingerprint}/knowledge"
     path = f"{folder}/items.{'jsonl' if source.format == 'shared-lake-jsonl' else 'json'}"
-    return {"storage_id": source.target.storage_id, "storage_name": source.target.storage_name,
-            "storage_resource_group": source.target.storage_resource_group or source.target.resource_group,
+    return {"storage_id": target.storage_id, "storage_name": target.storage_name,
+            "storage_resource_group": target.storage_resource_group or target.resource_group,
             "container": container, "blob_path": path, "query": folder + "/",
-            "blob_url": f"https://{source.target.storage_name}.blob.core.windows.net/{container}/{path}"}
+            "blob_url": f"https://{target.storage_name}.blob.core.windows.net/{container}/{path}"}
 
 
 def definitions(source: RagSource, factory_name: str) -> dict:
@@ -172,11 +173,12 @@ def _reader(session, target, source, principal, grant):
 
 def _artifacts(session, source, bodies, apply):
     factory = bodies["factory_id"]
-    resources = [(f"{source.target.storage_id}/blobServices/default/containers/{source.target.resolve_container(legacy=CONTAINER)}", {
+    staging = source.staging_target()
+    resources = [(f"{staging.storage_id}/blobServices/default/containers/{staging.resolve_container(legacy=CONTAINER)}", {
         "properties": {"publicAccess": "None", "metadata": {"owner": OWNER}},
     }, adf.STORAGE_API)]
-    if source.target.use_common_datalake_storage is not None:
-        adf._selected_container(session, source.target, legacy=CONTAINER, owner=OWNER)
+    if staging.use_common_datalake_storage is not None:
+        adf._selected_container(session, staging, legacy=CONTAINER, owner=OWNER)
         resources = []
     for kind, key in (("linkedservices", "linked_services"), ("datasets", "datasets")):
         resources.extend((f"{factory}/{kind}/{name}", body, adf.ADF_API) for name, body in bodies[key].items())
@@ -219,7 +221,8 @@ def configure_materialization(session, target, source, factory_name, *, apply=Fa
     """Plan by default. Applying creates metadata only, never starts a copy."""
     _validate(session, target, source)
     bodies = definitions(source, factory_name)
-    adf._preflight(session, target, bodies)
+    staging = source.staging_target()
+    adf._preflight(session, staging, bodies)
     identity = session.arm("GET", target.identity_id, api_version="2023-01-31").get("properties", {})
     principal = str(UUID(identity["principalId"]))
     if identity.get("clientId", "").lower() != target.identity_client_id.lower():
@@ -232,8 +235,8 @@ def configure_materialization(session, target, source, factory_name, *, apply=Fa
     reader = (_reader(session, target, source, principal, apply and grant_read) if source.location == "common"
               else {"verified": None, "status": "existing-project-role-required"})
     link = _link(session, bodies["factory_id"], source.storage_id, source.location, apply)
-    sink_link = link if source.storage_id.lower() == target.storage_id.lower() else _link(
-        session, bodies["factory_id"], target.storage_id, "common" if target.use_common_datalake_storage else "project",
+    sink_link = link if source.storage_id.lower() == staging.storage_id.lower() else _link(
+        session, bodies["factory_id"], staging.storage_id, "project",
     )
     prerequisites = []
     for label, endpoint in (("source", link), ("destination", sink_link)):
@@ -242,7 +245,7 @@ def configure_materialization(session, target, source, factory_name, *, apply=Fa
             prerequisites.append(f"Exact ADF {label} Blob endpoint must be Approved/Succeeded.")
     if source.location == "common" and not reader["verified"]:
         prerequisites.append("Explicitly grant the project UAMI the conditional common pinned-blob reader role.")
-    storage = target.storage_summary(legacy=CONTAINER)
+    storage = staging.storage_summary(legacy=CONTAINER)
     missing = _artifacts(session, source, bodies, apply)
     if missing:
         prerequisites.append("Apply the missing owned materialization definitions.")
@@ -257,8 +260,8 @@ def configure_materialization(session, target, source, factory_name, *, apply=Fa
         "prerequisites": prerequisites, "project_identity_id": target.identity_id,
         "storage": storage,
         "required_storage_permissions": [
-            f"Project UAMI needs Storage Blob Data Contributor on {target.storage_id}/blobServices/default/containers/{storage['container']}; no write roles are granted automatically.",
-            f"Search system-assigned MI needs Storage Blob Data Reader on {target.storage_id}/blobServices/default/containers/{storage['container']}.",
+            f"Project UAMI needs write/read access on staging {bodies['destination']['blob_url']}; scope grants to this project container/subtree. No write roles are granted automatically.",
+            f"Search system-assigned MI separately needs read/list access on {bodies['destination']['blob_url']}; the ADF UAMI reader assignment does not authorize Search.",
         ],
         "project_identity_principal_id": principal, "reader_permission": reader,
         "private_endpoints": [link, sink_link], "pending_storage_connections": pending, "content_verified": False,
@@ -285,7 +288,7 @@ def approve_materialization_link(session, target, source, factory_name, connecti
             or current["properties"].get("privateEndpoint", {}).get("id", "").lower() != endpoint.lower()):
         raise RuntimeError("The exact selected connection is not Approved with its expected requester.")
     return {"connection_id": connection_id, "private_endpoint_id": endpoint, "status": "Approved",
-            "storage": target.storage_summary(legacy=CONTAINER)}
+            "storage": source.staging_target().storage_summary(legacy=CONTAINER)}
 
 
 def start_materialization(session, target, source, factory_name):
@@ -308,7 +311,7 @@ def verify_destination(session, target, source):
     if not raw or len(raw) > MAX_BYTES or sha256(raw) != source.sha256:
         raise ValueError("Materialized bytes are empty, oversized or differ from the approved source SHA-256.")
     return {"destination": dest, "binding_fingerprint": source.binding_fingerprint,
-            "storage": target.storage_summary(legacy=CONTAINER),
+            "storage": source.staging_target().storage_summary(legacy=CONTAINER),
             "source": source.as_dict(), "target": target.to_dict(),
             "bytes": len(raw), "sha256": source.sha256, "content_verified": True}
 

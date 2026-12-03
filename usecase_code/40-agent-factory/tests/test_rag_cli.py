@@ -1,4 +1,5 @@
 import importlib.util
+from dataclasses import replace
 from contextlib import contextmanager
 import json
 from pathlib import Path
@@ -59,6 +60,31 @@ class RagCliTests(unittest.TestCase):
         self.assertNotIn("microsoft_docs", spec)
         self.assertEqual(source.binding_fingerprint, spec["metadata"]["aifactory.rag_binding"])
         self.assertEqual(source.source_key, spec["metadata"]["aifactory.rag_source_key"])
+
+    def test_deploy_knowledge_storage_guard_follows_indexed_document_url(self):
+        from tests.test_rag_staging_permissions import common_selected
+        from tests.test_rag_materialization import target
+        shared, _ = common_selected(staging_storage_account_resource_id=target().storage_id,
+                                    staging_container="agent-factory")
+        array = replace(shared, format="knowledge-json-array", blob_path="docs/knowledge/items.json",
+                        manifest_path="", manifest_sha256="")
+        for source in (shared, array):
+            expected_target = source.staging_target() if source.format == "shared-lake-jsonl" else source.target
+
+            def configure(session, actual_target, **_):
+                self.assertEqual(actual_target, expected_target)
+                raise RuntimeError("knowledge storage checked")
+
+            with self.subTest(format=source.format), \
+                    patch.object(rag, "load_selection", return_value=({}, source.config, {})), \
+                    patch.object(rag, "discover", return_value=source.target), \
+                    patch.object(rag, "AzureSession"), \
+                    patch.object(rag.RagSource, "from_binding", return_value=source), \
+                    patch.object(rag, "validated_documents", return_value=[{"topic": "approved"}]), \
+                    patch.object(rag, "poll_indexing"), patch.object(rag, "verify_indexed"), \
+                    patch.object(rag, "configure_knowledge", side_effect=configure):
+                with self.assertRaisesRegex(RuntimeError, "knowledge storage checked"):
+                    rag.run(self.args("deploy", "--apply"))
 
     def test_live_retrieval_drift_stops_ask_before_model_call(self):
         source, _ = knowledge()

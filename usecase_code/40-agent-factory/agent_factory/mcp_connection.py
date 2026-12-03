@@ -186,7 +186,8 @@ def _role_assignments(session: AzureSession, target: Target, principal: str) -> 
             if exc.status == 403:
                 raise RuntimeError(
                     "Subscription/inherited role-assignment audit was denied. Obtain "
-                    "Microsoft.Authorization/roleAssignments/read at subscription scope; "
+                    "Microsoft.Authorization/roleAssignments/read at subscription scope, or select an "
+                    "approved isolated auditor with --subscription-audit-config; "
                     "a resource-group-only query cannot prove the hosting identity is restricted."
                 ) from exc
             raise
@@ -202,7 +203,8 @@ def _role_assignments(session: AzureSession, target: Target, principal: str) -> 
     return assignments
 
 
-def _verify_reader(session: AzureSession, target: Target, app_id: str, principal: str) -> None:
+def _verify_reader(session: AzureSession, target: Target, app_id: str, principal: str,
+                   audit_session: AzureSession | None = None) -> None:
     role_id = f"/subscriptions/{target.subscription_id}/providers/Microsoft.Authorization/roleDefinitions/{READER_ROLE}"
     assignment_name = str(uuid5(_ARM_GUID_NAMESPACE, "-".join((target.group_id, app_id, role_id))))
     assignment_id = f"{target.group_id}/providers/Microsoft.Authorization/roleAssignments/{assignment_name}"
@@ -210,7 +212,7 @@ def _verify_reader(session: AzureSession, target: Target, app_id: str, principal
         "principalId": principal, "roleDefinitionId": role_id,
         "scope": target.group_id, "principalType": "ServicePrincipal",
     }
-    assignments = _role_assignments(session, target, principal)
+    assignments = _role_assignments(audit_session if audit_session is not None else session, target, principal)
     if len(assignments) != 1:
         raise RuntimeError("Hosting identity must have exactly one project-RG Reader assignment, with no extra permissions.")
     assignment = _arm_read(session, assignment_id, ROLE_API)
@@ -293,6 +295,7 @@ def _verify_connection(current: dict, expected: dict) -> None:
 
 def configure_mcp_connection(
     session: AzureSession, target: Target, plan: dict, identity: dict, *, apply: bool = False,
+    audit_session: AzureSession | None = None,
 ) -> dict:
     """Read-only verification, then optionally create a missing project connection.
 
@@ -303,6 +306,8 @@ def configure_mcp_connection(
         raise ValueError("apply must be an explicit boolean.")
     plan = validate_mcp_plan(target, plan)
     _session_target(session, target)
+    if audit_session is not None:
+        _session_target(audit_session, target)
     build_mcp_parameters(target, plan, identity, central_dns_zone_by_policy_in_hub=True)
     project = _arm_read(session, target.project_id, "2025-06-01")
     caller = project.get("identity") or {}
@@ -326,7 +331,7 @@ def configure_mcp_connection(
         raise RuntimeError("Azure MCP environment must be internal, public access Disabled, on the exact ACA subnet.")
     principal = _verify_app(app, environment_id, target, plan, identity)
     _verify_private_endpoint(endpoint, environment_id, plan)
-    _verify_reader(session, target, app_id, principal)
+    _verify_reader(session, target, app_id, principal, audit_session)
     url = _canonical_url(app, environment, target, plan)
     connection_id = f"{target.project_id}/connections/{CONNECTION_NAME}"
     body = _connection_body(target, url, identity)

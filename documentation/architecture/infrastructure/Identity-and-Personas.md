@@ -24,6 +24,11 @@ sources:
   - environment_setup/aifactory/bicep/esml-project/22-main.bicep
   - environment_setup/aifactory/bicep/esml-genai-1/08b-rbac-common-rg.bicep
   - environment_setup/aifactory/bicep/modules/commonRGRbac.bicep
+  - environment_setup/aifactory/bicep/personas/project_data.py
+  - usecase_code/40-agent-factory/agent_factory/rag_sources.py
+  - usecase_code/40-agent-factory/agent_factory/subscription_audit.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/deploy.py
+  - usecase_code/50-ml-model-factory/accelerator/src/ml_model_factory/storage_selection.py
 tests:
   - environment_setup/unit-tests/test-bicep/unit/test_persona_policy.py
   - environment_setup/unit-tests/test-bicep/unit/test_persona_lake.py
@@ -36,6 +41,10 @@ tests:
   - environment_setup/unit-tests/test-bicep/unit/test_admin_object_ids.py
   - environment_setup/unit-tests/test-bicep/unit/test_key_vault_security_defaults.py
   - environment_setup/unit-tests/test-bicep/unit/test_common_acr_access.py
+  - environment_setup/unit-tests/test-bicep/unit/test_persona_project_data.py
+  - usecase_code/40-agent-factory/tests/test_subscription_audit.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_deployment_modes.py
+  - usecase_code/50-ml-model-factory/accelerator/tests/test_project_outputs.py
 graph_symbols:
   - bootstrap/lib/registered_personas.py
 reviewed_source: '3e9102ee + working tree; observed 2026-10-07; Key Vault principals 427b850f + working tree, 2026-10-20; admin object IDs 32458a63 + working tree, 2026-10-20; GitHub federation subject 98711370 + working tree, 2026-10-22; Key Vault RBAC and secret expiry 3f0711f0 + working tree, 2026-10-23'
@@ -213,6 +222,46 @@ Existing deployments need the updated project pipeline (GenAI task
 `101-rbac-common-rg`, or the classic project deployment) rerun, followed by RBAC
 propagation and a credential refresh. This is a source contract, not evidence that
 any live registry or user has received the grants.
+
+## Use-case data and deployment boundaries
+
+Observed in source, 2026-12-03: project management access is not permission to
+upload blobs, write Common source data, assign roles or audit a subscription.
+The use-case workflows separate these operations instead of expanding project
+personas to Common-lake Contributor or access administrator.
+
+- Persona `project_data` selects exact project upload/output containers and AML
+  workspaces. AML upload authorization covers the actual default Blob datastore
+  and `workspaceblobstore`, not an assumed `LocalUpload` directory. Application
+  source-bundle uploads need their configured container included explicitly.
+- ML `output_storage` separates writable artifacts/checkpoints from the selected
+  read-only input source. `groups-v1` requires explicit project output and artifact
+  bindings, the actual managed identity, credentialless datastores and matching
+  compute attachment. Optional source access remains read-only; the trusted
+  source-writer attachment guard is retained.
+- RAG ingestion from Common storage requires an explicit project-storage staging
+  binding. The staging account/container, ADF writes and Search reads must refer
+  to the same project resource. Common source selection is not permission to
+  write arbitrary Common `sources/` paths.
+- Examples 48/49 distinguish consumption of approved, already-published project
+  data from shared/master publication. Publication is an explicit approved
+  ingestion/administrator operation, not a hosted agent tool or routine update.
+- Private application and MCP deployment retain the legacy full mode and expose
+  privileged `bootstrap` separately from `update`. Updates verify preattached
+  identities and existing grants, then update application templates without
+  identity attachment or RBAC creation. Owned MCP updates use exact approved
+  registry IDs instead of subscription-wide registry discovery.
+- MCP verification still audits subscription role assignments. An optional
+  approved audit configuration pins tenant, subscription, auditor principal and
+  isolated Azure CLI cache; it changes only the audit credential, not the
+  project's runtime identity. Forbidden audit reads remain failures.
+
+The persona and template READMEs define the concrete approved configuration and
+operator commands. Notebook/local-launcher defaults are offline inspection;
+installation, execution and cloud actions require separate opt-ins. These source
+contracts do not prove deployed grants, private-network reachability or working
+cloud workloads. Existing deployments need their separately approved access
+reconciliation/bootstrap before project users can exercise the live workflows.
 
 ## Intended constraints
 

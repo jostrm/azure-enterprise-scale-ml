@@ -439,8 +439,9 @@ def tool_definitions() -> list[dict]:
                                                         "or score; each at most once."},
                             "fresh_data": {
                                 "type": "boolean",
-                                "description": ("True publishes the next synthetic churn data version (from "
-                                                "scratch); ignored when the churn use case is not selected.")}}}},
+                                "description": ("True selects the next synthetic churn data version, which an "
+                                                "ingestion operator must prepublish; this agent never publishes shared data. "
+                                                "Ignored when the churn use case is not selected.")}}}},
         {"type": "function", "name": "get_approval_status", "strict": True,
          "description": "Show this user's pending plan and the approved plan with its run ids and expiry.",
          "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False}},

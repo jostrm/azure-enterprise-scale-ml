@@ -590,15 +590,26 @@ excluded from protected sales ingestion.
 
 ## Approved cloud execution
 
+The normal project workflow **consumes an existing publication**. An ingestion
+operator separately reviews `plan` and runs `publish --apply` using their own
+approved identity only when a release must be created. That publication may write
+the exact master/project car-sales roots above; routine project execution must
+not receive master-lake write permissions or a trusted source-writer identity.
+`consume-existing` reads only the pinned project-version files, verifies their
+SHA-256 values, and saves `publication-copy.json` under the same consumer
+`.agent-factory/<owner>/<version>/` state directory. It does not read master,
+require a local master copy, create directories, modify ACLs or mark indexing/ACL
+acceptance complete. Missing files identify the exact path and the separate
+operator publication command; no privileged fallback is attempted.
+
 Review the exact resource names, paths, identities and billable operations before
 running these commands. Their presence in this README is **not approval to run
 them**. Set `paths_approved` only after review. `--apply` allows changes;
 `--allow-paid` separately allows indexing and inference that may call models.
 
 ```powershell
-& $Python main.py plan --config $Config
 & $Python main.py discover --config $Config --output "$State\preflight.json"
-& $Python main.py publish --config $Config --apply
+& $Python main.py consume-existing --config $Config
 & $Python main.py configure --config $Config --apply --allow-paid
 & $Python main.py ingest --config $Config --apply --allow-paid --timeout-seconds 1800
 & $Python main.py verify --config $Config --output "$State\chunk-evidence"
@@ -609,6 +620,15 @@ them**. Set `paths_approved` only after review. `--apply` allows changes;
   --oracle "$Data\evaluation\expected.json" `
   --restricted-profile "$State\auth\restricted" --output "$State\live-evaluation.json"
 ```
+
+For a new release only, the approved ingestion operator runs
+`main.py plan --config $Config` (requires the local master/project payloads),
+then `main.py publish --config $Config --apply` after reviewing the exact plan and
+ACL preflight. The ordinary caller returns to `consume-existing` and subsequent
+Search operations with project-scoped permissions. Search's system identity
+still requires source read/traversal and native ACL indexing prerequisites; the
+operator's successful read does not prove Search can read. No blanket lake
+grant is performed or required by consumption.
 
 Creating an indexer can start indexing straight away. That is why `configure`
 requires paid-call approval and waits for completion. Use `ingest` to run a

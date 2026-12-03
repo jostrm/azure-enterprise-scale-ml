@@ -7,7 +7,7 @@ from sales_demo.deployment import (
     publication_plan, publish, broad_data_roles, missing_private_links, role_allows,
     owned_roots, StorageWriter, StorageError,
 )
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class DeploymentTests(unittest.TestCase):
@@ -89,6 +89,37 @@ class DeploymentTests(unittest.TestCase):
     def test_writes_require_apply(self):
         with self.assertRaises(ValueError):
             publish(self.config, object(), apply=False)
+
+    def test_consume_existing_reads_only_project_files_without_local_master(self):
+        from sales_demo.deployment import consume_existing
+        store = Mock()
+        store.read.return_value = b"synthetic"
+        next((self.root / "master").rglob("*.json")).unlink()
+        result = consume_existing(self.config, store)
+        self.assertFalse(result["mutations"])
+        self.assertEqual(result["state"], "copied-not-indexed")
+        self.assertEqual([call.args[0] for call in store.read.call_args_list],
+                         [self.config["project_prefix"] + "/" + self.config["publication"]["files"][0]["path"]])
+        self.assertEqual(set(call[0] for call in store.mock_calls), {"read"})
+
+    def test_consume_missing_or_changed_project_copy_never_publishes(self):
+        from sales_demo.deployment import consume_existing
+        for response in (StorageError(404), b"changed"):
+            store = Mock()
+            if isinstance(response, Exception):
+                store.read.side_effect = response
+            else:
+                store.read.return_value = response
+            with self.assertRaisesRegex(ValueError, "publish|differs"):
+                consume_existing(self.config, store)
+            self.assertEqual(set(call[0] for call in store.mock_calls), {"read"})
+
+    def test_consumption_transport_cannot_write_or_read_master(self):
+        store = StorageWriter(self.config, None, read_only=True)
+        with self.assertRaises(ValueError):
+            store.request("PUT", self.config["project_prefix"] + "/data.json")
+        with self.assertRaises(ValueError):
+            store.request("GET", self.config["master_prefix"] + "/data.json")
 
     def test_broad_rbac_accounts_for_custom_wildcards_and_conditions(self):
         definitions = {

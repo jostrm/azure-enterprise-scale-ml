@@ -625,14 +625,45 @@ content and protect its container and deployment permissions.
   --python-version 312 --implementation cp --abi cp312 --only-binary ":all:" `
   -r requirements.lock.txt pip==25.3
 
-# Read-only deployment plan:
+# Privileged bootstrap plan (creates identities, scoped RBAC and app/job attachments):
 .\.venv\Scripts\python.exe deploy.py --config config.local.json `
-  --environment aif-mcp-project001-dev-env
+  --environment aif-mcp-project001-dev-env --mode bootstrap
 
-# Only after approval of the printed scope and grants:
+# Authorized deployment identity only, after approval of the scope and grants:
 .\.venv\Scripts\python.exe deploy.py --config config.local.json `
-  --environment aif-mcp-project001-dev-env --apply
+  --environment aif-mcp-project001-dev-env --mode bootstrap --apply
+
+# Later, using the ordinary project updater's own authorized context:
+.\.venv\Scripts\python.exe deploy.py --config config.local.json `
+  --environment aif-mcp-project001-dev-env --mode update
+.\.venv\Scripts\python.exe deploy.py --config config.local.json `
+  --environment aif-mcp-project001-dev-env --mode update --apply
 ```
+
+`bootstrap` is the explicit privileged initial/full deployment, including the
+refresh job and its separate identity. `full` (also the backwards-compatible
+default) retains that behavior; it is **not** a project-user update path.
+A precreated identity alone is insufficient: full deployment still creates
+role assignments and submits identity attachments.
+
+`update` reads the exact owned app, refresh job and named identities, checks the
+tenant, attached client/principal IDs, internal environment and existing required
+scoped roles, then patches only workload templates, schedule/scale and bundle
+tags. It submits **no** identity, role-assignment or identity-attachment writes,
+never invokes the identity/application/refresh Bicep templates, and verifies the
+persisted update. Use the same `--app-name`, `--identity-name`,
+`--refresh-job-name` and `--refresh-identity-name` overrides used at bootstrap.
+Missing grants/resources or mismatched identities stop the update; they are not
+silently repaired. Enabling voice or changing the approved service targets may
+require an authorized bootstrap to establish their roles first.
+
+The updater still needs workload write and metadata-read permissions, private
+connectivity and **separately approved Blob write access to the configured bundle
+container**. Resource-management rights are not data rights. `groups-v1` managed
+identity/access-administration exclusions remain deliberate; do not grant
+blanket Managed Identity Contributor or RBAC Administrator to make updates work.
+Web Entra registration, ACS prerequisites and consent remain explicit external
+administrative operations. This command never creates those Entra permissions.
 
 Application resources are tagged `managed-by: enterprise-scale-ai-factory-agent`.
 The bootstrap needs Blob-role propagation and private DNS. The startup probe

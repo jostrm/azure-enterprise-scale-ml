@@ -67,6 +67,49 @@ To move to the pipeline-managed app instead, clear the variable and set the imag
 
 ## Rules
 
+### Privileged bootstrap versus routine updates
+
+The existing Python entry point accepts `--mode bootstrap|update|full`.
+`full` remains the backwards-compatible default (including existing pipelines);
+`bootstrap` explicitly names that privileged initial/full provisioning operation.
+It can create the UAMI, attach it, and assign AcrPull/Foundry roles. Run it only
+under the authorized deployment identity, not an ordinary project persona.
+
+With the reviewed pipeline variables exported, from `40-agent-factory`:
+
+```powershell
+# Authorized deployment identity: review, then bootstrap.
+.\.venv\Scripts\python.exe .\45-aifactory-mcp-gateway\deploy.py plan --mode bootstrap
+.\.venv\Scripts\python.exe .\45-aifactory-mcp-gateway\deploy.py apply --mode bootstrap --apply
+
+# Ordinary authorized project updater, after bootstrap and separate Entra approval.
+# Use the existing approved ACR ID, not an image URL (repeat for multiple registries).
+$RegistryId = "/subscriptions/$env:dev_test_prod_sub_id/resourceGroups/<approved-acr-rg>/providers/Microsoft.ContainerRegistry/registries/<approved-acr>"
+.\.venv\Scripts\python.exe .\45-aifactory-mcp-gateway\deploy.py plan --mode update --registry-resource-id $RegistryId
+.\.venv\Scripts\python.exe .\45-aifactory-mcp-gateway\deploy.py apply --mode update --registry-resource-id $RegistryId --apply
+```
+
+Update preflights every enabled resource before writing: owned/existing app and
+UAMI, exact tenant and attachment client/principal IDs, approved private
+environment, existing scoped AcrPull/Foundry grants and unchanged registry/secret
+bindings. It PATCHes the MCP template without resubmitting identity or secrets;
+it never creates identities, role assignments or missing gateways, or repairs
+network bindings. Provider/tool-server updates retain their ownership gates.
+Missing bootstrap/configuration or denied reads fail; explicit update mode does
+not use the pipeline's incomplete-configuration warning-and-skip behavior.
+An adopted external app retains its existing caller-list-only update contract.
+Metadata read on approved shared resources is still required; no broad
+identity/RBAC administration or data access is added to project personas.
+Owned MCP updates require exact `--registry-resource-id` values and read only
+those registries and their assignments, never subscription-wide ACR discovery.
+Library callers use `aifactoryMcpRegistryResourceIds` (comma-separated IDs).
+Each ID must belong to the project subscription and match a configured image
+server. Missing IDs, denied reads or mismatches fail before updates.
+
+The Entra registration and app-role grants below remain separate privileged
+prerequisites. Neither bootstrap nor update silently performs Microsoft Graph
+administration on behalf of the project user.
+
 - **project001 Dev only.** Another project number fails the step; Stage/Prod runs skip it.
 - **Dependencies are validated, never ignored:** the MCP requires `enableContainerApps` and
   `enableAIFoundry` plus digest-pinned `aifactoryMcpImage`/`aifactoryMcpApiImage` and
