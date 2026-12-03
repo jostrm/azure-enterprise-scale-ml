@@ -219,3 +219,16 @@ def test_custom_batch_job_uses_project_output_and_granted_identity(tmp_path):
     assert job["settings"]["default_datastore"] == "azureml:ml_model_factory"
     assert "/datastores/ml_model_factory/" in job["outputs"]["predictions"]["path"]
     assert job["jobs"]["score"]["identity"] == value["job_identity"]
+
+
+def test_batch_without_optional_lake_keeps_project_output_datastore(tmp_path):
+    from ml_model_factory.endpoints import render_serving
+    value = runtime()
+    value.pop("lake")
+    validate_runtime(value)
+    files = render_serving(SCENARIO, value, tmp_path / "batch", kind="batch",
+                           model_name="customers", mode="custom", source=ROOT)
+    job = yaml.safe_load(Path(files["batch_job"]).read_text())
+    assert job["settings"]["default_datastore"] == "azureml:ml_model_factory"
+    assert job["outputs"]["predictions"] == {"type": "uri_folder"}
+    assert job["jobs"]["score"]["identity"] == value["job_identity"]

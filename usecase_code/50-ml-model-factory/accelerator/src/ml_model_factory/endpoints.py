@@ -234,7 +234,7 @@ def _batch_job(output: Path, scenario: dict, runtime: dict, model_uri: str, mode
     destination = output_runtime(runtime)
     if destination.get("datastore"):
         job["settings"]["default_datastore"] = _asset(destination["datastore"])
-    if runtime.get("output_storage"):
+    if runtime.get("output_storage") and destination.get("lake"):
         from .lake import LakeLayout
         layout = LakeLayout.from_config({**destination["lake"], "serving": "batch",
                                          "model_version": "REPLACE_WITH_REGISTERED_VERSION"}, scenario)

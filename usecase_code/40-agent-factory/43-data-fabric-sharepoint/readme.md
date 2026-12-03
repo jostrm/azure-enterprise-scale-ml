@@ -93,9 +93,16 @@ per-user permissions use ADLS ACLs as in
   - Fabric IQ: a published Fabric data agent on a paid F2+ capacity and its
     Foundry project connection; see
     [42-multi-agent-fabric-iq](../42-multi-agent-fabric-iq/readme.md#prerequisites).
-  - Uploaded documents: **Storage Blob Data Contributor** for the uploader on the
-    project data storage account, the `agent-uploads` container, and a knowledge
-    base over it (see above).
+  - Uploaded documents: an **existing project upload container** (for example
+    `agent-uploads`) and blob-write access for the identity selected by
+    `DefaultAzureCredential`. Add that container's exact resource ID to the
+    persona manifest's `project_data.container_resource_ids`; the scoped
+    `project-artifacts` role supports uploads without account-wide Blob Data
+    Contributor, storage keys, ACL changes, or container-create permission.
+    See the [persona manifest schema](../../../environment_setup/aifactory/bicep/personas/readme.md).
+    Container access covers all its blobs; per-user folders are organization,
+    not an authorization boundary. The knowledge base over this container
+    separately needs its Search identity authorized to read it (see above).
 
 ## How to set up the Python environment
 

@@ -37,6 +37,13 @@ class ProjectAzure(Azure):
         super().__init__()
         self.default_account = ACCOUNT
         self.attached = True
+        self.datastores = [{
+            "id": WORKSPACE + "/datastores/workspaceblobstore",
+            "name": "workspaceblobstore",
+            "properties": {"isDefault": True, "datastoreType": "AzureBlob",
+                           "accountName": "projectstore", "containerName": "azureml-blobstore-real"},
+        }]
+        self.datastore_pages = None
         self.resources += [
             {"id": ACCOUNT, "type": "Microsoft.Storage/storageAccounts"},
             {"id": WORKSPACE, "type": "Microsoft.MachineLearningServices/workspaces"},
@@ -57,9 +64,14 @@ class ProjectAzure(Azure):
             return {"id": IDENTITY, "principalId": PRINCIPAL, "clientId": CLIENT}
         if args[:3] == ("ml", "datastore", "list"):
             self.calls.append(args)
-            return [{"name": "workspaceblobstore", "is_default": True, "type": "azure_blob",
+            return [{"name": "workspaceblobstore", "type": "azure_blob",
                      "account_name": self.default_account.rsplit("/", 1)[1],
                      "container_name": "azureml-blobstore-real"}]
+        if args[:3] == ("rest", "--method", "get") and "/datastores?" in args[args.index("--url") + 1]:
+            self.calls.append(args)
+            if self.datastore_pages is not None:
+                return self.datastore_pages.pop(0)
+            return {"value": self.datastores}
         if args[:3] == ("role", "assignment", "create") and args[args.index("--assignee-principal-type") + 1] == "ServicePrincipal":
             rewritten = list(args)
             rewritten[rewritten.index("--assignee-principal-type") + 1] = "Group"
@@ -77,6 +89,42 @@ def test_project_upload_and_actual_aml_default_container_are_discovered():
         CONTAINER, ACCOUNT + "/blobservices/default/containers/azureml-blobstore-real"}
     assert report["runtimes"][0]["principal_id"] == PRINCIPAL
     assert report["runtimes"][0]["client_id"] == CLIENT
+
+
+def test_default_datastore_uses_arm_metadata_and_includes_separate_code_upload_container():
+    from personas.project_data import discover
+    cli = ProjectAzure()
+    cli.datastores[0]["properties"]["isDefault"] = False
+    default = {"id": WORKSPACE + "/datastores/artifacts", "name": "artifacts",
+               "properties": {"isDefault": True, "datastoreType": "AzureBlob",
+                              "accountName": "projectstore", "containerName": "default-uploads"}}
+    cli.datastore_pages = [
+        {"value": cli.datastores,
+         "nextLink": f"https://management.azure.com{WORKSPACE}/datastores?api-version=2024-04-01&$skip=next"},
+        {"value": [default]},
+    ]
+    report = discover(policy.validate_manifest(configured()), cli)
+    assert report["aml_default_containers"][WORKSPACE].endswith("/containers/default-uploads")
+    assert len(report["aml_upload_containers"][WORKSPACE]) == 2
+    assert not any(call[:3] == ("ml", "datastore", "list") for call in cli.calls)
+    assert not cli.datastore_pages
+
+
+@pytest.mark.parametrize("change", ["no-default", "two-defaults", "wrong-workspace", "bad-page"])
+def test_arm_datastore_discovery_rejects_invalid_or_unbound_metadata(change):
+    from personas.project_data import discover
+    cli = ProjectAzure()
+    if change == "no-default":
+        cli.datastores[0]["properties"]["isDefault"] = False
+    elif change == "two-defaults":
+        cli.datastores.append({**deepcopy(cli.datastores[0]), "name": "second",
+                               "id": WORKSPACE + "/datastores/second"})
+    elif change == "wrong-workspace":
+        cli.datastores[0]["id"] = WORKSPACE.replace("/workspaces/ml", "/workspaces/other") + "/datastores/workspaceblobstore"
+    else:
+        cli.datastore_pages = [{"value": [], "nextLink": "https://example.invalid/datastores"}]
+    with pytest.raises(ValueError):
+        discover(policy.validate_manifest(configured()), cli)
 
 
 @pytest.mark.parametrize("change", ["common-container", "wrong-default", "unattached", "trusted-writer"])

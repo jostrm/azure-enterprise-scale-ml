@@ -1,9 +1,12 @@
 # Upload own documents to the project's data storage (uploaded_documents in data-sources.json)
 #
-# Entra ID only (DefaultAzureCredential): no storage keys or SAS. The signed-in identity needs
-# "Storage Blob Data Contributor" on the account, and the private endpoint must be reachable
-# (AI Factory VPN, Bastion or a jumpbox). The Foundry IQ knowledge base whose blob knowledge
-# source points at this container picks the files up on its next indexer run.
+# Entra ID only (DefaultAzureCredential): no storage keys or SAS. The credential's identity
+# needs blob-write access on the existing selected project container, for example via the
+# persona manifest's project_data.container_resource_ids grant (project-artifacts role).
+# Account-wide Blob Data Contributor and container-create permission are not required.
+# The private endpoint must be reachable (AI Factory VPN, Bastion or a jumpbox).
+# The Foundry IQ knowledge base whose blob knowledge source points at this container
+# picks the files up on its next indexer run using its separately authorized Search identity.
 
 import argparse
 from pathlib import Path

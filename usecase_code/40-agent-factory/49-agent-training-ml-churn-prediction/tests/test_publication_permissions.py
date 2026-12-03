@@ -67,6 +67,30 @@ class PublicationPermissionTests(unittest.TestCase):
                             for call in self.client.download_blob.call_args_list))
         self.assertEqual(set(call[0] for call in self.client.mock_calls), {"download_blob"})
 
+    def test_consumer_accepts_authoritative_publisher_manifest(self):
+        from azure_esml.domain_layer.lake_publication import publication_plan
+        from ml_model_factory.lake_flow import finish
+
+        staging = Path(self.directory.name) / "publication"
+        root = self.entry["lake"]["project_in"].removesuffix("/in")
+        release = staging / root
+        payload = release / "in" / DATA_FILE
+        payload.parent.mkdir(parents=True)
+        payload.write_bytes(b"customerID,Churn\nsynthetic-1,No\n")
+        finish(release, {
+            "kind": "shared-project", "project": "001", "environment": "dev", "dataset": CHURN,
+            "version": self.entry["data_version"], "aifactory": self.config["aifactory"],
+        })
+        plan = publication_plan(staging, [root], account_url=self.config["shared_lake"]["account_url"],
+                                container=self.config["shared_lake"]["container"])
+        blobs = {item["blob"]: (staging / item["blob"]).read_bytes()
+                 for item in plan["publications"][0]["files"]}
+        self.client.download_blob.side_effect = lambda name: Mock(readall=lambda: blobs[name])
+        receipt = lake.consume_existing(self.config, self.entry, container_client=self.client)
+        self.assertEqual(receipt["reused"], plan["files"])
+        self.assertFalse(receipt["shared_writes"])
+        self.assertEqual(set(call[0] for call in self.client.mock_calls), {"download_blob"})
+
     def test_consumer_rejects_hash_scope_and_missing_blobs(self):
         root, blobs = self.manifest()
         blobs[root + "/in/" + DATA_FILE] = b"corrupt"
