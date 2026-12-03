@@ -148,13 +148,22 @@ def verify_registry_access(cli, sub, common_scope, registry, humans, workloads, 
                       "--include-inherited", "--subscription", sub)
     if not isinstance(assignments, list):
         raise ValueError("Role discovery must return an array")
+    def role_identity(value):
+        # ARM can canonicalize RG-defined custom roles to subscription-level IDs.
+        match = re.fullmatch(
+            r"/subscriptions/([^/]+)(?:/resourceGroups/[^/]+)?/"
+            r"providers/Microsoft.Authorization/roleDefinitions/([^/]+)", str(value), re.I)
+        if not match:
+            raise ValueError("Invalid role definition ID in access verification")
+        return guid(match[1], "Role subscription"), guid(match[2], "Role definition")
+
     for principal in humans + workloads:
         roles = ["pushRoleId", "readerRoleId"] + (["credentialRoleId"] if principal in humans else [])
         for key in roles:
             allowed = {common_scope.lower()} if key == "pushRoleId" else {registry.lower()}
             if not contract.get(key) or not any(
                 str(a.get("principalId", "")).lower() == principal
-                and str(a.get("roleDefinitionId", "")).lower() == contract[key].lower()
+                and role_identity(a.get("roleDefinitionId", "")) == role_identity(contract[key])
                 and str(a.get("scope", "")).lower() in allowed and not a.get("condition")
                 for a in assignments
             ):
