@@ -3,6 +3,58 @@
 - Using Infra som Enteprise Scale AI Factory, with Dev, Stage, Prod environment. 
 - Leveraging the Enteprrise Scale AI Factory UX; considering "AI Factory" view with MLOps, and DataOps
 
+## The full flow on GitHub Actions (ESML v2 route)
+
+Three workflows take one scenario from a check-in to an approval gate before Prod. They are thin: every step is one
+`esml mlops-*` command of the esml-v2 model lifecycle (`azure_esml.domain_layer.mlops.ModelLifecycle`).
+
+| Workflow | Starts when | What it does |
+|---|---|---|
+| `mlops-setup.yml` | An operator runs it once per environment | Binds the lake datastore, creates the pinned Azure ML environment, publishes the verified data to the lake |
+| `mlops-dev.yml` | A scenario or the selection policy changes on `main`, or manually | Trains in Dev, compares the candidate with the registry's leading version, registers and tags only a winner (`leading=true`), packages the winner and starts Stage |
+| `mlops-stage.yml` | `mlops-dev.yml` registered a new leader | Registers the same artifact in the Stage (test) workspace, smoke tests it, runs the batch scoring pipeline, then waits at the approval gate; an approval promotes the package to Prod |
+
+How the three questions of promotion are answered:
+
+- **Who is the champion?** The registry's version tagged `leading=true`, compared through the evaluation report of
+  the job that trained it. No champion file is kept in the repository. The first model has no champion; the selection
+  policy's `on_no_champion` decides whether it may lead.
+- **How does a model reach another environment?** As a package: the evaluated artifact, a hash per file and its origin.
+  The target workspace registers it as a new version with its own environment tag and `origin_*` tags. A version is
+  never relabeled, and one package registers once. The package travels as a workflow artifact, so the environments
+  need no shared network or registry.
+- **What stops the flow before Prod?** A GitHub environment with required reviewers (`MLOPS_APPROVAL_MODE=environment`)
+  or, on plans without that rule for private repositories, an issue that waits for `/approve` or `/reject` from a
+  named approver (`scripts/approval_gate.py`, the default).
+
+### Install into a consumer repository
+
+```powershell
+python copy_my_subfolders_to_my_grandparent\mlops\03_mlops_2026-09\scripts\install.py --consumer <consumer root> --scenario air-passengers --data <folder with the verified data file and provenance.json>
+```
+
+It copies the workflows and the setup action to `.github`, the approval gate to `mlops\scripts`, the scenario and the
+selection policy to `mlops`, and writes `mlops\config\esml-rollout.<env>.json` and `shared-lake.<env>.json` for dev,
+test and prod. Replace every `REPLACE_` value with the environment's workspace, compute and lake. Existing files are
+kept; `--refresh-workflows` updates only the template's own files.
+
+### Repository variables
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `MLOPS_RUNNER_DEV`, `MLOPS_RUNNER_TEST`, `MLOPS_RUNNER_PROD` | `runs-on` as JSON, for example `["self-hosted","Linux","aifactory-admin-vm"]`. A private workspace and lake need a runner inside that environment's network | `MLOPS_RUNNER`, then `"ubuntu-latest"` |
+| `MLOPS_ESML_REF` | Accelerator ref that holds esml-v2 | `main` |
+| `MLOPS_APPROVAL_MODE` | `environment` or `issue` | `issue` |
+| `MLOPS_APPROVAL_ENVIRONMENT` | Environment with required reviewers (mode `environment`) | `mlops-approval` |
+| `MLOPS_APPROVERS` | Comma-separated GitHub logins (mode `issue`) | The repository owner |
+| `MLOPS_SMOKE_ROWS`, `MLOPS_BATCH_ROWS` | Held-out rows scored in the smoke test and the batch | `3`, `12` |
+
+Each job signs in with the workload identity of its GitHub environment (`Dev`, `Stage`, `Prod`: variables
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, as the AI Factory creates them). That identity needs
+Storage Blob Data Contributor on the lake container; the compute's identity needs it too. The workflows assign no roles.
+
+The sections below describe the earlier single workflow (`ml-factory.yml`, model-factory route), which stays available.
+
 ## Model identity for SDK/CLI v2 registration
 
 The current model-factory registration path requires explicit `aifactory`,
