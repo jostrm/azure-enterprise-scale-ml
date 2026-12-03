@@ -1955,6 +1955,7 @@ class ClosureReads:
 # aif-181 run 2607 (2026-11-28) stopped after all ten project001 deployments because the walk refused it. The older
 # spelling "services" stays accepted so closures recorded with it still compare.
 SEARCH_SERVICE_TYPES = frozenset({"microsoft.search/searchservices", "microsoft.search/services"})
+SEARCH_SHARED_PRIVATE_LINK_TYPES = frozenset(kind + "/sharedprivatelinkresources" for kind in SEARCH_SERVICE_TYPES)
 SEARCH_LINK_TYPES = frozenset(kind + "/sharedprivatelinkresources" for kind in SEARCH_SERVICE_TYPES)
 # Documented ARM children that provider discovery leaves out: (child, api-version) per parent type. They are listed
 # even when the schema omits them; a failed list never means an empty list. aif89 worker 2660 (2026-11-30): the
@@ -2735,15 +2736,21 @@ def project_deletion_policy(document):
 def project_delete_roots(data):
     entries = [*data["resource_groups"], *data["resources"]]
     deleted = {item["id"].lower(): item for item in entries if item["delete"]}
+    # aif-159 Scenario 4 (2026-12-03, run 2757): ARM refuses to delete a Search service, and rolls back the whole
+    # resource group's DELETE, while a shared private link remains (ConflictError LockedSPLResourceFound). Each link is
+    # its own root, deleted before whatever holds it, as the factory deletion's phase 1 does.
+    links = {key for key in deleted if resource_type_from_id(key) in SEARCH_SHARED_PRIVATE_LINK_TYPES}
     roots = {key: item for key, item in deleted.items()
-             if not any(key.startswith(parent + "/") for parent in deleted if parent != key)}
+             if key in links or not any(key.startswith(parent + "/") for parent in deleted if parent != key)}
     plan = []
     for key, item in roots.items():
         references = {ref.lower() for child in entries if child["id"].lower() == key
                       or child["id"].lower().startswith(key + "/") for ref in child.get("depends_on", [])}
-        dependencies = [other for other in roots if other != key
-                        and any(ref == other or ref.startswith(other + "/") for ref in references)]
-        plan.append({**item, "depends_on": dependencies})
+        dependencies = {other for other in roots if other != key and not other.startswith(key + "/")
+                        and any(ref == other or ref.startswith(other + "/") for ref in references)}
+        if key in links:
+            dependencies |= {parent for parent in roots if key.startswith(parent + "/")}
+        plan.append({**item, "depends_on": sorted(dependencies)})
     return deletion_order(plan)
 
 
@@ -3263,8 +3270,9 @@ def delete_project_resources(cloud, locks, document, receipt, persist, sleep=tim
         cloud.arm("DELETE", item["id"], api, allowed=(200, 202, 204),
                   headers={"If-Match": item["etag"]} if item.get("etag") else None)
         wait_absent(cloud, locks, item["id"], api, sleep)
-        affected = [row for row in entries if row["id"].lower() == item["id"].lower()
-                    or row["id"].lower().startswith(item["id"].lower() + "/")]
+        affected = [row for row in entries if row["id"].lower() not in removed
+                    and (row["id"].lower() == item["id"].lower()
+                         or row["id"].lower().startswith(item["id"].lower() + "/"))]
         for row in affected:
             wait_absent(cloud, locks, row["id"], RG_API if RG_ID.fullmatch(row["id"]) else row["api_version"], sleep)
             removed.add(row["id"].lower())
