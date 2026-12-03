@@ -1,0 +1,76 @@
+# Copy beside infra-project-genai.yaml. Uses its existing environment connection
+# and runner variables; never deploys services. See scripts/patch-project-access.txt.
+trigger: none
+pr: none
+
+parameters:
+  - name: environment
+    type: string
+    default: dev
+    values: [dev, stage, test, prod]
+  - name: configFile
+    displayName: Full consumer-relative variables.json
+    type: string
+    default: aifactory/variables.json
+  - name: mode
+    displayName: Plan reads Azure; apply patches access only
+    type: string
+    default: plan
+    values: [plan, apply]
+  - name: runnerSelection
+    type: string
+    default: from-config
+    values: [from-config, microsoft-hosted, self-hosted]
+
+variables:
+  - template: ../variables/variables.yaml
+  - name: accessEnvironment
+    ${{ if eq(parameters.environment, 'stage') }}:
+      value: test
+    ${{ else }}:
+      value: ${{ parameters.environment }}
+  - name: accessServiceConnection
+    ${{ if eq(parameters.environment, 'dev') }}:
+      value: ${{ variables.dev_service_connection }}
+    ${{ elseif eq(parameters.environment, 'prod') }}:
+      value: ${{ variables.prod_service_connection }}
+    ${{ else }}:
+      value: ${{ variables.test_service_connection }}
+
+jobs:
+  - job: PatchProjectAccess
+    timeoutInMinutes: 60
+    pool:
+      ${{ if or(eq(parameters.runnerSelection, 'self-hosted'), and(eq(parameters.runnerSelection, 'from-config'), eq(variables.useSelfHostedBuildAgent, 'true'))) }}:
+        name: ${{ variables.adminVMBuildAgentPool }}
+        ${{ if ne(variables.adminVMBuildAgentName, '') }}:
+          demands:
+            - Agent.Name -equals ${{ variables.adminVMBuildAgentName }}
+        ${{ else }}:
+          demands:
+            - Agent.Name -equals dsvm-cmn-$(admin_locationSuffix)-$(accessEnvironment)$(admin_commonResourceSuffix)
+      ${{ else }}:
+        vmImage: windows-2022
+    steps:
+      - checkout: self
+        submodules: recursive
+        persistCredentials: false
+      - task: AzureCLI@2
+        displayName: Access-only ${{ parameters.mode }}
+        inputs:
+          azureSubscription: ${{ variables.accessServiceConnection }}
+          scriptType: bash
+          scriptLocation: inlineScript
+          addSpnToEnvironment: false
+          visibleAzLogin: false
+          inlineScript: |
+            set -euo pipefail
+            bash azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/patch-project-access.sh \
+              --variables-json "$CONFIG_FILE" --environment "$TARGET_ENVIRONMENT" \
+              --consumer-root . --service-connection "$SERVICE_CONNECTION" --mode "$PATCH_MODE"
+          workingDirectory: $(Build.SourcesDirectory)
+        env:
+          CONFIG_FILE: ${{ parameters.configFile }}
+          TARGET_ENVIRONMENT: ${{ parameters.environment }}
+          SERVICE_CONNECTION: ${{ variables.accessServiceConnection }}
+          PATCH_MODE: ${{ parameters.mode }}
