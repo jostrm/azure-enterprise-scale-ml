@@ -10,6 +10,9 @@ param acrReaderUserObjectIds array = userObjectIds
 @description('All project service principals and managed identities, including principals with existing AcrPush.')
 param acrReaderServicePrincipalIds array = servicePrincipleAndMIArray
 
+@description('Principals with an existing unconditional Reader assignment at the registry, regardless of assignment name.')
+param existingAcrReaderPrincipalIds array = []
+
 // Container Registry (EP, WebApp, Azure Function)
 var acrPushRoleId = '8311e382-0749-4cb8-b61a-304f252e45ec' // SP, user -> RG
 var readerRoleId = 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
@@ -46,7 +49,7 @@ resource acrPushSPCmn 'Microsoft.Authorization/roleAssignments@2022-04-01' = [fo
   scope:resourceGroup()
 }]
 
-resource acrReaderUsers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principalId in acrReaderUserIds: {
+resource acrReaderUsers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principalId in acrReaderUserIds: if (!contains(existingAcrReaderPrincipalIds, principalId)) {
   name: guid(containerRegistry.id, readerRoleId, principalId)
   scope: containerRegistry
   properties: {
@@ -56,7 +59,7 @@ resource acrReaderUsers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
   }
 }]
 
-resource acrReaderIdentities 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principalId in acrReaderIdentityIds: {
+resource acrReaderIdentities 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principalId in acrReaderIdentityIds: if (!contains(existingAcrReaderPrincipalIds, principalId)) {
   name: guid(containerRegistry.id, readerRoleId, principalId)
   scope: containerRegistry
   properties: {
@@ -97,3 +100,10 @@ resource acrCredentialReaderUsers 'Microsoft.Authorization/roleAssignments@2022-
     principalType: useAdGroups ? 'Group' : 'User'
   }
 }]
+
+output registryAccess object = {
+  registryId: containerRegistry.id
+  pushRoleId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPushRoleId)
+  readerRoleId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', readerRoleId)
+  credentialRoleId: empty(acrReaderUserIds) ? '' : acrCredentialReaderRole!.id
+}
