@@ -65,6 +65,30 @@ def test_the_pinned_environment_is_created_once_per_workspace():
         backend.ensure_environment(source, "latest")
 
 
+def test_the_sdk_backend_verifies_the_subscription_without_needing_the_cli_ml_extension(monkeypatch):
+    """A CI runner has az for sign-in but not the ml extension; the SDK route never uses that extension."""
+    from azure_esml.base_layer import azure_ml
+    from azure_esml.base_layer.contracts import WorkspaceTarget
+    target = WorkspaceTarget("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222",
+                             "rg-project", "aml-dev")
+    calls = []
+
+    def run(argv, tenant=target.tenant_id):
+        calls.append(argv[1:3])
+        if argv[1:3] == ["extension", "show"]:
+            raise RuntimeError("the ml extension is not installed")
+        return {"tenantId": tenant, "id": target.subscription_id}
+    monkeypatch.setattr(azure_ml.AzureMLCLIBackend, "_run", staticmethod(run))
+    monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
+    monkeypatch.setattr("azure.ai.ml.MLClient", MagicMock())
+    backend = azure_ml.AzureMLSDKBackend.from_cli(target, subscription_bound=True)
+    assert backend.target == target and calls == [["account", "show"]]
+    monkeypatch.setattr(azure_ml.AzureMLCLIBackend, "_run",
+                        staticmethod(lambda argv: run(argv, tenant="33333333-3333-3333-3333-333333333333")))
+    with pytest.raises(ValueError, match="tenant differs"):
+        azure_ml.AzureMLSDKBackend.from_cli(target, subscription_bound=True)
+
+
 def test_a_download_that_brings_no_files_is_an_error(tmp_path):
     client = MagicMock()
     with pytest.raises(RuntimeError, match="no files"):

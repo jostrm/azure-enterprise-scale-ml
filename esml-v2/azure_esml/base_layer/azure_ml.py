@@ -390,8 +390,9 @@ class AzureMLSDKBackend(MLBackend):
             raise ValueError("subscription_bound must be a boolean")
         if subscription_bound:
             # Validate the subscription's tenant before avoiding CLI's mutually
-            # exclusive --tenant/--subscription token arguments.
-            AzureMLCLIBackend(target)._check()
+            # exclusive --tenant/--subscription token arguments. The SDK route needs az for sign-in only,
+            # never the CLI's ml extension.
+            AzureMLCLIBackend(target)._check_account()
             return cls(target, credential=AzureCliCredential(subscription=target.subscription_id, process_timeout=60))
         return cls(target, credential=AzureCliCredential(tenant_id=target.tenant_id, process_timeout=60))
 
@@ -600,12 +601,16 @@ class AzureMLCLIBackend(MLBackend):
         version = _field(extension, "version")
         if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?(?:[a-zA-Z0-9.+-]*)", version) or int(version.split(".")[0]) < 2:
             raise ValueError("The installed Azure CLI ml extension must be version 2 or later")
+        self._check_account()
+        self._checked = True
+
+    def _check_account(self) -> None:
+        """The signed-in CLI's subscription and tenant are the explicit target's; needs no ml extension."""
         account = self._transport(["account", "show", "--subscription", self.target.subscription_id])
         if str(_field(account, "tenantId", "")).lower() != self.target.tenant_id:
             raise ValueError("Azure CLI subscription tenant differs from the explicit target")
         if str(_field(account, "id", "")).lower() != self.target.subscription_id:
             raise ValueError("Azure CLI account differs from the explicit subscription")
-        self._checked = True
 
     def _call(self, *arguments: str) -> dict | list:
         self._check()
