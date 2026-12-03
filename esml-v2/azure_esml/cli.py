@@ -60,7 +60,8 @@ def parser():
         for field in ("settings", "request", "root", "output"):
             command.add_argument("--" + field, type=Path, required=True)
     # MLOps lifecycle of one reviewed scenario binding (domain_layer.mlops.ModelLifecycle); each call is one CI job.
-    helps = {"mlops-train": "Train, compare with the registry's leading version, register and tag a winner",
+    helps = {"mlops-setup": "Prepare this environment's workspace once: lake datastore binding and pinned Azure ML environment",
+             "mlops-train": "Train, compare with the registry's leading version, register and tag a winner",
              "mlops-leader": "Show this environment's leading version",
              "mlops-export": "Write a registered version as a promotion package (artifact, hashes, origin)",
              "mlops-import": "Register a promotion package as this environment's new leading version",
@@ -83,6 +84,8 @@ def parser():
             command.add_argument("--selection-policy", required=True, type=Path)
             command.add_argument("--data-date-utc", help="Default: the configuration's data_date_utc")
             command.add_argument("--data-version", help="Default: the binding's data_version")
+        if name == "mlops-setup":
+            command.add_argument("--environment-file", required=True, type=Path, help="Azure ML environment YAML")
         if name in ("mlops-export", "mlops-import"):
             command.add_argument("--package", required=True, type=Path)
         if name == "mlops-export":
@@ -146,6 +149,16 @@ def _mlops(args):
     life, config = _lifecycle(args)
     binding = config["scenarios"][args.scenario]
     mode = getattr(args, "mode", None) or binding["mode"]
+    if args.command == "mlops-setup":
+        pinned = str(config["runtime"]["environment"])
+        if not pinned.startswith("azureml:") or pinned.count(":") != 2:
+            raise ValueError("runtime.environment must be a pinned workspace environment, azureml:<name>:<version>")
+        environment = life.project.backend.ensure_environment(args.environment_file, pinned.rsplit(":", 1)[1])
+        if environment["reference"] != pinned:
+            raise ValueError(f"{args.environment_file} defines {environment['reference']}, but the rollout "
+                             f"configuration pins {pinned}")
+        return {"datastore": life.project.connect_datastore(), "environment": environment,
+                "compute": config["runtime"]["compute"], "workspace": life.project.target.workspace_name}
     if args.command == "mlops-leader":
         leader = life.leader()
         return {"model_id": f"azureml:{life.model_name}:{leader['version']}" if leader else None,

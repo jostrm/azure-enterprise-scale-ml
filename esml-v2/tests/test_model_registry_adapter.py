@@ -38,6 +38,33 @@ def test_tags_of_an_existing_version_are_replaced_without_touching_the_artifact(
         AzureMLModelRegistry(client).set_tags("M05_air_passengers", "latest", {})
 
 
+def test_the_pinned_environment_is_created_once_per_workspace():
+    from pathlib import Path
+    from azure_esml.base_layer.azure_ml import AzureMLSDKBackend
+    from azure_esml.base_layer.contracts import WorkspaceTarget
+    source = Path(__file__).resolve().parents[1] / "examples" / "app_layer" / "esml-v2-cpu.environment.yml"
+    target = WorkspaceTarget("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222",
+                             "rg-project", "aml-dev")
+    client = MagicMock()
+    client.environments.get.side_effect = ResourceNotFoundError("missing")
+    client.environments.create_or_update.side_effect = lambda entity: SimpleNamespace(
+        name=entity.name, version=entity.version, id=f"/environments/{entity.name}/versions/{entity.version}")
+    backend = AzureMLSDKBackend(target, client=client)
+    created = backend.ensure_environment(source, "20260928")
+    assert created == {"name": "esml-v2-cpu", "version": "20260928", "created": True,
+                       "id": "/environments/esml-v2-cpu/versions/20260928",
+                       "reference": "azureml:esml-v2-cpu:20260928"}
+    entity = client.environments.create_or_update.call_args.args[0]
+    assert "deltalake" in str(entity.conda_file) and entity.image.startswith("mcr.microsoft.com/azureml/")
+    client.environments.get.side_effect = None
+    client.environments.get.return_value = SimpleNamespace(name="esml-v2-cpu", version="20260928", id="existing-id")
+    again = backend.ensure_environment(source, "20260928")
+    assert again["created"] is False and again["id"] == "existing-id"
+    client.environments.create_or_update.assert_called_once()
+    with pytest.raises(ValueError, match="explicit"):
+        backend.ensure_environment(source, "latest")
+
+
 def test_a_download_that_brings_no_files_is_an_error(tmp_path):
     client = MagicMock()
     with pytest.raises(RuntimeError, match="no files"):

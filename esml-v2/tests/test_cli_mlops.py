@@ -88,6 +88,24 @@ def test_score_can_sample_its_rows_from_the_bindings_lake_source(life, capsys, t
     assert life.score.call_args.args[0] == "sampled-frame"
 
 
+def test_setup_binds_the_lake_datastore_and_creates_the_pinned_environment(life, capsys, monkeypatch):
+    config = {**CONFIG, "runtime": {"environment": "azureml:esml-v2-cpu:20260928", "compute": "cpu"}}
+    monkeypatch.setattr(cli, "_lifecycle", lambda args: (life, config))
+    life.project.connect_datastore.return_value = {"name": "esml_shared_lake"}
+    life.project.target.workspace_name = "aml-dev"
+    life.project.backend.ensure_environment.return_value = {"reference": "azureml:esml-v2-cpu:20260928", "created": True}
+    code, printed, _ = run(capsys, "mlops-setup", *COMMON, "--environment-file", "env.yml")
+    assert code == 0 and printed["datastore"] == {"name": "esml_shared_lake"} and printed["environment"]["created"]
+    assert printed["workspace"] == "aml-dev" and printed["compute"] == "cpu"
+    life.project.backend.ensure_environment.assert_called_once_with(Path("env.yml"), "20260928")
+    life.project.backend.ensure_environment.return_value = {"reference": "azureml:other:20260928", "created": False}
+    code, _, error = run(capsys, "mlops-setup", *COMMON, "--environment-file", "env.yml")
+    assert code == 1 and "pins azureml:esml-v2-cpu:20260928" in error
+    config["runtime"]["environment"] = "azureml://registries/azureml/environments/x/versions/1"
+    code, _, error = run(capsys, "mlops-setup", *COMMON, "--environment-file", "env.yml")
+    assert code == 1 and "pinned workspace environment" in error
+
+
 def test_export_import_score_and_leader_map_to_the_facade(life, capsys):
     life.export_model.return_value = {"package_sha256": "a" * 64}
     life.import_model.return_value = {"model_id": "azureml:M05_air_passengers:1"}

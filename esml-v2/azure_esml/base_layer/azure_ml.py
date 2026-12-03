@@ -464,6 +464,21 @@ class AzureMLSDKBackend(MLBackend):
 
         return _asset(self.client.models.create_or_update(Model(**_model_definition(definition))))
 
+    def ensure_environment(self, source: Path, version: str) -> dict:
+        """Create the pinned Azure ML environment of an environment YAML once; an existing version is kept as is."""
+        from azure.ai.ml import load_environment
+        from azure.core.exceptions import ResourceNotFoundError
+
+        entity = load_environment(source=str(Path(source).resolve()))
+        entity.version = _version(version)
+        name = _name(entity.name)
+        try:
+            found, created = self.client.environments.get(name=name, version=entity.version), False
+        except ResourceNotFoundError:
+            found, created = self.client.environments.create_or_update(entity), True
+        return {"name": found.name, "version": str(found.version), "id": found.id, "created": created,
+                "reference": f"azureml:{found.name}:{found.version}"}
+
     def register_component(self, definition: dict, base_path: Path) -> dict:
         from azure.ai.ml import load_component
         from azure.core.exceptions import ResourceNotFoundError
