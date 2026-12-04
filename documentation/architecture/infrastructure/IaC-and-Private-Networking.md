@@ -418,6 +418,12 @@ Defender scan of a deployed factory):
   rules, private endpoints and `bypass: 'AzureServices'`, and the common lake is Deny. Only
   `enablePublicAccessWithPerimeter` (true in the shipped templates) opens storage with `Allow`, by design
   of that public-perimeter mode; the recommendation clears when that flag is false.
+- Cosmos DB network rules: `modules/databases/cosmosdb/cosmosdb.bicep` enables the virtual network filter
+  whenever `04-databases.bicep` passes subnets, and always carries those rules (the genai, aks and both aca
+  subnets; the Foundry agent service runs in `aca-002`). Until 2026-12-04 the public-perimeter mode emptied the
+  rules while the filter stayed on and no private endpoint exists in that mode, so Cosmos refused the agent
+  service (aif-220). Unlike storage, Cosmos therefore stays VNet-only in that mode. The module runs only when
+  the account is created; an existing perimeter-mode account needs `az cosmosdb network-rule add` once.
 - Databricks private link: `07` injects the workspace into the VNet by default (premium SKU), and with
   `enablePublicAccessWithPerimeter` false it sets `publicNetworkAccess: 'Disabled'`,
   `NoAzureDatabricksRules` and creates the `databricks_ui_api` and `browser_authentication` private
