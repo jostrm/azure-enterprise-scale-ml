@@ -719,8 +719,11 @@ The `ci.py` route above has no production-promotion stage; the ESML v2 route bel
 
 ### Dev to Stage to Prod on GitHub Actions (ESML v2 route)
 
+To run it step by step, follow [Quickstart: MLOps and GenAIOps from Dev to Prod](../quickstarts/06-mlops-genaiops.md).
+
 The same template folder installs four workflows and one setup action into a consumer repository
-(`python scripts\install.py --consumer <repository> --scenario air-passengers`). They call the `esml` CLI, a thin
+(`python scripts\install.py --consumer <repository> --scenario air-passengers`; `python mlops\scripts\configure.py
+--environment <env>` then fills each environment's configuration from the Factory's own names). They call the `esml` CLI, a thin
 client over the `ModelLifecycle` facade in `azure_esml.domain_layer.mlops`. First run on a live factory:
 aif-220, 2026-12-03 and 2026-12-04.
 

@@ -5,6 +5,9 @@
 
 ## The full flow on GitHub Actions (ESML v2 route)
 
+Step by step, from adding Stage and Prod to the approval for Prod:
+[Quickstart: MLOps and GenAIOps from Dev to Prod](../../../documentation/v2/quickstarts/06-mlops-genaiops.md).
+
 Three workflows take one scenario from a check-in to an approval gate before Prod. They are thin: every step is one
 `esml mlops-*` command of the esml-v2 model lifecycle (`azure_esml.domain_layer.mlops.ModelLifecycle`).
 
@@ -35,8 +38,17 @@ python copy_my_subfolders_to_my_grandparent\mlops\03_mlops_2026-09\scripts\insta
 
 It copies the workflows and the setup action to `.github`, the approval gate to `mlops\scripts`, the scenario and the
 selection policy to `mlops`, and writes `mlops\config\esml-rollout.<env>.json` and `shared-lake.<env>.json` for dev,
-test and prod. Replace every `REPLACE_` value with the environment's workspace, compute and lake. Existing files are
-kept; `--refresh-workflows` updates only the template's own files.
+test and prod. Existing files are kept; `--refresh-workflows` updates only the template's own files.
+
+Fill the `REPLACE_` values of one environment from the AI Factory's own names (read-only `az` calls):
+
+```powershell
+python mlops\scripts\configure.py --environment dev
+```
+
+It reads the project's `variables.json` (prefix, region, subscription, tenant), derives the common and project
+resource groups from the naming convention, and takes the one Azure ML workspace, its storage, a CPU cluster and the
+one lake it finds there. A file without placeholders is left alone; when a name is ambiguous nothing is written.
 
 ### Repository variables
 
