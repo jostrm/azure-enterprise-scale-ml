@@ -27,6 +27,7 @@ class InstallTests(unittest.TestCase):
                      "mlops/config/shared-lake.test.json", "mlops/config/shared-lake.prod.json",
                      ".github/workflows/mlops-dev.yml", ".github/workflows/mlops-stage.yml",
                      ".github/actions/esml-setup/action.yml", "mlops/scripts/approval_gate.py",
+                     ".github/workflows/genaiops-dev.yml", "mlops/scripts/agent_config.py",
                      "mlops/scenarios/air-passengers.json", "mlops/config/model-selection.json",
                      "mlops/config/esml-rollout.dev.json", "mlops/config/esml-rollout.test.json",
                      "mlops/config/esml-rollout.prod.json"):

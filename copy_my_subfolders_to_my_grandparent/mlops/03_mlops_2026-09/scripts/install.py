@@ -2,7 +2,8 @@
 
     python install.py --consumer <consumer repository root> --scenario air-passengers
 
-Copies the two workflows and the shared setup action to .github, the approval gate to mlops/scripts, the scenario
+Copies the MLOps and GenAIOps workflows and the shared setup action to .github, the approval gate and the agent
+preparation to mlops/scripts, the scenario
 and the selection policy to mlops, and writes one rollout configuration per environment (dev, test, prod) with
 placeholders for the workspace, compute and lake. Existing files are kept and listed as skipped;
 --refresh-workflows replaces only the workflow, action and gate files with this template's version.
@@ -23,6 +24,8 @@ PROVIDED = {  # template file -> consumer path; these are the template's own cod
     "github/mlops-stage.yml": ".github/workflows/mlops-stage.yml",
     "github/actions/esml-setup/action.yml": ".github/actions/esml-setup/action.yml",
     "scripts/approval_gate.py": "mlops/scripts/approval_gate.py",
+    "github/genaiops-dev.yml": ".github/workflows/genaiops-dev.yml",
+    "scripts/agent_config.py": "mlops/scripts/agent_config.py",
 }
 
 

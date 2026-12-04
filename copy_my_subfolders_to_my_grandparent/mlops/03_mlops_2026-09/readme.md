@@ -56,6 +56,17 @@ Storage Blob Data Contributor on the lake container; the compute's identity need
 
 The sections below describe the earlier single workflow (`ml-factory.yml`, model-factory route), which stays available.
 
+### GenAIOps: the agent retrains the same model
+
+`genaiops-dev.yml` ("GenAIOps Dev - agent retrains and scores") runs the agent use case
+[49](../../../usecase_code/40-agent-factory/49-agent-training-ml-churn-prediction/readme.md) on the model that
+MLOps Dev trained. `mlops/scripts/agent_config.py` builds everything the agent needs from the MLOps installation:
+the rollout configuration, the scenario, the selection policy, the registry's leading model as champion, and the
+Foundry account, project and chat deployment it finds in the project resource group. The run then plans, prints
+the plan's SHA-256, and runs exactly that plan: route `agent` (the Foundry agent calls the tools) or `direct`
+(the same tools without the model). Set `GENAIOPS_MODEL_DEPLOYMENT` only when the Foundry account has more than
+one chat deployment. The workflow identity needs the Foundry user role on the Foundry account for route `agent`.
+
 ## Model identity for SDK/CLI v2 registration
 
 The current model-factory registration path requires explicit `aifactory`,
