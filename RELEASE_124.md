@@ -12,6 +12,12 @@ include the project's two `aca` subnets, where the Foundry agent service runs.
 
 Rerun the project pipeline (`04-databases`) to update an existing account.
 
+## Use case 49: the champion is the model the receipts registered
+
+`init-config` of the agent use case 49 takes the air-passengers champion model id
+from `training-completion.json` in the champion receipts instead of a fixed version
+2, so a later leading model no longer fails in `retrain`. No operator action.
+
 ## Common ACR discovery and credential access
 
 The classic and GenAI project pipelines now grant registry-scoped Reader to the

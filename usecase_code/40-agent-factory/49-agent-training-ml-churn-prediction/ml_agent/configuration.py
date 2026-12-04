@@ -150,7 +150,7 @@ def validate(config: dict) -> dict:
     if type(usecases[CHURN].get("inference_seed")) is not int:
         raise ValueError("The churn use case needs an explicit inference_seed")
     champion = usecases[AIR].get("champion_model_id")
-    if not isinstance(champion, str) or not re.fullmatch(r"azureml:M05_air_passengers:\d+", champion):
+    if not isinstance(champion, str) or not re.fullmatch(CHAMPION, champion):
         raise ValueError("air-passengers needs the reviewed champion model id")
     _directory(usecases[AIR].get("champion_receipts"), "usecases.air-passengers.champion_receipts")
     return config
@@ -158,6 +158,18 @@ def validate(config: dict) -> dict:
 
 def load_config(path: Path) -> dict:
     return validate(read_json(path))
+
+
+CHAMPION = r"azureml:M05_air_passengers:\d+"
+
+
+def champion_from_receipts(folder: Path) -> str:
+    """The air-passengers champion is the model its own training receipts registered (never a fixed version)."""
+    model_id = read_json(Path(folder) / "training-completion.json").get("model_id")
+    if not isinstance(model_id, str) or not re.fullmatch(CHAMPION, model_id):
+        raise ValueError("training-completion.json in the champion receipts must name the registered "
+                         "air-passengers model (model_id azureml:M05_air_passengers:<version>)")
+    return model_id
 
 
 def make_config(factory, *, factory_config: Path, target: str, orange_root: Path, reviewed_rollout: Path,

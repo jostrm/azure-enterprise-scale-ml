@@ -13,7 +13,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ml_agent.configuration import external, load_config, make_config, paths, read_json, write_json  # noqa: E402
+from ml_agent.configuration import (champion_from_receipts, external, load_config, make_config, paths,  # noqa: E402
+                                    read_json, write_json)
 from ml_agent.usecases import AIR, CHURN  # noqa: E402
 
 LIVE = {"create-usecase", "publish-shared", "train", "retrain", "infer", "deploy", "ask"}
@@ -129,7 +130,8 @@ def run(args) -> dict:
         config = make_config(factory, factory_config=args.factory_config, target=args.target,
                              orange_root=args.orange_root, reviewed_rollout=args.reviewed_rollout,
                              project_endpoint=args.project_endpoint, model_deployment=args.model_deployment,
-                             state_root=external(args.state_root), champion_receipts=args.champion_receipts)
+                             state_root=external(args.state_root), champion_receipts=args.champion_receipts,
+                             champion_model_id=champion_from_receipts(args.champion_receipts))
         write_json(destination, config)
         return {"config": str(destination), "owner": config["owner"], "cloud_mutations": False}
     if not args.config:
