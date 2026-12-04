@@ -13,15 +13,15 @@
 See <a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><b>Architecture library</b></a> for all three designs similar as below.<br>
 
 <p align="center">
-<a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><img src="./documentation/v2/20-29/images/esaf-architecture-external-hub.png" width="100%" alt="ESAF with an external hub: the project and common resource groups of the AI Factory with every Azure resource it supports, connected to your hub, Microsoft 365, Power Platform, SharePoint and Fabric."></a><br>
 <sub><b>ESAF with an external hub</b>, with every Azure resource the factory supports. Select the image for the numbered code templates, and for the designs <b>Standalone - Own Hub</b> and <b>Standalone</b>.</sub>
+<a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><img src="./documentation/v2/20-29/images/esaf-architecture-external-hub.png" width="100%" alt="ESAF with an external hub: the project and common resource groups of the AI Factory with every Azure resource it supports, connected to your hub, Microsoft 365, Power Platform, SharePoint and Fabric."></a><br>
 </p>
 
 **Deploy ESAF Agent Chat + live voice, after <a href="./documentation/v2/20-29/24-end-2-end-setup.md"><b> Factory setup</b>**
 
 [![Deploy ESAF Agent Chat to Azure](./portal/agent-chat/deploy-button.svg)](https://portal.azure.com/#blade/Microsoft_Azure_CreateUIDef/CustomDeploymentBlade/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fmain%2Fportal%2Fagent-chat%2Fazuredeploy.json/uiFormDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fmain%2Fportal%2Fagent-chat%2Fform.json)
 
-![](./documentation/v2/20-29/images/26-esaf-agent-chat-voice-purple.png)
+<a href="[https://jostrm.github.io/azure-enterprise-scale-ml/architectures/](https://github.com/jostrm/azure-enterprise-scale-ml/tree/main/usecase_code/40-agent-factory/40-aifactory-agent)" target="_blank"><img src="./documentation/v2/20-29/images/26-esaf-agent-chat-voice-purple.png" width="100%" alt="ESAF Agent chat"></a>
 <br>
 
 Deploys the Foundry agent, knowledge index and private web chat with live voice into an **existing private Dev project**.
