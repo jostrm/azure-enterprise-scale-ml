@@ -2709,6 +2709,22 @@ def frozen_closure(closure):
     return {**closure, "providers": {}}
 
 
+def retired_project_remnant(tagged, target):
+    """The project id of a deleted project's remnant that the scale-set deletion owns, or None.
+
+    aif-156 (2026-12-04, video 11 Scenario 5, run 2804): a project deleted with include_project_subnets false leaves
+    its NSGs in the scale set's common group, tagged with the project. The register no longer places that project, so
+    the target lists no project for it and Prepare stopped with project-ownership-mismatch. The whole scale set is
+    deleted, so its own factory and scale-set tags prove the owner; tags of another scale set or factory still block.
+    """
+    project = tagged.get("project_id")
+    if not project or project in target["project_ids"]:
+        return None
+    if any(tagged.get(key) != target[key] for key in ("factory_id", "scaleset_id")):
+        return None
+    return project
+
+
 def freeze_deletion_inventory(cloud, document, ownership_records):
     """Read-only exact RG inventory builder; an untagged child needs a real receipt or an owned parent it dies with."""
     cloud.verify_identity()
@@ -2738,7 +2754,10 @@ def freeze_deletion_inventory(cloud, document, ownership_records):
         require(not project_resource_shared(body), "shared-resource-delete-forbidden")
         tags = body.get("tags") or {}
         tagged = {key: tags[TAG_KEYS[key]] for key in TAG_KEYS if TAG_KEYS[key] in tags}
-        if tagged:
+        retired = retired_project_remnant(tagged, document["target"])
+        if retired:
+            item = {"owner": owner, "ownership_source": "tags", "retired_project_id": retired}
+        elif tagged:
             item = {"owner": tagged, "ownership_source": "tags"}
         else:
             item = dict(ownership_records.get(resource_id, {}))
