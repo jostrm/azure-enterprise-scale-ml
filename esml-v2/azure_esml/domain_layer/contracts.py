@@ -1,6 +1,7 @@
 """Small ESML-specific contracts for one request, naming, and customized steps."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -45,6 +46,9 @@ class PipelineRequest:
     snapshot_id: str | None = None
     model_version: str | None = None
     allow_reuse: bool = True
+    # A promoted model keeps its artifact byte for byte, so the artifact names the environment and version that
+    # trained it. Scoring it elsewhere states that origin: {"environment": ..., "model_version": ...}.
+    model_origin: Mapping[str, str] | None = None
 
     def __post_init__(self):
         if not isinstance(self.data_date_utc, str):
@@ -68,6 +72,12 @@ class PipelineRequest:
                 object.__setattr__(self, name, value)
                 if str(value).lower() in ("0", "latest", "active", "champion", "production"):
                     raise ValueError(f"{name} must be pinned, not zero or a mutable alias")
+        if self.model_origin is not None:
+            origin = self.model_origin
+            if not isinstance(origin, Mapping) or set(origin) != {"environment", "model_version"}:
+                raise ValueError("model_origin needs exactly environment and model_version")
+            object.__setattr__(self, "model_origin", {
+                key: str(identifier(origin[key], f"model_origin.{key}")) for key in ("environment", "model_version")})
         if type(self.allow_reuse) is not bool:
             raise ValueError("allow_reuse must be a boolean")
 

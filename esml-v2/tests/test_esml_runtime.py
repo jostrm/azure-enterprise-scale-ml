@@ -327,6 +327,41 @@ def test_real_training_evaluation_and_inference(workdir, task):
         run_operation("inference", cfg, workdir / "latest", inputs={"gold": source}, model=model)
 
 
+def test_a_promoted_model_is_scored_only_when_the_request_names_its_origin(workdir):
+    """aif-220, 2026-12-04: a model promoted from dev keeps its artifact (and so its dev tags) byte for byte. The
+    test environment's scoring refused it: "Registered model factory/project/environment differs". The request now
+    names the origin that the registry recorded at import, and the artifact must match exactly that origin."""
+    cfg = config("regression")
+    prepared = prepare(cfg, workdir, records("regression"))
+    model = workdir / "model"
+    run_operation("training_manual", cfg, model, prepared=prepared)
+    future = pd.read_parquet(prepared / "test" / "data.parquet").drop(columns="target")
+    future.insert(0, "request_id", [f"request-{index}" for index in range(len(future))])
+    source = parquet(workdir / "future.parquet", future)
+
+    stage = deepcopy(cfg)
+    stage["tags"]["environment"] = "test"
+    stage["request"].update(scope={**cfg["request"]["scope"], "environment": "test"}, model_version="1")
+    with pytest.raises(ValueError, match="differs from the selected target"):
+        run_operation("inference", stage, workdir / "undeclared", inputs={"gold": source}, model=model)
+
+    factory = load_json(model / "factory.json")
+    write_json(model / "factory.json", {**factory, "model_version": "7"})  # an artifact that records its version
+    stage["request"]["model_origin"] = {"environment": "dev", "model_version": "7"}
+    info = run_operation("inference", stage, workdir / "promoted", inputs={"gold": source}, model=model)
+    assert info["model_version"] == "1" and info["scope"]["environment"] == "test"
+    assert info["model_origin"] == {"environment": "dev", "model_version": "7"}
+    assert len(pd.read_parquet(workdir / "promoted" / "predictions.parquet")) == len(future)
+
+    for origin, message in (({"environment": "prod", "model_version": "7"}, "differs from the selected target"),
+                            ({"environment": "dev", "model_version": "8"}, "artifact version"),
+                            ({"environment": "test", "model_version": "7"}, "another environment"),
+                            ({"environment": "dev"}, "model_origin")):
+        stage["request"]["model_origin"] = origin
+        with pytest.raises(ValueError, match=message):
+            run_operation("inference", stage, workdir / "wrong", inputs={"gold": source}, model=model)
+
+
 def test_inference_applies_the_model_signature_types_to_integer_requests(workdir):
     cfg = config()
     prepared = prepare(cfg, workdir, records())

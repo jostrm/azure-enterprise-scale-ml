@@ -299,6 +299,21 @@ def test_scoring_refuses_rows_without_unique_request_ids_and_incomplete_predicti
         scoring(life, lake, frame, run="score-10")
 
 
+def test_scoring_a_promoted_version_carries_the_origin_the_registry_recorded(tmp_path):
+    life, registry, _ = lifecycle(tmp_path, environment="test")
+    registry.add(life.model_name, 1, **life.scope, origin_environment="dev", origin_model_version="2")
+    registry.add(life.model_name, 2, **life.scope)
+    planned = life.plan_batch_scoring(model_id=f"azureml:{life.model_name}:1", mode="custom",
+                                      inference_date_utc="2026-12-03", inference_run_id="score-1")
+    assert planned["model_origin"] == {"environment": "dev", "model_version": "2"}
+    manifest = load_json(Path(planned["pipeline"]).parent / "manifest.json")
+    assert manifest["request"]["model_origin"] == {"environment": "dev", "model_version": "2"}
+    trained_here = life.plan_batch_scoring(model_id=f"azureml:{life.model_name}:2", mode="custom",
+                                           inference_date_utc="2026-12-03", inference_run_id="score-2")
+    assert "model_origin" not in trained_here
+    assert "model_origin" not in load_json(Path(trained_here["pipeline"]).parent / "manifest.json")["request"]
+
+
 def test_batch_scoring_is_planned_for_a_pinned_version_and_submitted_once(tmp_path):
     life, _, _ = lifecycle(tmp_path)
     planned = life.plan_batch_scoring(model_id=f"azureml:{life.model_name}:7", mode="custom",

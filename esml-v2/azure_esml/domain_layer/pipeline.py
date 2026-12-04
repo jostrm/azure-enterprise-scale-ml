@@ -209,7 +209,8 @@ class ESMLPipelineFactory:
             "request": {"data_date_utc": request.data_date_utc, "run_id": request.run_id,
                         "data_version": request.version, "snapshot_id": request.snapshot,
                         "model_version": request.model_version, "pipeline_type": pipeline_type.value,
-                        "scope": settings.scope},
+                        "scope": settings.scope,
+                        **({"model_origin": dict(request.model_origin)} if request.model_origin else {})},
         }
         common = {
             "esml_data_date_utc": request.data_date_utc, "esml_model_version": request.model_version or "none",

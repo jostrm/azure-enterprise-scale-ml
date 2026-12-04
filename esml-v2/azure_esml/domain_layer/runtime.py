@@ -834,6 +834,14 @@ class FactoryModelSteps:
         if not isinstance(request.get("run_id"), str) or not request["run_id"].strip():
             raise ValueError("Inference requires an explicit request.run_id")
         scope = scope_tags(self.config.get("tags", {}), require=True)
+        origin = request.get("model_origin")
+        if origin is not None:
+            # A promoted model: the artifact still names where it was trained (it is never rewritten).
+            if (not isinstance(origin, dict) or set(origin) != {"environment", "model_version"}
+                    or not all(isinstance(value, str) and value.strip() for value in origin.values())):
+                raise ValueError("request.model_origin needs the environment and model_version recorded at promotion")
+            if origin["environment"] == scope["environment"]:
+                raise ValueError("request.model_origin names another environment; this model was trained here")
         name, path = next(iter(named.items()))
         frame, source = read_tabular(path, self.config.get("inference_dataset", {}))
         _reject_target(frame, self.scenario)
@@ -848,13 +856,14 @@ class FactoryModelSteps:
         definition = yaml.safe_load((model / "MLmodel").read_text(encoding="utf-8"))
         stored = definition.get("metadata", {}).get("model_factory_tags")
         if stored:
-            assert_scope(stored, scope)
+            assert_scope(stored, {**scope, "environment": origin["environment"]} if origin else scope)
             if stored.get("use_case") != self.scenario["name"] or stored.get("task_type") != self.scenario["task"]:
                 raise ValueError("Model identity disagrees with the selected inference scenario")
         factory_path = model / "factory.json"
         factory = load_json(factory_path) if factory_path.is_file() else {}
         recorded_versions = ((stored or {}).get("model_version"), factory.get("model_version"))
-        if any(value is not None and str(value) != str(version) for value in recorded_versions):
+        trained_as = origin["model_version"] if origin else version
+        if any(value is not None and str(value) != str(trained_as) for value in recorded_versions):
             raise ValueError("Model artifact version disagrees with the pinned request.model_version")
         features = list(self.scenario["features"])
         sources = {name: source}
@@ -896,6 +905,7 @@ class FactoryModelSteps:
             "model_version": str(version), "model_path": str(model.resolve()),
             "mlmodel_sha256": sha256(model / "MLmodel"), "request_id_column": column,
             "rows": len(result), "predictions_sha256": sha256(output / "predictions.parquet"),
+            **({"model_origin": dict(origin)} if origin else {}),
         }
         write_json(output / "runinfo.json", info)
         return info

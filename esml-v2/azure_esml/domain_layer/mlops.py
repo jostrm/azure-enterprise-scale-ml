@@ -213,12 +213,19 @@ class ModelLifecycle:
         project = ESMLProject(self.project.settings, backend=self.project.backend,
                               folder_catalog=self.project.folder_catalog, step_map=self.project.step_map)
         project.settings.model(self.model_number).options["inference_mode"] = mode
+        # A promoted version keeps the artifact of the environment that trained it; the request names that origin.
+        tags = next((item.get("tags", {}) for item in self.registry.list_versions(self.model_name)
+                     if str(item.get("version")) == str(version)), {})
+        origin = ({"environment": tags["origin_environment"], "model_version": str(tags["origin_model_version"])}
+                  if tags.get("origin_environment") else None)
         plan = project.create_pipeline(
-            PipelineType.GOLD_INFERENCE, PipelineRequest(inference_date_utc, inference_run_id, model_version=version),
+            PipelineType.GOLD_INFERENCE,
+            PipelineRequest(inference_date_utc, inference_run_id, model_version=version, model_origin=origin),
             output=directory / "inference", model_number=self.model_number)
         result = {"pipeline": str(plan.yaml_path), "model_id": self._reference(version),
                   "input": plan.document["inputs"]["gold"]["path"],
-                  "output": plan.document["outputs"]["inference"]["path"], "published": False}
+                  "output": plan.document["outputs"]["inference"]["path"], "published": False,
+                  **({"model_origin": origin} if origin else {})}
         write_json(directory / "inference-request.json", result)
         return result
 
