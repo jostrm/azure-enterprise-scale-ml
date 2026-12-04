@@ -1,0 +1,3195 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Enterprise-grade AI landing zone for Azure — automates AI Foundry, private networking, MLOps, GenAIOps, and DataOps across Dev/Stage/Prod environments.">
+      
+      
+        <meta name="author" content="Microsoft">
+      
+      
+        <link rel="canonical" href="https://jostrm.github.io/azure-enterprise-scale-ml/setup/06-mlops-genaiops/">
+      
+      
+        <link rel="prev" href="../05-clean-up/">
+      
+      
+        <link rel="next" href="../../usage/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/logo.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>MLOps and GenAIOps from Dev to Prod - Enterprise Scale Azure Factory</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/diagrams.css">
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/libraries.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue" data-md-color-accent="light-blue">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#quickstart-mlops-and-genaiops-from-dev-to-prod" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Enterprise Scale Azure Factory" class="md-header__button md-logo" aria-label="Enterprise Scale Azure Factory" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Enterprise Scale Azure Factory
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              MLOps and GenAIOps from Dev to Prod
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue" data-md-color-accent="light-blue"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue" data-md-color-accent="light-blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        
+<a class="md-source" href="https://github.com/jostrm/azure-enterprise-scale-ml/tree/main" title="Browse Azure Factory source on main">
+  <span class="md-source__icon md-icon">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </span>
+  <span class="md-source__repository">Azure Factory - main</span>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Overview
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Setup docs: Platform team
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../usage/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Usage docs: Project team
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../code-templates/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Code templates library: Project team
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architectures/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../factory-tools/18-cli-and-api-and-usage/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Get started - CLI, SDK, API: Core team
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../project-team/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Get started - Agent & ML Factory SDK: Project team
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/scenarios/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../resources/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Azure resource library
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../parameters/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Parameters
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../concepts/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  AI Factory Concepts
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../iac/bicep/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  IaC
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../orchestrators/ado/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Orchestrators
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../news/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  News
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../intelligence/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Monitor and operate
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Enterprise Scale Azure Factory" class="md-nav__button md-logo" aria-label="Enterprise Scale Azure Factory" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    Enterprise Scale Azure Factory
+  </label>
+  
+    <div class="md-nav__source">
+      
+<a class="md-source" href="https://github.com/jostrm/azure-enterprise-scale-ml/tree/main" title="Browse Azure Factory source on main">
+  <span class="md-source__icon md-icon">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </span>
+  <span class="md-source__repository">Azure Factory - main</span>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Setup docs: Platform team
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_2" id="__nav_2_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Setup docs: Platform team
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../01-install-esaf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install the ESAF tools
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../02-create-factory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Create your AI Factory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../add-scale-set/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Add a scale set
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../03-add-project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Add a project
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../04-first-agent-chat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Enable ESAF Agent Chat
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../05-clean-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Clean up
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MLOps and GenAIOps from Dev to Prod
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MLOps and GenAIOps from Dev to Prod
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prerequisites
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#1-add-stage-and-prod" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Add Stage and Prod
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1. Add Stage and Prod">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stage
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#prod" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prod
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-install-the-mlops-template" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Install the MLOps template
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-train-the-first-model-in-dev" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Train the first model in Dev
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-check-in-a-better-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Check in a better model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-approve-for-prod" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Approve for Prod
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="5. Approve for Prod">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verify-the-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify the result
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-let-an-agent-retrain-the-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Let an agent retrain the model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clean-up-resources" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Clean up resources
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#next-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Next step
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../usage/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage docs: Project team
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_3" id="__nav_3_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Usage docs: Project team
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../usage/prerequisites/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prerequisites
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../usage/01-first-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Run your first agent
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../usage/02-first-ml-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Train your first model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../usage/dashboards/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project dashboards
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../code-templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code templates library: Project team
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architectures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get started - CLI, SDK, API: Core team
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Get started - CLI, SDK, API: Core team
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../factory-tools/18-cli-and-api-and-usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../factory-tools/19-cli-and-api-and-usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Add and update
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../factory-tools/20-cli-and-api-and-usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Remove and recover
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_7" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../project-team/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get started - Agent & ML Factory SDK: Project team
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_7" id="__nav_7_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Get started - Agent & ML Factory SDK: Project team
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project-team/agent-factory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent Factory SDK
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project-team/ml-model-factory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ML Model Factory SDK
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/scenarios/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The six scenarios
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/hub-and-network-modes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hub and network modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/folder-structure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Folder structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/settings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure resource library
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../parameters/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Parameters
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_10" id="__nav_10_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../parameters/variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Every variable in variables.json
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../parameters/standard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Required inputs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../parameters/advanced/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    All parameters
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../concepts/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI Factory Concepts
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_11" id="__nav_11_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    AI Factory Concepts
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/intelligence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platform automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/enterprise-scale/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Enterprise Grade & Scale
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_11_4" id="__nav_11_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Templates
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_11_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Templates
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/templates/iac/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IaC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/templates/dataops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DataOps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/templates/mlops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MLOps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/templates/genaiops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GenAIOps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IaC
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    IaC
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../iac/bicep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BICEP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../iac/terraform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BYO Terraform
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_13" >
+        
+          
+          <label class="md-nav__link" for="__nav_13" id="__nav_13_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Orchestrators
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_13_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_13">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Orchestrators
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../orchestrators/ado/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure DevOps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../orchestrators/gh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GitHub Actions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../news/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    News
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../intelligence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitor and operate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prerequisites
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#1-add-stage-and-prod" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Add Stage and Prod
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1. Add Stage and Prod">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stage
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#prod" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prod
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-install-the-mlops-template" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Install the MLOps template
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-train-the-first-model-in-dev" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Train the first model in Dev
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-check-in-a-better-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Check in a better model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-approve-for-prod" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Approve for Prod
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="5. Approve for Prod">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verify-the-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify the result
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-let-an-agent-retrain-the-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Let an agent retrain the model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clean-up-resources" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Clean up resources
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#next-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Next step
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="quickstart-mlops-and-genaiops-from-dev-to-prod">Quickstart: MLOps and GenAIOps from Dev to Prod<a class="headerlink" href="#quickstart-mlops-and-genaiops-from-dev-to-prod" title="Permanent link">&para;</a></h1>
+<p>In this quickstart, you give one project a Stage and a Prod environment, then let GitHub Actions carry a model
+from a check-in to Prod: retrain, compare with the leading model, promote, smoke test, batch score, and wait for
+your approval. You finish with an agent that retrains and scores the same model.</p>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Who</th>
+<th>What you do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#1-add-stage-and-prod">1. Add Stage and Prod</a></td>
+<td>Platform team</td>
+<td>Four ESAF calls: one scale set and one project per environment.</td>
+</tr>
+<tr>
+<td><a href="#2-install-the-mlops-template">2. Install the MLOps template</a></td>
+<td>Project team</td>
+<td>Copy the workflows into your repository and fill the configuration with one command.</td>
+</tr>
+<tr>
+<td><a href="#3-train-the-first-model-in-dev">3. Train the first model in Dev</a></td>
+<td>Project team</td>
+<td>Prepare the three environments and register a first leading model.</td>
+</tr>
+<tr>
+<td><a href="#4-check-in-a-better-model">4. Check in a better model</a></td>
+<td>Project team</td>
+<td>Push a scenario change. The workflows retrain, compare, promote to Stage and stop at the approval gate.</td>
+</tr>
+<tr>
+<td><a href="#5-approve-for-prod">5. Approve for Prod</a></td>
+<td>Approver</td>
+<td>Comment <code>/approve</code>. The same model is registered in Prod.</td>
+</tr>
+<tr>
+<td><a href="#6-let-an-agent-retrain-the-model">6. Let an agent retrain the model</a></td>
+<td>Project team</td>
+<td>Run the agent use case on the leading model.</td>
+</tr>
+</tbody>
+</table>
+<p>Dev, Stage and Prod can each live in their own subscription. In this quickstart they share one subscription, as
+three resource groups per project: <code>...-project001-&lt;region&gt;-dev-001-rg</code>, <code>...-test-001-rg</code> and <code>...-prod-001-rg</code>.
+ESAF says <code>stage</code>; the resource group and the Azure Machine Learning configuration say <code>test</code>. They are the same
+environment.</p>
+<h2 id="prerequisites">Prerequisites<a class="headerlink" href="#prerequisites" title="Permanent link">&para;</a></h2>
+<ul>
+<li>A Factory from <a href="../02-create-factory/">Quickstart: Create your AI Factory</a> with project 001 in Dev, created with
+  Azure Machine Learning and AI Foundry switched on, on GitHub Actions.</li>
+<li>The Factory API running and your tool connected, in a terminal at the root of your repository. See
+  <a href="../01-install-esaf/">Quickstart: Install the ESAF tools</a>.</li>
+<li>The <a href="https://cli.github.com/">GitHub CLI</a> and the Azure CLI, both signed in, and the Factory's self-hosted
+  runner online.</li>
+<li>Two free private address ranges, for example <code>10.224.0.0/16</code> and <code>10.225.0.0/16</code>.</li>
+<li>The verified data file of the scenario and its <code>provenance.json</code> in one folder, for example
+  <code>..\data\air-passengers</code>. The data isn't bundled. See the
+  <a href="../../project-team/ml-model-factory/">ML Model Factory guide</a>.</li>
+</ul>
+<p>The workflows sign in with the Factory's deployment identity and run on the Factory's runner. Check these four
+before you start; the workflows assign no roles.</p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Needed for</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Microsoft.Authorization/roleDefinitions/write</code> for the deployment identity</td>
+<td>The project pipeline creates one custom role in the common resource group.</td>
+<td>Every common resource group</td>
+</tr>
+<tr>
+<td>A network path from the runner to the lake</td>
+<td>The pipelines and the workflows read and write the lake, which is private. A standalone Factory has one network per scale set and no hub, so give the runner a private endpoint to the Stage and Prod lakes, or register a runner per scale set.</td>
+<td>Stage and Prod</td>
+</tr>
+<tr>
+<td>Storage Blob Data Contributor for the deployment identity</td>
+<td>The promotion uploads the model to the workspace's storage account.</td>
+<td>Azure Machine Learning workspace storage in Stage and Prod</td>
+</tr>
+<tr>
+<td>Foundry User for the deployment identity</td>
+<td>The agent in part 6 creates and calls a Foundry agent.</td>
+<td>AI Foundry account in Dev</td>
+</tr>
+</tbody>
+</table>
+<h2 id="1-add-stage-and-prod">1. Add Stage and Prod<a class="headerlink" href="#1-add-stage-and-prod" title="Permanent link">&para;</a></h2>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Running a scenario is the approval. It deploys billable resources to Azure, and there is no separate confirm
+step.</p>
+</div>
+<p>A project keeps its number in every environment. Scale set <code>001</code> exists in Dev; you add the same suffix for
+Stage and for Prod, then add project 001 to each with the settings it has in Dev.</p>
+<p>Save the project settings once:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="s1">'{"enableAzureMachineLearning": "true", "enableAIFoundry": "true", "enableAFoundryCaphost": "true", "deployModel_gpt_X": "true", "modelGPTXName": "gpt-5.4-mini", "modelGPTXVersion": "2026-03-17", "modelGPTXSku": "DataZoneStandard", "modelGPTXCapacity": "30", "enableAksForAzureML": "false", "ENABLE_APIM": "false", "ENABLE_KONG": "false"}'</span> <span class="p">|</span> <span class="nb">Set-Content</span> <span class="p">.\</span><span class="n">project-settings</span><span class="p">.</span><span class="n">json</span>
+</code></pre></div>
+<h3 id="stage">Stage<a class="headerlink" href="#stage" title="Permanent link">&para;</a></h3>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">CLI (PowerShell)</label><label for="__tabbed_1_2">CLI (bash)</label><label for="__tabbed_1_3">Python SDK</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">azurefactory</span> <span class="n">esaf</span> <span class="nb">add-scale</span><span class="n">-set</span> <span class="n">001</span> <span class="n">stage</span> <span class="p">-</span><span class="n">-cidr</span> <span class="n">10</span><span class="p">.</span><span class="n">224</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">0</span><span class="p">/</span><span class="n">16</span> <span class="p">-</span><span class="n">-wait</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">azurefactory</span> <span class="n">esaf</span> <span class="n">upsert-project</span> <span class="n">001</span> <span class="n">stage</span> <span class="p">-</span><span class="n">-scale-set</span> <span class="n">001</span> <span class="p">-</span><span class="n">-settings-json</span> <span class="p">.\</span><span class="n">project-settings</span><span class="p">.</span><span class="n">json</span> <span class="p">-</span><span class="n">-wait</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>azurefactory<span class="w"> </span>esaf<span class="w"> </span>add-scale-set<span class="w"> </span><span class="m">001</span><span class="w"> </span>stage<span class="w"> </span>--cidr<span class="w"> </span><span class="m">10</span>.224.0.0/16<span class="w"> </span>--wait
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>azurefactory<span class="w"> </span>esaf<span class="w"> </span>upsert-project<span class="w"> </span><span class="m">001</span><span class="w"> </span>stage<span class="w"> </span>--scale-set<span class="w"> </span><span class="m">001</span><span class="w"> </span>--settings-json<span class="w"> </span>./project-settings.json<span class="w"> </span>--wait
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">azurefactory</span><span class="w"> </span><span class="kn">import</span> <span class="n">esaf</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">settings</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="nb">open</span><span class="p">(</span><span class="s2">"project-settings.json"</span><span class="p">,</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">))</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">esaf</span><span class="o">.</span><span class="n">add_scale_set</span><span class="p">(</span><span class="s2">"001"</span><span class="p">,</span> <span class="s2">"stage"</span><span class="p">,</span> <span class="n">cidr</span><span class="o">=</span><span class="s2">"10.224.0.0/16"</span><span class="p">)</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">state</span> <span class="o">=</span> <span class="n">esaf</span><span class="o">.</span><span class="n">upsert_project</span><span class="p">(</span><span class="s2">"001"</span><span class="p">,</span> <span class="s2">"stage"</span><span class="p">,</span> <span class="n">scale_set</span><span class="o">=</span><span class="s2">"001"</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="n">settings</span><span class="p">)</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="nb">print</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"status"</span><span class="p">],</span> <span class="s2">"-"</span><span class="p">,</span> <span class="n">state</span><span class="p">[</span><span class="s2">"message"</span><span class="p">])</span>
+</code></pre></div>
+</div>
+</div>
+</div>
+<h3 id="prod">Prod<a class="headerlink" href="#prod" title="Permanent link">&para;</a></h3>
+<div class="tabbed-set tabbed-alternate" data-tabs="2:3"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><input id="__tabbed_2_3" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">CLI (PowerShell)</label><label for="__tabbed_2_2">CLI (bash)</label><label for="__tabbed_2_3">Python SDK</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">azurefactory</span> <span class="n">esaf</span> <span class="nb">add-scale</span><span class="n">-set</span> <span class="n">001</span> <span class="n">prod</span> <span class="p">-</span><span class="n">-cidr</span> <span class="n">10</span><span class="p">.</span><span class="n">225</span><span class="p">.</span><span class="n">0</span><span class="p">.</span><span class="n">0</span><span class="p">/</span><span class="n">16</span> <span class="p">-</span><span class="n">-wait</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">azurefactory</span> <span class="n">esaf</span> <span class="n">upsert-project</span> <span class="n">001</span> <span class="n">prod</span> <span class="p">-</span><span class="n">-scale-set</span> <span class="n">001</span> <span class="p">-</span><span class="n">-settings-json</span> <span class="p">.\</span><span class="n">project-settings</span><span class="p">.</span><span class="n">json</span> <span class="p">-</span><span class="n">-wait</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>azurefactory<span class="w"> </span>esaf<span class="w"> </span>add-scale-set<span class="w"> </span><span class="m">001</span><span class="w"> </span>prod<span class="w"> </span>--cidr<span class="w"> </span><span class="m">10</span>.225.0.0/16<span class="w"> </span>--wait
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>azurefactory<span class="w"> </span>esaf<span class="w"> </span>upsert-project<span class="w"> </span><span class="m">001</span><span class="w"> </span>prod<span class="w"> </span>--scale-set<span class="w"> </span><span class="m">001</span><span class="w"> </span>--settings-json<span class="w"> </span>./project-settings.json<span class="w"> </span>--wait
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">esaf</span><span class="o">.</span><span class="n">add_scale_set</span><span class="p">(</span><span class="s2">"001"</span><span class="p">,</span> <span class="s2">"prod"</span><span class="p">,</span> <span class="n">cidr</span><span class="o">=</span><span class="s2">"10.225.0.0/16"</span><span class="p">)</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="n">state</span> <span class="o">=</span> <span class="n">esaf</span><span class="o">.</span><span class="n">upsert_project</span><span class="p">(</span><span class="s2">"001"</span><span class="p">,</span> <span class="s2">"prod"</span><span class="p">,</span> <span class="n">scale_set</span><span class="o">=</span><span class="s2">"001"</span><span class="p">,</span> <span class="n">settings</span><span class="o">=</span><span class="n">settings</span><span class="p">)</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="nb">print</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="s2">"status"</span><span class="p">],</span> <span class="s2">"-"</span><span class="p">,</span> <span class="n">state</span><span class="p">[</span><span class="s2">"message"</span><span class="p">])</span>
+</code></pre></div>
+</div>
+</div>
+</div>
+<p>A scale set takes 15 to 30 minutes and a project 60 to 90 minutes. Each call runs the same pipelines as Dev,
+<code>infra-common.yml</code> and <code>infra-project.yml</code>, with the environment set to <code>test</code> or <code>prod</code>. ESAF adds the
+environment to the existing project: one project, one <code>variables.json</code>, one resource group per environment.</p>
+<p>List the result. You see a common and a project resource group for <code>dev</code>, <code>test</code> and <code>prod</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">az</span> <span class="nb">group </span><span class="n">list</span> <span class="p">-</span><span class="n">-query</span> <span class="s2">"[].name"</span> <span class="n">-o</span> <span class="n">tsv</span> <span class="p">|</span> <span class="nb">Select-String</span> <span class="s1">'esml-(common|project001)-'</span>
+</code></pre></div>
+<h2 id="2-install-the-mlops-template">2. Install the MLOps template<a class="headerlink" href="#2-install-the-mlops-template" title="Permanent link">&para;</a></h2>
+<p>The template ships on the <code>main</code> branch of the accelerator. Check out only its folders next to your repository:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="n">git</span> <span class="n">clone</span> <span class="p">-</span><span class="n">-depth</span> <span class="n">1</span> <span class="p">-</span><span class="n">-filter</span><span class="p">=</span><span class="n">blob</span><span class="p">:</span><span class="n">none</span> <span class="p">-</span><span class="n">-sparse</span> <span class="n">https</span><span class="p">://</span><span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">jostrm</span><span class="p">/</span><span class="n">azure-enterprise-scale-ml</span> <span class="p">..\</span><span class="n">esml-main</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="n">git</span> <span class="n">-C</span> <span class="p">..\</span><span class="n">esml-main</span> <span class="n">sparse-checkout</span> <span class="nb">set </span><span class="n">copy_my_subfolders_to_my_grandparent</span><span class="p">/</span><span class="n">mlops</span> <span class="n">usecase_code</span><span class="p">/</span><span class="n">50-ml-model-factory</span><span class="p">/</span><span class="n">user-config</span><span class="p">/</span><span class="n">model</span>
+</code></pre></div>
+<p>Install it into your repository, with the scenario and its verified data:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="n">python</span> <span class="p">..\</span><span class="n">esml-main</span><span class="p">\</span><span class="n">copy_my_subfolders_to_my_grandparent</span><span class="p">\</span><span class="n">mlops</span><span class="p">\</span><span class="n">03_mlops_2026</span><span class="p">-</span><span class="n">09</span><span class="p">\</span><span class="n">scripts</span><span class="p">\</span><span class="n">install</span><span class="p">.</span><span class="n">py</span> <span class="p">-</span><span class="n">-consumer</span> <span class="p">.</span> <span class="p">-</span><span class="n">-scenario</span> <span class="n">air-passengers</span> <span class="p">-</span><span class="n">-data</span> <span class="p">..\</span><span class="n">data</span><span class="p">\</span><span class="n">air-passengers</span>
+</code></pre></div>
+<p>The installer copies four workflows and their setup action to <code>.github</code>, the scenario and the selection policy
+to <code>mlops</code>, and one configuration per environment to <code>mlops\config</code>. It keeps files that already exist.</p>
+<p>The scenario ships with a seasonal period of 12. Start from a weak baseline instead, so that your first check-in
+has a model to beat:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="p">(</span><span class="nb">Get-Content</span> <span class="n">mlops</span><span class="p">\</span><span class="n">scenarios</span><span class="p">\</span><span class="n">air-passengers</span><span class="p">.</span><span class="n">json</span> <span class="n">-Raw</span><span class="p">).</span><span class="n">Replace</span><span class="p">(</span><span class="s1">'"seasonal_period": 12'</span><span class="p">,</span> <span class="s1">'"seasonal_period": 1'</span><span class="p">)</span> <span class="p">|</span> <span class="nb">Set-Content</span> <span class="n">mlops</span><span class="p">\</span><span class="n">scenarios</span><span class="p">\</span><span class="n">air-passengers</span><span class="p">.</span><span class="n">json</span> <span class="n">-NoNewline</span>
+</code></pre></div>
+<p>Fill the configuration of the three environments. The command reads your project's <code>variables.json</code> and finds
+the workspace, the compute cluster and the lake of each environment in Azure. It changes nothing in Azure:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="s1">'dev'</span><span class="p">,</span> <span class="s1">'test'</span><span class="p">,</span> <span class="s1">'prod'</span> <span class="p">|</span> <span class="k">ForEach</span><span class="n">-Object</span> <span class="p">{</span> <span class="n">python</span> <span class="n">mlops</span><span class="p">\</span><span class="n">scripts</span><span class="p">\</span><span class="n">configure</span><span class="p">.</span><span class="n">py</span> <span class="p">-</span><span class="n">-environment</span> <span class="nv">$_</span> <span class="p">}</span>
+</code></pre></div>
+<p>Tell the workflows which runner to use and who may approve a model for Prod:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="s1">'DEV'</span><span class="p">,</span> <span class="s1">'TEST'</span><span class="p">,</span> <span class="s1">'PROD'</span> <span class="p">|</span> <span class="k">ForEach</span><span class="n">-Object</span> <span class="p">{</span> <span class="s1">'["self-hosted","Linux","aifactory-admin-vm"]'</span> <span class="p">|</span> <span class="n">gh</span> <span class="n">variable</span> <span class="nb">set </span><span class="s2">"MLOPS_RUNNER_$_"</span> <span class="p">}</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="n">gh</span> <span class="n">variable</span> <span class="nb">set </span><span class="n">MLOPS_APPROVERS</span> <span class="p">-</span><span class="n">-body</span> <span class="p">(</span><span class="n">gh</span> <span class="n">api</span> <span class="n">user</span> <span class="p">-</span><span class="n">-jq</span> <span class="p">.</span><span class="n">login</span><span class="p">)</span>
+</code></pre></div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p><strong>Stage and Prod in Dev's subscription.</strong> They then deploy with Dev's GitHub environment and identity. Tell
+the workflows so. Skip this when Stage and Prod have their own GitHub environments, <code>Stage</code> and <code>Prod</code>.</p>
+</div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="s1">'STAGE'</span><span class="p">,</span> <span class="s1">'PROD'</span> <span class="p">|</span> <span class="k">ForEach</span><span class="n">-Object</span> <span class="p">{</span> <span class="n">gh</span> <span class="n">variable</span> <span class="nb">set </span><span class="s2">"MLOPS_ENVIRONMENT_$_"</span> <span class="p">-</span><span class="n">-body</span> <span class="n">Dev</span> <span class="p">}</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="s1">'{"dev":"Dev","test":"Dev","prod":"Dev"}'</span> <span class="p">|</span> <span class="n">gh</span> <span class="n">variable</span> <span class="nb">set </span><span class="n">MLOPS_GITHUB_ENVIRONMENTS</span>
+</code></pre></div>
+<p>Commit the installation. <code>[skip ci]</code> keeps this first push from starting a training run before the environments
+are prepared:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="n">git</span> <span class="n">add</span> <span class="p">.</span><span class="n">github</span> <span class="n">mlops</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="n">git</span> <span class="n">commit</span> <span class="n">-m</span> <span class="s2">"Install the MLOps template [skip ci]"</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="n">git</span> <span class="n">push</span>
+</code></pre></div>
+<h2 id="3-train-the-first-model-in-dev">3. Train the first model in Dev<a class="headerlink" href="#3-train-the-first-model-in-dev" title="Permanent link">&para;</a></h2>
+<p>Define one helper for this terminal session. It returns the latest run of a workflow:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="k">function</span> <span class="nb">Get-LastRunId</span><span class="p">(</span><span class="nv">$workflow</span><span class="p">)</span> <span class="p">{</span> <span class="n">gh</span> <span class="n">run</span> <span class="n">list</span> <span class="p">-</span><span class="n">-workflow</span> <span class="nv">$workflow</span> <span class="p">-</span><span class="n">-limit</span> <span class="n">1</span> <span class="p">-</span><span class="n">-json</span> <span class="n">databaseId</span> <span class="p">-</span><span class="n">-jq</span> <span class="s1">'.[0].databaseId'</span> <span class="p">}</span>
+</code></pre></div>
+<p>Prepare each environment once. The setup workflow binds the lake as a datastore, creates the pinned Azure
+Machine Learning environment and publishes the verified data to the lake:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="s1">'dev'</span><span class="p">,</span> <span class="s1">'test'</span><span class="p">,</span> <span class="s1">'prod'</span> <span class="p">|</span> <span class="k">ForEach</span><span class="n">-Object</span> <span class="p">{</span> <span class="n">gh</span> <span class="n">workflow</span> <span class="n">run</span> <span class="n">mlops-setup</span><span class="p">.</span><span class="n">yml</span> <span class="o">-f</span> <span class="n">environment</span><span class="p">=</span><span class="nv">$_</span> <span class="p">}</span>
+</code></pre></div>
+<p>The setup publishes the data once per environment and data version. To run it again for an environment that
+already holds the data, add <code>-f seed_lake=false</code>: a second publication of the same version is refused.</p>
+<p>Wait until the three runs show a check mark (<code>completed</code>, <code>success</code>):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">list</span> <span class="p">-</span><span class="n">-workflow</span> <span class="n">mlops-setup</span><span class="p">.</span><span class="n">yml</span> <span class="p">-</span><span class="n">-limit</span> <span class="n">3</span>
+</code></pre></div>
+<p>Train the baseline in Dev. <code>start_stage=false</code> keeps this first model in Dev:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="n">gh</span> <span class="n">workflow</span> <span class="n">run</span> <span class="n">mlops-dev</span><span class="p">.</span><span class="n">yml</span> <span class="o">-f</span> <span class="n">start_stage</span><span class="p">=</span><span class="n">false</span>
+</code></pre></div>
+<p>Follow the run. It takes about 10 minutes:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">watch</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">mlops-dev</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span> <span class="p">-</span><span class="n">-exit-status</span>
+</code></pre></div>
+<p>Read the outcome. The registry had no leading model, so the baseline takes the lead:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">view</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">mlops-dev</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span> <span class="p">-</span><span class="n">-log</span> <span class="p">|</span> <span class="nb">Select-String</span> <span class="s1">'"decision"|"leader"'</span>
+</code></pre></div>
+<p><code>"decision": "candidate_wins"</code> and a leader such as <code>azureml:M05_air_passengers:1</code> mean that version 1 is
+registered in the Dev workspace with the tag <code>leading=true</code>.</p>
+<h2 id="4-check-in-a-better-model">4. Check in a better model<a class="headerlink" href="#4-check-in-a-better-model" title="Permanent link">&para;</a></h2>
+<p>Change the scenario to a seasonal period of 12, commit and push:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="p">(</span><span class="nb">Get-Content</span> <span class="n">mlops</span><span class="p">\</span><span class="n">scenarios</span><span class="p">\</span><span class="n">air-passengers</span><span class="p">.</span><span class="n">json</span> <span class="n">-Raw</span><span class="p">).</span><span class="n">Replace</span><span class="p">(</span><span class="s1">'"seasonal_period": 1'</span><span class="p">,</span> <span class="s1">'"seasonal_period": 12'</span><span class="p">)</span> <span class="p">|</span> <span class="nb">Set-Content</span> <span class="n">mlops</span><span class="p">\</span><span class="n">scenarios</span><span class="p">\</span><span class="n">air-passengers</span><span class="p">.</span><span class="n">json</span> <span class="n">-NoNewline</span>
+<a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="n">git</span> <span class="n">add</span> <span class="n">mlops</span><span class="p">\</span><span class="n">scenarios</span>
+<a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a><span class="n">git</span> <span class="n">commit</span> <span class="n">-m</span> <span class="s2">"air-passengers: seasonal period 12"</span>
+<a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a><span class="n">git</span> <span class="n">push</span>
+</code></pre></div>
+<p>The push starts <strong>MLOps Dev</strong>. Follow it:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">watch</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">mlops-dev</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span> <span class="p">-</span><span class="n">-exit-status</span>
+</code></pre></div>
+<p>The run trains the candidate in an Azure Machine Learning pipeline and compares it with the leading version
+through the selection policy in <code>mlops\config\model-selection.json</code>. Only a winner is registered. It gets the
+tag <code>leading=true</code>, the old leader gets <code>leading=false</code>, and the run packages the winner and starts <strong>MLOps
+Stage</strong>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">view</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">mlops-dev</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span> <span class="p">-</span><span class="n">-log</span> <span class="p">|</span> <span class="nb">Select-String</span> <span class="s1">'"decision"|"leader"'</span>
+</code></pre></div>
+<p><strong>MLOps Stage</strong> registers the same package in the Stage workspace, smoke-tests it and runs the batch scoring
+pipeline. Then it opens an issue and waits. After about 10 minutes, three jobs are done and the approval gate is
+in progress:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">view</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">mlops-stage</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span>
+</code></pre></div>
+<p>A model is never retrained or relabeled on its way to Prod. It travels as a package with a SHA-256 hash per
+file, and each workspace records where it came from.</p>
+<h2 id="5-approve-for-prod">5. Approve for Prod<a class="headerlink" href="#5-approve-for-prod" title="Permanent link">&para;</a></h2>
+<p>The approval gate is an issue that holds the evidence: the model, the batch predictions and the run.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="n">gh</span> <span class="n">issue</span> <span class="n">list</span>
+</code></pre></div>
+<p>Read it, then approve with a comment. Use the number from the list. Only a login in <code>MLOPS_APPROVERS</code> counts,
+<code>/reject</code> stops the run, and the gate closes after 6 hours:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="n">gh</span> <span class="n">issue</span> <span class="n">comment</span> <span class="n">1</span> <span class="p">-</span><span class="n">-body</span> <span class="s2">"/approve"</span>
+</code></pre></div>
+<p>Follow the rest of the run. It registers the approved package in the Prod workspace:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">watch</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">mlops-stage</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span> <span class="p">-</span><span class="n">-exit-status</span>
+</code></pre></div>
+<h3 id="verify-the-result">Verify the result<a class="headerlink" href="#verify-the-result" title="Permanent link">&para;</a></h3>
+<p>Ask the Prod workspace for the model. The leading version came from Dev:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="nv">$prod</span> <span class="p">=</span> <span class="p">(</span><span class="nb">Get-Content</span> <span class="n">mlops</span><span class="p">\</span><span class="n">config</span><span class="p">\</span><span class="n">esml-rollout</span><span class="p">.</span><span class="n">prod</span><span class="p">.</span><span class="n">json</span> <span class="p">|</span> <span class="nb">ConvertFrom-Json</span><span class="p">).</span><span class="n">runtime</span>
+<a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a><span class="n">az</span> <span class="n">rest</span> <span class="p">-</span><span class="n">-method</span> <span class="n">get</span> <span class="p">-</span><span class="n">-url</span> <span class="s2">"https://management.azure.com/subscriptions/</span><span class="p">$(</span><span class="nv">$prod</span><span class="p">.</span><span class="n">subscription_id</span><span class="p">)</span><span class="s2">/resourceGroups/</span><span class="p">$(</span><span class="nv">$prod</span><span class="p">.</span><span class="n">resource_group</span><span class="p">)</span><span class="s2">/providers/Microsoft.MachineLearningServices/workspaces/</span><span class="p">$(</span><span class="nv">$prod</span><span class="p">.</span><span class="n">workspace_name</span><span class="p">)</span><span class="s2">/models/M05_air_passengers/versions?api-version=2024-10-01"</span> <span class="p">-</span><span class="n">-query</span> <span class="s2">"value[].{version:name, leading:properties.tags.leading, from:properties.tags.origin_environment, fromVersion:properties.tags.origin_model_version}"</span> <span class="n">-o</span> <span class="n">table</span>
+</code></pre></div>
+<h2 id="6-let-an-agent-retrain-the-model">6. Let an agent retrain the model<a class="headerlink" href="#6-let-an-agent-retrain-the-model" title="Permanent link">&para;</a></h2>
+<p>The <a href="https://github.com/jostrm/azure-enterprise-scale-ml/blob/main/usecase_code/40-agent-factory/49-agent-training-ml-churn-prediction/readme.md">agent use case</a>
+gives a Foundry agent four tools: read the status, retrain, run batch inference and summarize the predictions.
+The workflow prepares the agent from your MLOps configuration and the leading model in Dev. Every write to
+Azure is bound to a plan, and the run approves exactly that plan.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="n">gh</span> <span class="n">workflow</span> <span class="n">run</span> <span class="n">genaiops-dev</span><span class="p">.</span><span class="n">yml</span>
+</code></pre></div>
+<p>Follow the run. It takes about 12 minutes:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">watch</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">genaiops-dev</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span> <span class="p">-</span><span class="n">-exit-status</span>
+</code></pre></div>
+<p>Download the receipts and read the tool calls and the agent's answer:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="n">gh</span> <span class="n">run</span> <span class="n">download</span> <span class="p">(</span><span class="nb">Get-LastRunId</span> <span class="n">genaiops-dev</span><span class="p">.</span><span class="n">yml</span><span class="p">)</span> <span class="n">-n</span> <span class="n">agent-receipts</span> <span class="n">-D</span> <span class="p">..\</span><span class="n">agent-receipts</span>
+<a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="nv">$answer</span> <span class="p">=</span> <span class="nb">Get-ChildItem</span> <span class="p">..\</span><span class="n">agent-receipts</span> <span class="n">-Recurse</span> <span class="n">-Filter</span> <span class="n">answer</span><span class="p">.</span><span class="n">json</span> <span class="p">|</span> <span class="nb">Get-Content</span> <span class="n">-Raw</span> <span class="p">|</span> <span class="nb">ConvertFrom-Json</span>
+<a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="nv">$answer</span><span class="p">.</span><span class="n">function_calls</span> <span class="p">|</span> <span class="nb">Format-Table</span> <span class="n">name</span><span class="p">,</span> <span class="n">ok</span>
+<a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a><span class="nv">$answer</span><span class="p">.</span><span class="n">answer</span>
+</code></pre></div>
+<p>The agent retrains through the same pipeline as MLOps Dev and applies the same selection policy. With unchanged
+data, the candidate equals the leading model, so the answer says <code>champion_kept</code> and the batch forecast comes
+from the model you checked in.</p>
+<h2 id="clean-up-resources">Clean up resources<a class="headerlink" href="#clean-up-resources" title="Permanent link">&para;</a></h2>
+<p>Delete the project in each environment, then the scale sets, with
+<a href="../05-clean-up/">Quickstart: Clean up</a>. Delete Prod and Stage before Dev.</p>
+<h2 id="next-step">Next step<a class="headerlink" href="#next-step" title="Permanent link">&para;</a></h2>
+<ul>
+<li><a href="https://github.com/jostrm/azure-enterprise-scale-ml/blob/main/documentation/v2/30-39/37-mlops.md">MLOps: Machine learning model factory</a> explains the model lifecycle, the selection
+  policy and the promotion package.</li>
+<li><a href="https://github.com/jostrm/azure-enterprise-scale-ml/blob/main/copy_my_subfolders_to_my_grandparent/mlops/03_mlops_2026-09/readme.md">The MLOps template</a> lists
+  every workflow variable.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/azure/Enterprise-Scale-AIFactory" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/ai-machine-learning-mlops#ai-factory-for-organization-machine-learning-operations" target="_blank" rel="noopener" title="learn.microsoft.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M0 32h214.6v214.6H0zm233.4 0H448v214.6H233.4zM0 265.4h214.6V480H0zm233.4 0H448V480H233.4z"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.tabs.sticky", "navigation.sections", "navigation.expand", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "content.tabs.link", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../../assets/javascripts/libraries.js"></script>
+      
+    
+  </body>
+</html>

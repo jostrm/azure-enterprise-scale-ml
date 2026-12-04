@@ -632,6 +632,8 @@
       
         
       
+        
+      
     
     
     
@@ -843,6 +845,34 @@
     
   
     Clean up
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/06-mlops-genaiops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MLOps and GenAIOps from Dev to Prod
   
 
     
@@ -3758,7 +3788,7 @@ with both lines.</p>
 <tbody>
 <tr>
 <td><code>yaml</code></td>
-<td style="text-align: right;">418</td>
+<td style="text-align: right;">419</td>
 </tr>
 <tr>
 <td><code>env</code></td>
@@ -3778,7 +3808,7 @@ with both lines.</p>
 </tr>
 <tr>
 <td><code>json.dev</code></td>
-<td style="text-align: right;">426</td>
+<td style="text-align: right;">427</td>
 </tr>
 </tbody>
 </table>
@@ -4382,6 +4412,13 @@ with both lines.</p>
 <td>O</td>
 <td>Y: <code>false</code><br>J.dev: <code>false</code></td>
 <td>Turns on a private virtual machine in the project resource group, on the default subnet. An existing VM is not redeployed.</td>
+</tr>
+<tr>
+<td><!-- parameter yaml:enablePushOnACR --><!-- parameter json.dev:enablePushOnACR --><code>enablePushOnACR</code></td>
+<td>No verified binding</td>
+<td>O</td>
+<td>Y: <code>"false"</code><br>J.dev: <code>"false"</code></td>
+<td>ADO project pipeline extra access repair from full variables.json otherwise: true reapplies push/pull, Reader and human credential-list access; false does not revoke existing grants.</td>
 </tr>
 <tr>
 <td><!-- parameter yaml:enableRedisCache --><!-- parameter json.dev:enableRedisCache --><code>enableRedisCache</code></td>
