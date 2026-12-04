@@ -132,7 +132,10 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-12-01-preview' = {
     //} : null
     networkAclBypass:'AzureServices'
     publicNetworkAccess:(enablePublicGenAIAccess||enablePublicAccessWithPerimeter)?'Enabled':'Disabled'
-    virtualNetworkRules: enablePublicAccessWithPerimeter?[]:rules
+    // The filter above is on whenever vNetRules is given, so it always carries those rules. Perimeter mode
+    // (enablePublicAccessWithPerimeter) creates no private endpoint; emptying the rules there left Cosmos
+    // unreachable for the Foundry agent service (aif-220, 2026-12-04).
+    virtualNetworkRules: rules
   }
 }
 
