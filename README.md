@@ -30,6 +30,7 @@ Standard VM folder/Python paths are used unless you choose **Advanced settings**
 Requires configured models, Entra sign-in, reader permissions and private connectivity. A created Factory is a pre-requisite.
 [Prerequisites and portal inputs](./documentation/v2/quickstarts/04-first-agent-chat.md#deploy-agent-chat-from-the-azure-portal).
 
+# Enterprise Scale Azure Factory - Elevator explanation
 <p align="center">
 <b>Private, WAF-aligned full stack landing zones with AI on Azure, used since 2019.</b><br>
 Governed Microsoft Foundry, Azure Machine Learning and up to <b>+54</b> Azure resources for full-stack development, isolated across Dev, Stage and Prod environments. See <a href="https://jostrm.github.io/azure-enterprise-scale-ml/resources/" target="_blank"><b>Resources Library</b></a><br>
