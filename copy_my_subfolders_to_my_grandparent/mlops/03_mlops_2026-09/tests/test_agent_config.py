@@ -83,9 +83,20 @@ class AgentConfigTests(unittest.TestCase):
         self.assertEqual(pairs["--target"], "project001-dev")
         self.assertEqual(pairs["--project-endpoint"], FOUNDRY["endpoint"])
         self.assertEqual(pairs["--model-deployment"], "gpt-5.4-mini")
+        self.assertEqual((pairs["--agent-version"], result["agent_version"]), ("v2", "v2"),
+                         "the agent version follows the champion: a new leader gets its own agent binding")
         self.assertEqual(Path(pairs["--reviewed-rollout"]), (self.root / "mlops/config/esml-rollout.dev.json").resolve())
         self.assertEqual(Path(pairs["--output"]), (self.work / "config.json").resolve())
         self.assertEqual(result["config"], pairs["--output"])
+
+    def test_the_workflow_prepares_in_the_same_folder_on_every_run(self):
+        """aif-220, 2026-12-04: the agent stores the fingerprint of its configuration, paths included. A work folder
+        named after the run made every second run fail ("Persisted agent ownership/configuration does not match
+        this operator binding")."""
+        workflow = (TEMPLATE / "github" / "genaiops-dev.yml").read_text(encoding="utf-8")
+        work = [line.strip() for line in workflow.splitlines() if line.strip().startswith("WORK=")]
+        self.assertEqual(work, ['WORK="$RUNNER_TEMP/genaiops"'])
+        self.assertIn('rm -rf "$WORK"', workflow)
 
     def test_without_a_leader_trained_here_there_is_nothing_for_the_agent_to_retrain(self):
         for leader, message in (({"model_id": None, "tags": {}}, "no leading model"),

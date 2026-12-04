@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import TEMPLATE, consumer
+from unittest import mock
+
+from tests.support import ENDPOINT, FACTORY, TEMPLATE, consumer
 
 import main
 from ml_agent.configuration import write_json
@@ -29,6 +31,27 @@ class CommandTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.temporary.cleanup()
+
+    def test_init_config_names_the_agent_version(self):
+        """aif-220, 2026-12-04: the agent stores the fingerprint of its configuration, so a configuration with a
+        new champion needs its own agent version ("Persisted agent ownership/configuration does not match this
+        operator binding" on the second GenAIOps run). init-config takes that version; the default stays v1."""
+        orange = self.root / "versions" / "orange"
+        consumer(self.root / "versions", instantiate=False)
+        arguments = ["init-config", "--factory-config", str(orange / "aifactory" / "agent-factory" / "config.json"),
+                     "--target", "factory-test-project001-dev", "--orange-root", str(orange),
+                     "--reviewed-rollout", str(orange / "reviewed" / "esml-rollout.local.json"),
+                     "--champion-receipts", str(orange / "receipts" / "mlf-mp-02-1008"),
+                     "--project-endpoint", ENDPOINT, "--model-deployment", "gpt-test",
+                     "--state-root", str(orange / "aifactory" / "agent-factory" / "state")]
+        with mock.patch("agent_factory.cli.load_selection", return_value=(None, FACTORY, None)):
+            for extra, want in (([], "v1"), (["--agent-version", "v7"], "v7")):
+                output = self.root / "versions" / f"config-{want}.json"
+                code, result = run(*arguments, "--output", str(output), *extra)
+                self.assertEqual(code, 0, result)
+                self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["version"], want)
+            code, result = run(*arguments, "--output", str(self.root / "versions" / "bad.json"), "--agent-version", "not ok")
+            self.assertNotEqual(code, 0)
 
     def test_plan_prints_the_hash_to_approve(self):
         code, result = run("plan", "--config", str(self.config_path))

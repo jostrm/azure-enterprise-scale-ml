@@ -80,6 +80,9 @@ def prepare(consumer: Path, work: Path, *, environment: str, scenario: str, lead
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     key = f"project{number:03d}-{environment}"
+    # The agent stores the fingerprint of its configuration, champion included: every champion gets its own agent
+    # version, and a rerun with the same champion finds its agent unchanged.
+    agent_version = "v" + str(leader["model_id"]).rsplit(":", 1)[-1]
 
     def write(path: Path, value: dict) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,11 +97,12 @@ def prepare(consumer: Path, work: Path, *, environment: str, scenario: str, lead
         "schema": "esml.azureml-training-completion/v1", "status": "Completed",
         "model_id": leader["model_id"], "job": tags["pipeline_job"]})
     config = work / "config.json"
-    return {"config": str(config), "target": key, "champion": leader["model_id"], "init_config": [
+    return {"config": str(config), "target": key, "champion": leader["model_id"], "agent_version": agent_version,
+            "init_config": [
         "init-config", "--factory-config", str(factory_config), "--target", key, "--orange-root", str(work),
         "--reviewed-rollout", str(rollout), "--champion-receipts", str(champion.parent),
         "--project-endpoint", foundry["endpoint"], "--model-deployment", foundry["deployment"],
-        "--state-root", str(work / "state"), "--output", str(config)]}
+        "--state-root", str(work / "state"), "--agent-version", agent_version, "--output", str(config)]}
 
 
 def main() -> int:

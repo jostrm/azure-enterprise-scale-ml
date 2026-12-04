@@ -44,6 +44,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--project-endpoint")
     result.add_argument("--model-deployment")
     result.add_argument("--state-root", type=Path)
+    result.add_argument("--agent-version", default="v1",
+                        help="init-config: version in the agent name; one per configuration (a new champion needs a new one)")
     result.add_argument("--usecase", choices=[CHURN, AIR])
     result.add_argument("--fresh", action="store_true", help="Plan the next synthetic data version.")
     result.add_argument("--publish-shared", action="store_true",
@@ -131,7 +133,8 @@ def run(args) -> dict:
                              orange_root=args.orange_root, reviewed_rollout=args.reviewed_rollout,
                              project_endpoint=args.project_endpoint, model_deployment=args.model_deployment,
                              state_root=external(args.state_root), champion_receipts=args.champion_receipts,
-                             champion_model_id=champion_from_receipts(args.champion_receipts))
+                             champion_model_id=champion_from_receipts(args.champion_receipts),
+                             version=args.agent_version)
         write_json(destination, config)
         return {"config": str(destination), "owner": config["owner"], "cloud_mutations": False}
     if not args.config:

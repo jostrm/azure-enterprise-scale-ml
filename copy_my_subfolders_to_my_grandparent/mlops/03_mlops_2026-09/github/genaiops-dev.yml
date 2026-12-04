@@ -53,7 +53,10 @@ jobs:
       - name: Prepare the agent from the MLOps configuration
         run: |
           set -euo pipefail
-          WORK="$RUNNER_TEMP/genaiops-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # The same folder on every run: the agent stores the fingerprint of its configuration, paths included,
+          # so a folder named after the run would make every second run fail its ownership check.
+          WORK="$RUNNER_TEMP/genaiops"
+          rm -rf "$WORK"
           echo "WORK=$WORK" >> "$GITHUB_ENV"
           esml mlops-leader --config mlops/config/esml-rollout.dev.json --scenarios mlops/scenarios \
             --scenario "$SCENARIO" --output receipts > leader.json
