@@ -5,6 +5,8 @@ Choose from **147 non-legacy implementation templates** for DataOps, MLOps and G
 - <a href="https://jostrm.github.io/azure-enterprise-scale-ml/resources/" target="_blank"><b>Resources Library</b></a> - to see what Azure Resources you can use plug-and-play, in categories.<br>
 - <a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><b>Architecture library</b></a> Azure Resources connected with <b>Teams, Copilot, Fabric, Sharepoint</b> and which <b>Code template</b> to use.
 
+[End-user permissions for AI Factory agents](00-permissions-needed-endusers/readme.md) explains which templates access data as the signed-in user and which permissions administrators can approve before rollout.
+
 | Category | Non-legacy templates | What is counted |
 | --- | ---: | --- |
 | [Agent factory](40-agent-factory/readme.md) | **19** | Agent/framework choices and dedicated data, MCP, chat and voice integration templates across 12 implemented use-case folders. |
