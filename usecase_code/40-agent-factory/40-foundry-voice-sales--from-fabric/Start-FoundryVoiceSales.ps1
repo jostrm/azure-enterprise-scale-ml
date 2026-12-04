@@ -1,3 +1,5 @@
+# Usage: 
+# .\Start-FoundryVoiceSales.ps1 -Action Start -AllowAzure -Port 8766 -OpenBrowser
 #requires -Version 7.2
 [CmdletBinding()]
 param(

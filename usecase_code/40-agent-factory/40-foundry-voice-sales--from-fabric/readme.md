@@ -2,7 +2,9 @@
 
 ## 1. What
 
-A configurable sales assistant for a **trusted single-user DSVM session**: browser text first, optional native live voice, answers grounded through your published Fabric Data Agent. No Azure resources are provisioned; no backend is deployed. Azure/Fabric/voice verification is **NOT RUN** by the local tests.
+A configurable sales assistant for a **trusted single-user local session**: browser text first, optional native live voice, answers grounded through your published Fabric Data Agent. No Azure resources are provisioned; no backend is deployed. Azure/Fabric/voice verification is **NOT RUN** by the local tests.
+
+A DSVM is **not required**. Customers can reach the private solution from a local machine connected via **VPN**, from a **peered AI Factory network**, or from **Azure Virtual Desktop inside the private VNet**. Run the browser and local backend in the same trusted user session with the required network access; the app does not expose a shared remote web endpoint.
 
 Use the **Theme** dropdown above the conversation: **Gray** has Scout-style neutral
 surfaces; **Swedish Retail** uses blue controls, pale surfaces, dark question
@@ -21,11 +23,11 @@ Foundry executes the persisted `PromptAgentDefinition`; this is **not** a custom
 
 - Python **3.13**, PowerShell **7.2+**, Git and Azure CLI; Node only for offline UI tests (no npm dependencies).
 - Existing Foundry project and published prompt-agent name/version; a publisher needs an existing compatible model deployment. Optional Voice Live needs a verified compatible native realtime model/endpoint and approved processing region.
-- Published Fabric Data Agent, paid F2+/P1+ capacity, tenant switches and source permissions; one signed-in Entra user per DSVM OS user. Azure RG RBAC does **not** grant Fabric access.
+- Published Fabric Data Agent, paid F2+/P1+ capacity, tenant switches and source permissions; one signed-in Entra user per OS user. Azure RG RBAC does **not** grant Fabric access.
 - **Foundry User** at project scope for this version-validating client; endpoint-only Agent Consumer is insufficient. Voice has additional resource-scoped permissions: see the access guide below.
-- Approved DSVM DNS/TLS routing and, if required, private endpoints. Private support is conditional, not a promise: read [access and networking](docs/access-and-networking.txt).
+- Approved DNS/TLS routing from the machine running the app and, if required, private endpoints. VPN, VNet peering or Azure Virtual Desktop connectivity must include the required routes and private DNS resolution. Private service support is conditional, not guaranteed by network access alone: read [access and networking](docs/access-and-networking.txt).
 
-## 4. DSVM quickstart
+## 4. Quickstart
 
 Work inside your copied template, for example `<consumer-root>\aifactory-usecase-code\40-agent-factory\40-foundry-voice-sales--from-fabric`. Do not work from an administrator's personal environment.
 
@@ -68,13 +70,13 @@ Never put tokens in `.env`, browser storage, notebooks, logs, or source control.
 .\Start-FoundryVoiceSales.ps1 -Action Connectivity -AllowAzure # Add -RequirePrivate if required
 .\Start-FoundryVoiceSales.ps1 -Action Discover -AllowAzure
 .\Start-FoundryVoiceSales.ps1 -Action Smoke -AllowAzure -Question "<approved known-answer sales question>"
-.\Start-FoundryVoiceSales.ps1 -Action Start -AllowAzure -OpenBrowser
+.\Start-FoundryVoiceSales.ps1 -Action Start -AllowAzure -Port 8766 -OpenBrowser
 # Later, close only this template's owned local server:
 .\Start-FoundryVoiceSales.ps1 -Action Stop
 .\Start-FoundryVoiceSales.ps1 -Action Test             # Python + Node, offline
 ```
 
-`Text -AllowAzure -Question "..."` sends one grounded question. `Smoke` checks diagnostics/discovery/text, **not voice**. `Start` binds `127.0.0.1:8765`; choose `-Port 8766` for another instance and optional `-EnvFile "<absolute-path>"`. Check/Validate/Stop/Test do not require Azure consent.
+`Text -AllowAzure -Question "..."` sends one grounded question. `Smoke` checks diagnostics/discovery/text, **not voice**. The Start command above runs locally at `http://127.0.0.1:8766/` and opens the browser. Without `-Port`, `Start` defaults to `127.0.0.1:8765`; choose a distinct port for another instance and optionally use `-EnvFile "<absolute-path>"`. Check/Validate/Stop/Test do not require Azure consent.
 
 **Notebook:** open [quickstart.ipynb](quickstart.ipynb) using the existing VS Code Jupyter extension and an already working Python 3.13 kernel to execute its explicitly enabled Setup cell. That cell calls `Setup -Notebook`, installing the complete `requirements-notebook.lock.txt` (including `ipykernel`) only into `.venv`. If you have no working notebook kernel, first run `.\Start-FoundryVoiceSales.ps1 -Action Setup -Notebook` in PowerShell. Then select the template's `.venv` interpreter and rerun notebook configuration. No global kernel registration or automatic global installs are needed or permitted. Ordinary `Setup` stays lightweight; `-Notebook` is valid only with Setup. Run All defaults to no Azure, installs, publication, or server launch. Use this route **instead of** repeating the remaining PowerShell workflow.
 
@@ -90,7 +92,7 @@ This creates a Foundry prompt-agent version only. Set the returned `FOUNDRY_AGEN
 
 - Offline checks/tests pass; Start reports local health. **Neither proves cloud access.**
 - Discover finds the published Fabric question tool. A known-answer text question returns the correct permitted source result through the persisted Foundry agent.
-- Optional voice: the DSVM browser captures a real microphone, plays the grounded answer, and interruption stops playback correctly. Preserve the authoritative grounded transcript; native speech is provisional.
+- Optional voice: the browser in the user's session captures a real microphone, plays the grounded answer, and interruption stops playback correctly. Preserve the authoritative grounded transcript; native speech is provisional.
 
 Each OS user runs their own instance and Azure CLI identity; Fabric applies **that user's** actual permissions. Loopback, same-origin checks and a session cookie do **not** authenticate other OS users. Shared/untrusted multi-user hosts and team-shared web-server deployment are unsupported.
 
