@@ -1157,7 +1157,8 @@ def validate_deletion(document):
         owner = resource.get("owner")
         require(isinstance(owner, dict) and owner.get("factory_id") == target["factory_id"]
                 and owner.get("scaleset_id") == target["scaleset_id"], "unknown-resource-ownership")
-        require(not owner.get("project_id") or owner["project_id"] in target["project_ids"],
+        require(not owner.get("project_id") or owner["project_id"] in target["project_ids"]
+                or resource.get("retired_project_id") == owner["project_id"] == retired_project_remnant(owner, target),
                 "project-ownership-mismatch")
         depends = resource.get("depends_on")
         require(isinstance(depends, list) and all(isinstance(value, str) for value in depends),
@@ -2709,18 +2710,20 @@ def frozen_closure(closure):
     return {**closure, "providers": {}}
 
 
-def retired_project_remnant(tagged, target):
+def retired_project_remnant(owner, target):
     """The project id of a deleted project's remnant that the scale-set deletion owns, or None.
 
-    aif-156 (2026-12-04, video 11 Scenario 5, run 2804): a project deleted with include_project_subnets false leaves
-    its NSGs in the scale set's common group, tagged with the project. The register no longer places that project, so
-    the target lists no project for it and Prepare stopped with project-ownership-mismatch. The whole scale set is
-    deleted, so its own factory and scale-set tags prove the owner; tags of another scale set or factory still block.
+    aif-156 (2026-12-04, video 11 Scenario 5, runs 2804 and 2806): a project deleted with include_project_subnets
+    false leaves its NSGs and their rules in the scale set's common group, owned by the project through tags or the
+    project's deployment receipt. The register no longer places that project, so the target lists no project for it
+    and Prepare stopped with project-ownership-mismatch. The whole scale set is deleted, so an owner that names this
+    factory and this scale set proves it; the recorded owner stays unchanged, so Execute rechecks tags and receipts
+    exactly. An owner of another scale set or factory still blocks.
     """
-    project = tagged.get("project_id")
+    project = owner.get("project_id")
     if not project or project in target["project_ids"]:
         return None
-    if any(tagged.get(key) != target[key] for key in ("factory_id", "scaleset_id")):
+    if any(owner.get(key) != target[key] for key in ("factory_id", "scaleset_id")):
         return None
     return project
 
@@ -2754,10 +2757,7 @@ def freeze_deletion_inventory(cloud, document, ownership_records):
         require(not project_resource_shared(body), "shared-resource-delete-forbidden")
         tags = body.get("tags") or {}
         tagged = {key: tags[TAG_KEYS[key]] for key in TAG_KEYS if TAG_KEYS[key] in tags}
-        retired = retired_project_remnant(tagged, document["target"])
-        if retired:
-            item = {"owner": owner, "ownership_source": "tags", "retired_project_id": retired}
-        elif tagged:
+        if tagged:
             item = {"owner": tagged, "ownership_source": "tags"}
         else:
             item = dict(ownership_records.get(resource_id, {}))
@@ -2779,6 +2779,9 @@ def freeze_deletion_inventory(cloud, document, ownership_records):
                 # Pipeline-created children (role assignments, peerings, tables) record no receipt.
                 parent = (receipt_parent_id if superseded else managed_parent_id)(resource_id, bodies, owner)
                 item = {"owner": owner, "ownership_source": "managed-parent", "managed_parent_id": parent, **superseded}
+        retired = retired_project_remnant(item["owner"], document["target"])
+        if retired:
+            item["retired_project_id"] = retired
         resources.append({**item, "id": resource_id, **metadata, "delete": True,
                           "depends_on": sorted(cross_group_references(body, arm_scope(resource_id)))})
     closure = frozen_closure(closure)
