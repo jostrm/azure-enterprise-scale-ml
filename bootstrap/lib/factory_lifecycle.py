@@ -2710,6 +2710,18 @@ def frozen_closure(closure):
     return {**closure, "providers": {}}
 
 
+def absence_codes(resource_id, codes):
+    """The ARM 404 error codes that prove resource_id is gone: codes, plus the Authorization provider's own one.
+
+    aif-156 (2026-12-04, video 11 Scenario 5, run 2808): after the scale set's group and all 1,148 reviewed resources
+    were deleted, the absence check refused six role assignments, which Microsoft.Authorization answers with 404
+    RoleAssignmentNotFound instead of ResourceNotFound or ResourceGroupNotFound.
+    """
+    if "/providers/microsoft.authorization/roleassignments/" in str(resource_id).lower():
+        return tuple(codes) + ("RoleAssignmentNotFound",)
+    return tuple(codes)
+
+
 def retired_project_remnant(owner, target):
     """The project id of a deleted project's remnant that the scale-set deletion owns, or None.
 

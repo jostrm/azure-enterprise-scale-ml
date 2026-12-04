@@ -779,7 +779,7 @@ class NativeReconciliationEvidence:
                 else:
                     status, _, body = cloud.arm("GET", resource_id, row.get("api_version", fl.RG_API), allowed=(200, 404))
                     require(status == 404, "reconciliation-pending-delete-unverified")
-                    _not_found(body, ("ResourceNotFound", "ParentResourceNotFound"),
+                    _not_found(body, fl.absence_codes(resource_id, ("ResourceNotFound", "ParentResourceNotFound")),
                                "reconciliation-pending-delete-absence-unverified")
                 # The native receipt predates DELETE and has no terminal response.
                 # A still-present resource cannot prove its asynchronous delete ended.
@@ -840,8 +840,8 @@ class NativeReconciliationEvidence:
                         status, _, body = cloud.arm("GET", row["id"], row.get("api_version", fl.RG_API),
                                                      allowed=(200, 404))
                         require(status == 404, "reconciliation-completed-delete-reappeared")
-                        _not_found(body, ("ResourceGroupNotFound",) if fl.RG_ID.fullmatch(key)
-                                   else ("ResourceNotFound", "ParentResourceNotFound"),
+                        _not_found(body, fl.absence_codes(key, ("ResourceGroupNotFound",) if fl.RG_ID.fullmatch(key)
+                                   else ("ResourceNotFound", "ParentResourceNotFound")),
                                    "reconciliation-completed-delete-absence-unverified")
                     outcome["effects"].append({"id": key, "present": False})
                 else:

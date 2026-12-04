@@ -651,8 +651,8 @@ class NativeExecutor:
                     status, _, body = cloud.arm("GET", row["id"], row.get("api_version", fl.RG_API), allowed=(200, 404))
                     require(status == 404, "deleted-resource-reappeared")
                     from pipeline_lifecycle_reconciliation import _not_found
-                    _not_found(body, ("ResourceGroupNotFound",) if fl.RG_ID.fullmatch(row["id"])
-                               else ("ResourceNotFound", "ParentResourceNotFound", "ResourceGroupNotFound"),
+                    _not_found(body, fl.absence_codes(row["id"], ("ResourceGroupNotFound",) if fl.RG_ID.fullmatch(row["id"])
+                               else ("ResourceNotFound", "ParentResourceNotFound", "ResourceGroupNotFound")),
                                "deleted-resource-absence-unverified")
                     removed.append(row["id"])
                     if row.get("already_absent") is True:
