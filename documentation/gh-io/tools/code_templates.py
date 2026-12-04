@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
+from mkdocs.structure.files import File
+
 
 SITE = Path(__file__).resolve().parents[1]
 REPOSITORY = Path(__file__).resolve().parents[3]
@@ -87,6 +89,22 @@ def shell(noun, total, filters, cards):
         + '<p class="esaf-library__empty" hidden>Nothing matches. Clear a filter or change the search.</p></div>')
 
 
+def preview_uri(template, kind):
+    return f'assets/code-templates/{template["id"]}/{kind}{Path(template["preview"][kind]).suffix}'
+
+
+def on_files(files, config):
+    for template in load()["templates"]:
+        if "preview" not in template:
+            continue
+        for kind in ("image", "thumbnail"):
+            source = REPOSITORY / template["preview"][kind]
+            if not source.is_file():
+                raise FileNotFoundError(f"Code template preview is missing: {source}")
+            files.append(File.generated(config, preview_uri(template, kind), abs_src_path=str(source)))
+    return files
+
+
 def library(data):
     """The code templates library: a search box, three rows of filters and one card for each template."""
     templates = data["templates"]
@@ -98,14 +116,26 @@ def library(data):
                          *template["tags"], template["path"]]).lower()
         links = [f'<a href="{GITHUB_TREE}{quote(template["path"])}">Open the template</a>',
                  f'<a href="{GITHUB_BLOB}{quote(template["readme"])}">Read the guide</a>']
+        introduction = (
+            f'<h3 class="esaf-card__title">{number}{escape(template["title"])}</h3>'
+            f'<p class="esaf-card__summary">{escape(template["summary"])}</p>')
+        if "preview" in template:
+            image = "../" + quote(preview_uri(template, "image"))
+            thumbnail = "../" + quote(preview_uri(template, "thumbnail"))
+            links[1] = f'<a href="{image}">Open thumbnail</a>'
+            introduction = (
+                f'<div class="esaf-card__header"><div>{introduction}</div>'
+                f'<a class="esaf-card__thumbnail" href="{image}" '
+                f'aria-label="Open thumbnail: {escape(template["title"])}">'
+                f'<img src="{thumbnail}" alt="{escape(template["preview"]["alt"])}" '
+                'width="900" height="900" loading="lazy" decoding="async"></a></div>')
         if "number" in template:
             links.append('<a href="../architectures/#the-numbers-on-the-images">architecture</a>')
         cards.append(
             f'<article class="esaf-card" id="{template["id"]}" data-factory="{escape(template["factory"])}" '
             f'data-service="{escape("|".join(template["services"]))}" data-tag="{escape("|".join(template["tags"]))}" '
             f'data-text="{escape(text)}">'
-            f'<h3 class="esaf-card__title">{number}{escape(template["title"])}</h3>'
-            f'<p class="esaf-card__summary">{escape(template["summary"])}</p>'
+            f'{introduction}'
             f'<p class="esaf-card__tags">{tags([template["factory"]], "factory")}{tags(template["services"], "service")}'
             f'{tags(template["tags"], "tag")}</p>'
             f'<p class="esaf-card__path"><code>{escape(template["path"])}</code></p>'

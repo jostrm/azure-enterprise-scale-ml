@@ -69,6 +69,11 @@
       "summary": "A sales assistant in the browser: a Foundry prompt agent answers from a Fabric data agent over MCP, with optional live voice.",
       "path": "usecase_code/40-agent-factory/40-foundry-voice-sales--from-fabric",
       "readme": "usecase_code/40-agent-factory/40-foundry-voice-sales--from-fabric/readme.md",
+      "preview": {
+        "image": "usecase_code/40-agent-factory/40-foundry-voice-sales--from-fabric/docs/images/foundry-voice-sales-banner.png",
+        "thumbnail": "usecase_code/40-agent-factory/40-foundry-voice-sales--from-fabric/docs/images/foundry-voice-sales-thumbnail.png",
+        "alt": "Gray dark and Swedish Retail light themes."
+      },
       "factory": "Agent Factory",
       "services": ["Fabric", "Microsoft Foundry", "Voice Live"],
       "tags": ["fabric", "prompt-agent", "mcp", "voice", "web-app", "notebook"]

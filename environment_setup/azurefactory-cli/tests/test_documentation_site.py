@@ -262,6 +262,78 @@ def test_code_templates_cards_use_compact_architecture_links():
     assert labels == ["architecture"] * sum("number" in template for template in data["templates"])
 
 
+def test_code_templates_voice_sales_card_opens_its_preview_without_changing_other_guides():
+    library = tool("code_templates")
+    data = library.load()
+    rendered = library.render(library.LIBRARY, data)
+    cards = dict(re.findall(r'<article[^>]+id="([^"]+)"[^>]*>(.*?)</article>', rendered, re.S))
+    identifier = "foundry-voice-sales-from-fabric"
+    card = cards[identifier]
+    image = f"../assets/code-templates/{identifier}/image.png"
+    thumbnail = f"../assets/code-templates/{identifier}/thumbnail.png"
+    assert f'<a href="{image}">Open thumbnail</a>' in card
+    assert 'class="esaf-card__header"' in card
+    assert f'class="esaf-card__thumbnail" href="{image}"' in card
+    assert f'src="{thumbnail}"' in card and 'width="900" height="900"' in card
+    assert 'loading="lazy"' in card and 'alt="Gray dark and Swedish Retail light themes.' in card
+    assert "Read the guide" not in card
+    for template in data["templates"]:
+        assert library.GITHUB_TREE + template["path"] in cards[template["id"]]
+        if template["id"] != identifier:
+            assert f'href="{library.GITHUB_BLOB}{template["readme"]}">Read the guide</a>' in cards[template["id"]]
+            assert "esaf-card__thumbnail" not in cards[template["id"]]
+
+
+def test_code_templates_preview_images_are_published_from_their_repository_sources(site):
+    import struct
+
+    template = next(item for item in tool("code_templates").load()["templates"]
+                    if item["id"] == "foundry-voice-sales-from-fabric")
+    assert "preview" in template
+    for kind, dimensions in (("image", (3000, 1330)), ("thumbnail", (900, 900))):
+        source = ROOT / template["preview"][kind]
+        image = source.read_bytes()
+        assert image[:8] == b"\x89PNG\r\n\x1a\n"
+        assert struct.unpack(">II", image[16:24]) == dimensions
+        uri = f'assets/code-templates/{template["id"]}/{kind}.png'
+        published = site[2].get_file_from_path(uri)
+        assert published is not None, uri
+        assert Path(published.abs_src_path).resolve() == source.resolve()
+        assert not (SITE / "docs" / uri).exists(), "Do not maintain a second copy of the image."
+
+
+def test_code_templates_preview_accessible_text_is_escaped():
+    library = tool("code_templates")
+    data = library.load()
+    template = next(item for item in data["templates"] if item["id"] == "foundry-voice-sales-from-fabric")
+    template["preview"] = {"image": "example.png", "thumbnail": "small.png", "alt": 'Gray "dark" & <light>'}
+    template["title"] = 'Sales "preview" & <themes>'
+    rendered = library.library(data)
+    assert 'alt="Gray &quot;dark&quot; &amp; &lt;light&gt;"' in rendered
+    assert 'aria-label="Open thumbnail: Sales &quot;preview&quot; &amp; &lt;themes&gt;"' in rendered
+
+
+def test_code_templates_preview_changes_trigger_site_publication():
+    workflow = (ROOT / ".github" / "workflows" / "deploy-docs.yml").read_text(encoding="utf-8")
+    paths = re.findall(r"^\s+- '([^']+)'$", workflow, re.M)
+    template = next(item for item in tool("code_templates").load()["templates"]
+                    if item["id"] == "foundry-voice-sales-from-fabric")
+    for kind in ("image", "thumbnail"):
+        assert any(fnmatch.fnmatch(template["preview"][kind], pattern) for pattern in paths), kind
+
+
+def test_code_templates_missing_preview_fails_explicitly(site, monkeypatch, tmp_path):
+    from mkdocs.structure.files import Files
+
+    library = tool("code_templates")
+    data = library.load()
+    template = next(item for item in data["templates"] if "preview" in item)
+    template["preview"]["image"] = str(tmp_path / "missing.png")
+    monkeypatch.setattr(library, "load", lambda: data)
+    with pytest.raises(FileNotFoundError, match="Code template preview is missing"):
+        library.on_files(Files([]), site[1])
+
+
 def test_code_templates_page_shows_every_template_with_filters(site):
     _, config, _ = site
     library = tool("code_templates")
