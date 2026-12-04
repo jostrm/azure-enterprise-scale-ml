@@ -222,7 +222,10 @@ Machine Learning environment and publishes the verified data to the lake:
 'dev', 'test', 'prod' | ForEach-Object { gh workflow run mlops-setup.yml -f environment=$_ }
 ```
 
-Wait until the three runs show `completed` and `success`:
+The setup publishes the data once per environment and data version. To run it again for an environment that
+already holds the data, add `-f seed_lake=false`: a second publication of the same version is refused.
+
+Wait until the three runs show a check mark (`completed`, `success`):
 
 ```powershell
 gh run list --workflow mlops-setup.yml --limit 3
