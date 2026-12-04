@@ -22,7 +22,7 @@ DOCS_PAGES = {
     "setup/index.md": V2 / "quickstarts" / "README.md",
     **{"setup/" + name: V2 / "quickstarts" / name for name in (
         "01-install-esaf.md", "02-create-factory.md", "add-scale-set.md", "03-add-project.md",
-        "04-first-agent-chat.md", "05-clean-up.md")},
+        "04-first-agent-chat.md", "05-clean-up.md", "06-mlops-genaiops.md")},
     "usage/index.md": V2 / "usage" / "README.md",
     **{"usage/" + name: V2 / "usage" / name for name in (
         "prerequisites.md", "01-first-agent.md", "02-first-ml-model.md", "dashboards.md")},

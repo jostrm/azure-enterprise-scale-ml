@@ -8,6 +8,7 @@
   "cross_category": "Full stack",
   "not_listed": {
     "enablePersonas": "Access model of the project team, not an Azure resource.",
+    "enablePushOnACR": "Reapplies project access to the common container registry in the Azure DevOps pipeline; does not create an Azure resource.",
     "enablePublicGenAIAccess": "Networking mode, not an Azure resource.",
     "enablePublicAccessWithPerimeter": "Networking mode, not an Azure resource.",
     "enableEncryptionAtHost": "Option of the virtual machines and AKS nodes.",

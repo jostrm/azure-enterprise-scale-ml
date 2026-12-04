@@ -82,6 +82,7 @@ nav:
       - Add a project: setup/03-add-project.md
       - Enable ESAF Agent Chat: setup/04-first-agent-chat.md
       - Clean up: setup/05-clean-up.md
+      - MLOps and GenAIOps from Dev to Prod: setup/06-mlops-genaiops.md
   - "Usage docs: Project team":
       - Build in your project: usage/index.md
       - Prerequisites: usage/prerequisites.md

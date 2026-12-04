@@ -397,12 +397,12 @@ python -m unittest discover -s environment_setup/unit-tests/test-bicep/unit -p t
 
 | Source | Unique public keys |
 |---|---:|
-| `yaml` | 418 |
+| `yaml` | 419 |
 | `env` | 411 |
 | `bootstrap` | 93 |
 | `helper` | 17 |
 | `state` | 47 |
-| `json.dev` | 426 |
+| `json.dev` | 427 |
 
 Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).
 
@@ -501,6 +501,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:enablePersonas --><!-- parameter json.dev:enablePersonas -->`enablePersonas` | No verified binding | O | Y: `false`<br>J.dev: `false` | True selects groups-v1; false preserves configured legacy human/group grants. |
 | <!-- parameter yaml:enablePostgreSQL --><!-- parameter json.dev:enablePostgreSQL -->`enablePostgreSQL` | `ENABLE_POSTGRESQL` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure PostgreSQL |
 | <!-- parameter yaml:enableProjectVM --><!-- parameter json.dev:enableProjectVM -->`enableProjectVM` | `ENABLE_PROJECT_VM` | O | Y: `false`<br>J.dev: `false` | Turns on a private virtual machine in the project resource group, on the default subnet. An existing VM is not redeployed. |
+| <!-- parameter yaml:enablePushOnACR --><!-- parameter json.dev:enablePushOnACR -->`enablePushOnACR` | No verified binding | O | Y: `"false"`<br>J.dev: `"false"` | ADO project pipeline extra access repair from full variables.json otherwise: true reapplies push/pull, Reader and human credential-list access; false does not revoke existing grants. |
 | <!-- parameter yaml:enableRedisCache --><!-- parameter json.dev:enableRedisCache -->`enableRedisCache` | `ENABLE_REDIS_CACHE` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Cache for Redis |
 | <!-- parameter yaml:enableRedisManaged --><!-- parameter json.dev:enableRedisManaged -->`enableRedisManaged` | `ENABLE_REDIS_MANAGED` | O | Y: `"false"`<br>J.dev: `false` | Independent private, Entra-only Azure Managed Redis. |
 | <!-- parameter yaml:enableRetries --><!-- parameter json.dev:enableRetries -->`enableRetries` | `ENABLE_RETRIES` | O | Y: `"false"`<br>J.dev: `"false"` | Enable automatic job retries otherwise: true, enable automatic retries on failure for GenAI services deployment. |
