@@ -3193,6 +3193,26 @@ def platform_dropped_delegations(frozen, live, removed):
     return dropped
 
 
+
+def platform_dropped_traffic_consumers(expected, live, removed):
+    """Tagged traffic consumer ids the platform dropped from a retained VNet with a removed private endpoint.
+
+    aif-156 (2026-12-04, video 11 Scenario 4, run 2798): deleting project002's private endpoints shrank the shared VNet's
+    platform-maintained taggedTrafficConsumers list (cosmosdb, keyvault, storage slice -> keyvault). The entries are not
+    resources, no plan row can delete them, and the worker stopped with project-child-inventory-changed after a complete
+    deletion. Only a shrink of that list, while the run removed a private endpoint, counts as gone; an added entry and
+    every other child collection still compare exactly."""
+    if not any("/providers/microsoft.network/privateendpoints/" in item and item.count("/") == 8 for item in removed):
+        return set()
+    dropped = set()
+    for key, old in expected.items():
+        if not key.lower().endswith("/taggedtrafficconsumers") or key not in live or "ids" not in old:
+            continue
+        before, after = list(old.get("ids") or []), list(live[key].get("ids") or [])
+        if set(after) <= set(before) and after == [item for item in before if item in set(after)]:
+            dropped |= set(before) - set(after)
+    return dropped
+
 def _without_deleted_children(body, removed):
     if isinstance(body, list):
         return [_without_deleted_children(item, removed) for item in body
@@ -3279,6 +3299,7 @@ def verify_project_inventory(cloud, document, removed=()):
     removed = removed | (vanished & deletable)
     # The platform drops a subnet's delegation with its delegated service's last link (aif-154 2026-11-09, run 8d03dc78).
     removed = removed | platform_dropped_delegations(data["bodies"], bodies, removed)
+    removed = removed | platform_dropped_traffic_consumers(expected["collections"], closure["collections"], removed)
     # A provider-schema fingerprint is derived and warns, never blocks (as verify_full_inventory, 48b243f8; aif-138
     # 2026-11-01: the factory deletion's project stage under ARM throttling). The live closure decides.
     if not removed:
