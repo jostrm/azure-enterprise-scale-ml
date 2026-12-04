@@ -2,6 +2,16 @@
 **Release Tag:** [release_124](https://github.com/jostrm/azure-enterprise-scale-ml/releases/tag/release_124)  
 **Release Date:** January 2026
 
+## Cosmos DB reachable for Foundry agents in perimeter mode
+
+With `enablePublicAccessWithPerimeter=true` the project Cosmos DB switched its
+virtual network filter on but emptied its rules, and that mode creates no private
+endpoint, so Cosmos refused every caller and the Foundry agents API failed with
+`invalid_configuration`. The filter now always carries its rules, and the rules
+include the project's two `aca` subnets, where the Foundry agent service runs.
+
+Rerun the project pipeline (`04-databases`) to update an existing account.
+
 ## Common ACR discovery and credential access
 
 The classic and GenAI project pipelines now grant registry-scoped Reader to the

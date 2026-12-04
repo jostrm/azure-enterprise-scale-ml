@@ -415,6 +415,10 @@ module cosmosdb '../modules/databases/cosmosdb/cosmosdb.bicep' = if(!cosmosDBExi
     vNetRules: [
       ...( !empty(genaiSubnetId) ? [genaiSubnetId] : [] )
       ...( !empty(aksSubnetId) ? [aksSubnetId] : [] )
+      // The Foundry agent service runs in the aca subnets (the account's networkInjections subnet is aca-002)
+      // and reads its thread storage and agent index from this account.
+      ...( !empty(acaSubnetId) ? [acaSubnetId] : [] )
+      ...( !empty(aca2SubnetId) ? [aca2SubnetId] : [] )
     ]
     kind: (enableAFoundryCaphost && enableAIFoundry) ? 'GlobalDocumentDB' : cosmosKind
     minimalTlsVersion: cosmosMinimalTlsVersion
