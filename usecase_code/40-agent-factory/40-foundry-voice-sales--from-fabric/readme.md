@@ -1,5 +1,9 @@
 # Foundry voice sales — from Fabric
 
+![Foundry voice sales showcase: Gray dark, Swedish Retail light with voice controls, and Swedish Retail dark.](docs/images/foundry-voice-sales-banner.png)
+
+*Illustrative UI screenshots; see Architecture below for supported integrations.*
+
 ## 1. What
 
 A configurable sales assistant for a **trusted single-user local session**: browser text first, optional native live voice, answers grounded through your published Fabric Data Agent. No Azure resources are provisioned; no backend is deployed. Azure/Fabric/voice verification is **NOT RUN** by the local tests.
