@@ -117,6 +117,24 @@ def platform_child(item):
 OUTLIVING_TYPES = {"microsoft.network/privateendpoints", "microsoft.network/privateendpoints/privatelinkserviceproxies"}
 
 
+ACCOUNT_CAPABILITY_HOST = "microsoft.cognitiveservices/accounts/capabilityhosts"
+PROJECT_CAPABILITY_HOST = "microsoft.cognitiveservices/accounts/projects/capabilityhosts"
+
+
+def account_capability_hosts(identifier, row, deleted):
+    """The account capability hosts a project capability host must leave before.
+
+    aif-156 (2026-12-05, video 11 Scenario 6, worker run 2816): ARM answered 400 UserError to the account capability
+    host's DELETE while the project's own capability host still existed. Both are phase 0 with no reviewed
+    dependency, so id order sent the account host (".../capabilityhosts/...") before the project's (".../projects/...").
+    """
+    if str(row.get("type", "")).lower() != PROJECT_CAPABILITY_HOST:
+        return set()
+    account = identifier.rsplit("/projects/", 1)[0]
+    return {key for key, value in deleted.items() if key.startswith(account + "/capabilityhosts/")
+            and str(value.get("type", "")).lower() == ACCOUNT_CAPABILITY_HOST}
+
+
 def ordered_resources(rows):
     deleted = {row["id"].lower(): copy.deepcopy(row) for row in rows if row["delete"]}
     inherited = {}
@@ -131,6 +149,7 @@ def ordered_resources(rows):
         dependencies = {value.lower() for value in row.get("depends_on", []) if value.lower() in deleted}
         dependencies.update(inherited.get(identifier, ()))
         dependencies.update(parent for parent in deleted if identifier.startswith(parent + "/"))
+        dependencies.update(account_capability_hosts(identifier, row, deleted))
         if str(row.get("type", "")).lower() in OUTLIVING_TYPES:
             dependencies = {value for value in dependencies if phase(deleted[value]) >= phase(row)}
         fl.require(all(phase(row) <= phase(deleted[value]) for value in dependencies),
