@@ -803,12 +803,13 @@ class NativeReconciliationEvidence:
                 proofs.append({"deployment_id": path.path.lower(), "present": status == 200,
                                "state": body.get("properties", {}).get("provisioningState") if status == 200 else None})
         if _remote(document):
-            _, _, page = cloud.request("GET", fl.ARM + subscription
-                                      + "/providers/Microsoft.Resources/deployments?api-version=2022-09-01", fl.ARM)
-            require(isinstance(page, dict) and isinstance(page.get("value"), list) and not page.get("nextLink"),
-                    "reconciliation-complete-subscription-deployments-required")
+            # Every subscription-scope deployment must be terminal, so the list must be complete: completeness comes
+            # from following nextLink (aif-156, 2026-12-06, video 11 Scenario 6, run 2824: page 1 held 61 rows and a
+            # nextLink), never from demanding a single page.
+            deployments = fl.arm_listing(cloud, subscription + "/providers/Microsoft.Resources/deployments",
+                                         "2022-09-01", "reconciliation-complete-subscription-deployments-required")
             require(all(isinstance(row, dict) and row.get("properties", {}).get("provisioningState")
-                        in ("Succeeded", "Failed", "Canceled") for row in page["value"]),
+                        in ("Succeeded", "Failed", "Canceled") for row in deployments),
                     "reconciliation-subscription-deployment-not-terminal")
         return proofs
 

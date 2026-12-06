@@ -692,6 +692,33 @@ def arm_scope(resource_id):
     return match.group().lower()
 
 
+ARM_LISTING_PAGE_LIMIT = 100
+
+
+def arm_listing(cloud, path, api_version, code):
+    """Every row of one ARM collection listing (cloud.request GET, absolute URL), following nextLink to its end.
+
+    ARM pages a listing long before its documented page size: aif-156 (2026-12-06, video 11 Scenario 6, ADO run 2824,
+    Prepare) answered a subscription's deployment listing with 61 rows and a nextLink, so a "single page only" check
+    could never pass in a busy subscription. A list is complete only when nextLink is exhausted. Fails closed with
+    code on a malformed page, on a nextLink that is not https://management.azure.com with the same listing path (other
+    host, subscription, scope or collection), on a repeated nextLink and past ARM_LISTING_PAGE_LIMIT pages.
+    """
+    url = ARM + quote(path, safe="/().-_") + "?api-version=" + api_version
+    listing, host, rows, visited = urlsplit(url).path.lower(), urlsplit(ARM).netloc, [], set()
+    while url:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        require(parsed is not None and parsed.scheme == "https" and parsed.netloc.lower() == host
+                and parsed.path.lower() == listing and url not in visited
+                and len(visited) < ARM_LISTING_PAGE_LIMIT, code)
+        visited.add(url)
+        _, _, page = cloud.request("GET", url, ARM)
+        require(isinstance(page, dict) and isinstance(page.get("value"), list), code)
+        rows.extend(page["value"])
+        url = page.get("nextLink")
+    return rows
+
+
 def guid(value):
     return isinstance(value, str) and re.fullmatch(GUID, value) is not None
 
