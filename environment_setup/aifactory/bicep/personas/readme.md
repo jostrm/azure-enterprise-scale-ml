@@ -87,6 +87,79 @@ Do not overwrite existing configuration.
 | `lake` | Explicit HNS source account, filesystem, project and environment; required by the project model |
 | `adoption` | Reviewed legacy-removal inventory and trusted isolated ingestion/admin object IDs |
 | `security_review` | Keep all three flags false until the reviews are actually complete |
+| `project_data` | Optional, explicitly selected project artifact/upload containers, AML workspaces and attached runtime identities; never Common source writers |
+
+### Project uploads, AML artifacts and runtime outputs
+
+Management permissions do not authorize a Blob upload. Add `project_data` to
+the **same reviewed manifest used by `pipeline.py`** when a project needs document
+uploads, ML artifacts, outputs or stream checkpoints. Omission retains the old
+restricted persona behavior; it does not silently grant storage access.
+
+```json
+{
+  "project_data": {
+    "container_resource_ids": [
+      "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/contoso-esml-project001-sdc-dev-001-rg/providers/Microsoft.Storage/storageAccounts/contosoprojectdata/blobServices/default/containers/ml-model-factory"
+    ],
+    "aml_workspace_resource_ids": [
+      "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/contoso-esml-project001-sdc-dev-001-rg/providers/Microsoft.MachineLearningServices/workspaces/project001-ml"
+    ],
+    "runtimes": [{
+      "identity_resource_id": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/contoso-esml-project001-sdc-dev-001-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/project001-ml-jobs",
+      "compute_resource_ids": [
+        "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/contoso-esml-project001-sdc-dev-001-rg/providers/Microsoft.MachineLearningServices/workspaces/project001-ml/computes/cpu"
+      ],
+      "container_resource_ids": [
+        "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/contoso-esml-project001-sdc-dev-001-rg/providers/Microsoft.Storage/storageAccounts/contosoprojectdata/blobServices/default/containers/ml-model-factory"
+      ],
+      "source_read": false,
+      "eventhub_resource_ids": []
+    }]
+  }
+}
+```
+
+Replace these fictional IDs with actual **existing** project resources. For
+document uploads, select that project's existing upload container as an
+additional `container_resource_ids` entry; do not select a whole account or RG.
+The source-lake account is rejected even when it happens to be in the project RG.
+This bridge does not create containers, register datastores, create Event Hubs,
+or attach identities; those are reviewed infrastructure prerequisites.
+
+The normal project preflight/apply discovers and verifies each selected AML
+workspace's actual default Blob datastore **and** `workspaceblobstore` (SDK code
+and environment `LocalUpload`). It verifies they bind project workspace storage;
+it never assumes the training output datastore is the upload store. Core,
+member, admin and AI groups receive only container-scoped artifact
+read/write/delete/add/move and container metadata read. No keys, SAS issuance,
+ownership/ACL changes, container creation or Common-lake Blob Contributor grant
+is added. Existing AML modules use `systemDatastoresAuthMode: 'identity'`;
+legacy key-backed bindings must be reviewed and migrated, not bypassed by
+granting `datastores/listsecrets`.
+
+Runtime principal/client IDs are resolved from the actual UAMI, and attachment
+to every selected AML compute is checked before permissions are applied.
+That principal receives the selected output and actual AML artifact-container
+grants. Its explicit project Event Hub IDs receive **Azure Event Hubs Data
+Receiver**, not namespace ownership or sender privileges. Existing consumer
+groups, private connectivity and retention remain prerequisites. The same
+reviewed UAMI can be attached to a managed online endpoint; project AI/member/
+admin/core receive assign/read only on that exact UAMI. Endpoint image pulls
+still need the existing ACR/ABAC repository-reader grant for this UAMI; the
+registry image policy is not widened here.
+
+Set `source_read: true` **only after reviewing code execution and derived-data
+exposure**. It grants the resolved runtime principal user ACLs: environment
+directories `r-x`, files `r--`, ancestor `--x`, matching read-only defaults.
+It does not classify the runtime as a trusted writer, grant source RBAC, or
+relax the guard rejecting trusted ingestion/admin identities on
+developer-controlled compute. The existing complete source ACL/RBAC audit
+still runs. Other runtime grants are additive and are not deleted by this
+artifact reconciliation; offboarding/revocation remains an explicit review.
+
+For model runtime JSON, see
+[project-output configuration](../../../../usecase_code/50-ml-model-factory/user-config/readme.md#groups-v1-project-outputs-and-upload-artifacts).
 
 The project lake is required even when a legacy `enableProjectLakeAccess` flag
 is missing or false. The old flag cannot bypass the new authorization model.

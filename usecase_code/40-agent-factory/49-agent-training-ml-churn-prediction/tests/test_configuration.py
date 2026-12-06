@@ -5,7 +5,7 @@ from pathlib import Path
 
 from tests.support import TEMPLATE, consumer
 
-from ml_agent.configuration import fingerprint, paths, validate
+from ml_agent.configuration import champion_from_receipts, fingerprint, paths, validate, write_json
 from ml_agent.usecases import AIR, CHURN
 
 
@@ -29,6 +29,17 @@ class ConfigurationTests(unittest.TestCase):
         self.assertTrue(str(location.esml(CHURN)).endswith(
             r"ml-environment\outputs\49-agent-training-ml-churn-prediction\custom-pipeline\esml"))
         self.assertEqual(location.state.name, "v1")
+
+    def test_the_champion_is_the_model_the_receipts_registered(self):
+        """aif-220, 2026-12-04: init-config always wrote version 2; a later leader then failed in retrain with
+        "Champion receipts do not belong". The receipts name their own model."""
+        folder = Path(self.temporary.name) / "leader"
+        write_json(folder / "training-completion.json", {"model_id": "azureml:M05_air_passengers:7", "job": "j"})
+        self.assertEqual(champion_from_receipts(folder), "azureml:M05_air_passengers:7")
+        for content in ({"job": "j"}, {"model_id": "azureml:other_model:1"}):
+            write_json(folder / "training-completion.json", content)
+            with self.assertRaisesRegex(ValueError, "training-completion.json"):
+                champion_from_receipts(folder)
 
     def test_invalid_or_template_internal_configuration_is_rejected(self):
         cases = {

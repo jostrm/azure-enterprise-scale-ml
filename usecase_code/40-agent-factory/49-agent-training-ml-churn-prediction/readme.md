@@ -16,7 +16,7 @@ The agent supports exactly two use cases:
 
 | Use case | Model | What the agent does |
 | --- | --- | --- |
-| `49-agent-training-ml-churn-prediction` | `M49` | Creates a telco-churn use case from scratch, copied from the model factory's `batch/classification/azureml-pipeline` churn custom-pipeline template. It always uses **synthetic data**, publishes it to the AI Factory shared lake, trains it, registers it and runs batch scoring. |
+| `49-agent-training-ml-churn-prediction` | `M49` | Creates a telco-churn project copy from the model factory's `batch/classification/azureml-pipeline` churn custom-pipeline template. It consumes **prepublished synthetic data** in project IN, trains it, registers it and runs batch scoring. Shared ingestion is a separate operator command. |
 | `air-passengers` | `M05` | Retrains the existing model with its reviewed binding and data, then compares the result with the champion. A kept champion is a valid outcome, and scoring then uses the champion. |
 
 The churn data comes from `ml_model_factory.synthetic` (generator `telco-churn`, seed 49, 7,043 rows,
@@ -29,7 +29,7 @@ main.py ask --demo uc1|uc2
   Foundry prompt agent (existing chat deployment)  ->  function calls
   local, plan-bound MLRuntime (this process, over the private network)
     create_usecase_from_template  scenario + rollout binding + generated notebook + synthetic data
-                                  -> esml-v2 lake-seed staging -> create-only shared-lake publication
+                                  -> read/hash-verify the prepublished project IN release
     start_training / start_retraining   AzureMLRollout: prepare -> register definitions -> train
                                         (resumes the recorded job; never resubmits) -> gated registration
     run_batch_inference                 GOLD_INFERENCE plan -> create-only unlabeled gold input
@@ -48,7 +48,7 @@ Playground, deploy the hosted agent: it runs the same `MLRuntime` inside Foundry
 
 **Lake paths.** All paths are on the `esml_shared_lake` datastore, below `mlops/v1/`:
 
-- Master: `master/environments/<env>/datasets/<use case>/versions/<data version>`
+- Master (ingestion operator only): `master/environments/<env>/datasets/<use case>/versions/<data version>`
 - Project input: `projects/project<NNN>/environments/<env>/datasets/<use case>/versions/<data version>/in`
 - Use case: `projects/project<NNN>/environments/<env>/usecases/<use case>/...`
 
@@ -71,7 +71,9 @@ a job twice.
 - The reviewed `esml-rollout.local.json` that contains the custom `air-passengers` binding.
 - The champion run's `training-completion.json`.
 - Existing Azure ML computes, environment and datastore. This example never creates them.
-- Data-plane access for the signed-in operator. This example never assigns roles.
+- Project input read access for the CLI caller or hosted identity; project use-case output/state write
+  access and Azure ML artifact-upload permissions for the actual caller/job identities.
+  Routine execution needs no master/product/blueprint writes. This example never assigns roles.
 - Private connectivity (VPN) to the Azure ML workspace, the shared lake and the Foundry project.
 
 ## Setup
@@ -118,6 +120,30 @@ $py = ".\.venv\Scripts\python.exe"
 & $py main.py ask --config <config> --demo uc2 <approval flags>   # retrain and score M05
 ```
 
+**Ingestion publication is separate.** Before the first project run, an approved
+ingestion operator publishes the selected version (or supplies an already published
+project release with its `_SUCCESS.json` and payload hashes):
+
+```powershell
+& $py main.py plan --config <config> --publish-shared
+# Review the printed exact roots and SHA-256 using the ingestion operator's own CLI identity.
+& $py main.py publish-shared --config <config> --usecase 49-agent-training-ml-churn-prediction `
+  --approved-plan <publication-plan.json> --plan-sha256 <hex> --apply
+# Return to the ordinary project identity and create/approve a normal plan.
+& $py main.py plan --config <config>
+& $py main.py create-usecase --config <config> --usecase 49-agent-training-ml-churn-prediction `
+  --approved-plan <project-plan.json> --plan-sha256 <hex> --apply
+```
+
+Only a `plan --publish-shared` authorizes `publish-shared`. Its exact release roots include
+`_system/blueprints/<version>`, master datasets/products, project dataset IN, and the project's
+dataops/training snapshots. Grants must cover only approved paths and necessary traversal/lock
+operations; do not attach a trusted source-writer identity to developer-controlled compute or
+hosted agents. `create-usecase` performs no shared staging or publication and never reads master
+or global blueprints: the runtime layout is bundled code. Missing project resources return the
+exact path and operator command; there is no writer-identity fallback. Receipt files remain
+under the configured consumer state root (hosted mirrors stay under the project use-case root).
+
 `create-usecase`, `train`, `retrain` and `infer` run the same operations without the model, using
 `--usecase`. Rerunning any of them resumes from receipts and does not repeat a recorded job.
 
@@ -125,7 +151,7 @@ If an inference job fails, the next `infer` starts a fresh attempt (`-a2` to `-a
 its own receipts and its own create-only lake paths, so a recorded job is never resubmitted.
 
 - `--fresh` plans the next immutable data version (`aif49-synth-v<n>`). Published versions are never
-  overwritten or deleted.
+  overwritten or deleted; the ingestion operator must prepublish that version before project execution.
 - The commands keep the workstation awake during bounded Azure waits. After a sleep or VPN drop,
   rerun the same command with the same approved plan.
 
@@ -175,9 +201,10 @@ Playground conversations.
 never assigns roles. An administrator grants that identity the following roles, and nothing broader:
 
 - `AzureML Data Scientist` on the Azure ML workspace.
-- `Storage Blob Data Contributor` on the shared-lake container. Use an ABAC condition that limits
-  writes and deletes to the M49 dataset paths, the two use-case roots and the publication blueprint
-  prefix.
+- Read-only access to the selected prepublished project dataset versions. Write access only to
+  the two approved project use-case output roots and M49 `agent-state` subtree (including its
+  lease/ETag operations). Use scoped ACLs/ABAC rather than an unrestricted container role.
+  No master dataset, shared product or global blueprint write rights are needed.
 - `Storage Blob Data Contributor` on the workspace default blob container, with an ABAC condition that
   limits writes and deletes to `LocalUpload/`, when that datastore uses identity-based access. Azure ML
   code uploads then use the caller's identity.
@@ -197,7 +224,7 @@ consumer state folder. Then open the agent in the Foundry Playground, for exampl
 1. "What is the status of both use cases?"
 2. "Recreate the churn use case from scratch, train it and score new customers. Also retrain
    air-passengers and score it." The agent proposes a plan for both use cases.
-3. "approve <code>". The agent publishes the synthetic data and starts both trainings.
+3. "approve <code>". The agent verifies the prepublished project data and starts both trainings.
 4. "Are the trainings done? Then score both use cases." Repeat until the predictions summaries appear.
 
 ## Test retraining of ML via Agent

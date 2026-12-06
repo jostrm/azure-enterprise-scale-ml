@@ -1,0 +1,808 @@
+{
+  "schema": 1,
+  "roots": {
+    "00-install-prereqs": "Administrator-only installer; offline prerequisite notebook, no automatic elevation.",
+    "10-azure-function": "Two Function templates; local checks/tests, not invented HTTP servers.",
+    "20-agent-foundry": "Current Responses/Fabric scripts; retired examples and imported agent definitions excluded.",
+    "30-machine-learning": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory.",
+    "40-agent-factory": "Shared operator, application, hosted framework leaves and dedicated CLIs.",
+    "50-ml-model-factory": "Canonical catalog determines supported serving/task/technology leaves."
+  },
+  "entries": [
+    {
+      "id": "agent-factory",
+      "path": "40-agent-factory",
+      "title": "Agent Factory operator",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "agent_factory/__main__.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "config.example.json",
+      "tests": [
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests"
+      ],
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run",
+        "Test"
+      ]
+    },
+    {
+      "id": "factory-agent",
+      "path": "40-agent-factory/40-aifactory-agent",
+      "title": "AI Factory documentation agent",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.lock.txt",
+      "run": [
+        "-m",
+        "aifactory_agent",
+        "--config",
+        "{config}",
+        "knowledge-status"
+      ],
+      "cloud": true,
+      "evidence": [
+        "aifactory_agent/__main__.py",
+        "aifactory_agent/web.py"
+      ],
+      "notes": "Start uses the existing ASGI application with loopback-only uvicorn, never its 0.0.0.0 CLI serve binding. Supply reviewed config.local.json with existing indexes/agent and auth. The azurefactory CLI dependency must already be installed in this .venv as documented; no automatic source/RBAC bootstrap.",
+      "python": "3.12",
+      "config": "config.example.json",
+      "tests": [
+        "-m",
+        "pytest",
+        "-q",
+        "tests"
+      ],
+      "server": {
+        "adapter": "factory-agent",
+        "health": "/health/ready"
+      },
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run",
+        "Start",
+        "Stop",
+        "Test"
+      ]
+    },
+    {
+      "id": "voice-sales",
+      "path": "40-agent-factory/40-foundry-voice-sales--from-fabric",
+      "title": "Foundry voice sales",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": null,
+      "run": null,
+      "cloud": false,
+      "evidence": [
+        "Start-FoundryVoiceSales.ps1",
+        "scripts/workflow_process.py",
+        "quickstart.ipynb"
+      ],
+      "notes": "Existing purpose-built safe notebook and PowerShell workflow retained unchanged.",
+      "python": "3.13",
+      "config": null,
+      "tests": null,
+      "server": null,
+      "existing": true,
+      "actions": [
+        "Check",
+        "Validate"
+      ],
+      "existing_actions": [
+        "Check",
+        "Setup",
+        "Validate",
+        "Diagnose",
+        "Connectivity",
+        "Discover",
+        "Publish",
+        "Text",
+        "Smoke",
+        "Start",
+        "Stop",
+        "Test"
+      ],
+      "existing_launcher": "Start-FoundryVoiceSales.ps1"
+    },
+    {
+      "id": "prompt-agent",
+      "path": "40-agent-factory/41-single-agent/prompt-agent",
+      "title": "Persistent prompt agents",
+      "kind": "cli",
+      "workspace": "../..",
+      "requirements": "../../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../../agent_factory/__main__.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "reviewer",
+        "docs"
+      ]
+    },
+    {
+      "id": "multi-agent",
+      "path": "40-agent-factory/42-multi-agent",
+      "title": "Hosted multi-agent team",
+      "kind": "cli",
+      "workspace": "..",
+      "requirements": "../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../agent_factory/__main__.py",
+        "main.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "reviewer",
+        "helpdesk-team"
+      ]
+    },
+    {
+      "id": "hosted-agent-framework",
+      "path": "40-agent-factory/41-single-agent/hosted-agent/agent-framework",
+      "title": "Hosted agent-framework",
+      "kind": "cli",
+      "workspace": "../../..",
+      "requirements": "../../../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../../../agent_factory/__main__.py",
+        "main.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../../../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "agent-framework"
+      ]
+    },
+    {
+      "id": "hosted-anthropic-agents",
+      "path": "40-agent-factory/41-single-agent/hosted-agent/anthropic-agents",
+      "title": "Hosted anthropic-agents",
+      "kind": "cli",
+      "workspace": "../../..",
+      "requirements": "../../../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../../../agent_factory/__main__.py",
+        "main.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../../../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "anthropic"
+      ]
+    },
+    {
+      "id": "hosted-custom",
+      "path": "40-agent-factory/41-single-agent/hosted-agent/custom",
+      "title": "Hosted custom",
+      "kind": "cli",
+      "workspace": "../../..",
+      "requirements": "../../../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../../../agent_factory/__main__.py",
+        "main.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../../../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "custom"
+      ]
+    },
+    {
+      "id": "hosted-github-copilot-sdk",
+      "path": "40-agent-factory/41-single-agent/hosted-agent/github-copilot-sdk",
+      "title": "Hosted github-copilot-sdk",
+      "kind": "cli",
+      "workspace": "../../..",
+      "requirements": "../../../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../../../agent_factory/__main__.py",
+        "main.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../../../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "copilot-sdk"
+      ]
+    },
+    {
+      "id": "hosted-langgraph",
+      "path": "40-agent-factory/41-single-agent/hosted-agent/langgraph",
+      "title": "Hosted langgraph",
+      "kind": "cli",
+      "workspace": "../../..",
+      "requirements": "../../../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../../../agent_factory/__main__.py",
+        "main.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../../../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "langgraph"
+      ]
+    },
+    {
+      "id": "hosted-openai-agent-sdk",
+      "path": "40-agent-factory/41-single-agent/hosted-agent/openai-agent-sdk",
+      "title": "Hosted openai-agent-sdk",
+      "kind": "cli",
+      "workspace": "../../..",
+      "requirements": "../../../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "../../../agent_factory/__main__.py",
+        "main.py"
+      ],
+      "notes": "Uses the shared operator, not the hosted main.py on the workstation. Run renders an offline plan for the explicit ConfigFile and Target. Hosted runtime dependencies belong in Foundry. Management access does not grant source data access; project/data identity and private DNS must be approved separately.",
+      "python": "3.13",
+      "config": "../../../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "agents": [
+        "knowledge",
+        "openai-sdk"
+      ]
+    },
+    {
+      "id": "data-ingestion",
+      "path": "40-agent-factory/43-data",
+      "title": "Approved data ingestion",
+      "kind": "cli",
+      "workspace": "..",
+      "requirements": "../requirements.txt",
+      "run": [
+        "-m",
+        "agent_factory",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "worker.py",
+        "../agent_factory/__main__.py"
+      ],
+      "notes": "Run uses the existing offline plan entrypoint, not a local MCP/voice server. Read template deployment parameters first. No upload, ingestion, publication or privilege grant is performed. Environment-driven integration plans require the variables documented by deploy.py.",
+      "python": "3.13",
+      "config": "../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ]
+    },
+    {
+      "id": "azure-mcp",
+      "path": "40-agent-factory/44-azure-mcp",
+      "title": "Azure MCP deployment plan",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "../requirements.txt",
+      "run": [
+        "deploy.py",
+        "plan",
+        "--config",
+        "{config}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "deploy.py"
+      ],
+      "notes": "Run uses the existing offline plan entrypoint, not a local MCP/voice server. Read template deployment parameters first. No upload, ingestion, publication or privilege grant is performed. Environment-driven integration plans require the variables documented by deploy.py.",
+      "python": "3.13",
+      "config": "../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ]
+    },
+    {
+      "id": "mcp-gateway",
+      "path": "40-agent-factory/45-aifactory-mcp-gateway",
+      "title": "MCP gateway deployment plan",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "../requirements.txt",
+      "run": [
+        "deploy.py",
+        "plan"
+      ],
+      "cloud": false,
+      "evidence": [
+        "deploy.py"
+      ],
+      "notes": "Run uses the existing offline plan entrypoint, not a local MCP/voice server. Read template deployment parameters first. No upload, ingestion, publication or privilege grant is performed. Environment-driven integration plans require the variables documented by deploy.py.",
+      "python": "3.13",
+      "config": null,
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "environment_file": true
+    },
+    {
+      "id": "factory-chat",
+      "path": "40-agent-factory/46-factory-chat-agent",
+      "title": "Factory Chat integration",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "../requirements.txt",
+      "run": [
+        "deploy.py",
+        "plan"
+      ],
+      "cloud": false,
+      "evidence": [
+        "deploy.py"
+      ],
+      "notes": "Run uses the existing offline plan entrypoint, not a local MCP/voice server. Read template deployment parameters first. No upload, ingestion, publication or privilege grant is performed. Environment-driven integration plans require the variables documented by deploy.py.",
+      "python": "3.13",
+      "config": null,
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "environment_file": true
+    },
+    {
+      "id": "live-voice",
+      "path": "40-agent-factory/47-aifactory-agent-live-voice",
+      "title": "Live voice integration",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "../requirements.txt",
+      "run": [
+        "deploy.py",
+        "plan"
+      ],
+      "cloud": false,
+      "evidence": [
+        "deploy.py"
+      ],
+      "notes": "Run uses the existing offline plan entrypoint, not a local MCP/voice server. Read template deployment parameters first. No upload, ingestion, publication or privilege grant is performed. Environment-driven integration plans require the variables documented by deploy.py.",
+      "python": "3.13",
+      "config": null,
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "environment_file": true
+    },
+    {
+      "id": "fabric-iq",
+      "path": "40-agent-factory/42-multi-agent-fabric-iq",
+      "title": "42-multi-agent-fabric-iq",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": [
+        "chat.py",
+        "{question}"
+      ],
+      "cloud": true,
+      "evidence": [
+        "chat.py",
+        "agents.py"
+      ],
+      "notes": "Ask an existing persisted agent only after configuration and separate publication are complete. Run never calls agents.py/setup_knowledge.py/upload_documents.py. Review Fabric/SharePoint source authorization and private networking independently of Azure roles.",
+      "python": "3.13",
+      "config": "parameters.env.template",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "environment_file": true
+    },
+    {
+      "id": "fabric-sharepoint",
+      "path": "40-agent-factory/43-data-fabric-sharepoint",
+      "title": "43-data-fabric-sharepoint",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": [
+        "chat.py",
+        "{question}"
+      ],
+      "cloud": true,
+      "evidence": [
+        "chat.py",
+        "agents.py"
+      ],
+      "notes": "Ask an existing persisted agent only after configuration and separate publication are complete. Run never calls agents.py/setup_knowledge.py/upload_documents.py. Review Fabric/SharePoint source authorization and private networking independently of Azure roles.",
+      "python": "3.13",
+      "config": "parameters.env.template",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "environment_file": true
+    },
+    {
+      "id": "rag-plan",
+      "path": "40-agent-factory/45-rag-agent",
+      "title": "Shared lake RAG plan",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "../requirements.txt",
+      "run": [
+        "main.py",
+        "plan",
+        "--config",
+        "{config}",
+        "--sources",
+        "{sources}",
+        "--source",
+        "{source}",
+        "--target",
+        "{target}"
+      ],
+      "cloud": true,
+      "evidence": [
+        "main.py"
+      ],
+      "notes": "Select one reviewed binding in SourcesFile and SourceKey. Run is a read-only CLOUD plan: it discovers Azure resources and reads the selected corpus, so ALLOW_AZURE is mandatory; only Check/Validate are offline. Approve this exact source and its private-network/identity access first. When root source selection is Common, supply binding.staging_storage_account_resource_id and binding.staging_container for existing private storage in the project resource group. Common staging is not supported. Ingestion, publication and role changes remain separate privileged workflows.",
+      "python": "3.13",
+      "config": "../config.example.json",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ]
+    },
+    {
+      "id": "split-tables",
+      "path": "40-agent-factory/48-rag-with-splitted-tables-acl-adlsgen2",
+      "title": "Split-table synthetic data",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": [
+        "main.py",
+        "generate",
+        "--output",
+        "{output}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "main.py"
+      ],
+      "notes": "Run generates deterministic synthetic files outside the replaceable template. It does not publish or index them. For separately approved cloud consumption, the native consume-existing --config command performs read-only verification of existing project copies. Native publish --apply is a separate intentional administrator operation, never invoked by this launcher. Subsequent ACL and paid-model experiments remain manually approved source workflows.",
+      "python": "3.13",
+      "config": "config.example.json",
+      "tests": [
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests"
+      ],
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run",
+        "Test"
+      ]
+    },
+    {
+      "id": "churn-training",
+      "path": "40-agent-factory/49-agent-training-ml-churn-prediction",
+      "title": "Churn offline reproduction",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": [
+        "main.py",
+        "offline",
+        "--config",
+        "{config}",
+        "--work",
+        "{output}"
+      ],
+      "cloud": false,
+      "evidence": [
+        "main.py"
+      ],
+      "notes": "Run executes the actual offline reproduction with synthetic data in a new external output folder. Install the documented esml-v2[train,storage,dev] dependency in this local .venv separately. No Kaggle download or Azure mutation. The separately approved native create-usecase consumes prepublished project releases and verifies remote manifests/blueprints without shared writes. Shared publication is an administrator-only plan --publish-shared then publish-shared --approved-plan ... --plan-sha256 ... --apply workflow; it is never invoked by this launcher or hosted agent tools. Environment outputs retain the configured project use-case paths.",
+      "python": "3.13",
+      "config": "config.example.json",
+      "tests": [
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests"
+      ],
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run",
+        "Test"
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "path": "30-machine-learning",
+      "reason": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory."
+    },
+    {
+      "path": "20-agent-foundry/_legacy",
+      "reason": "Retired classic Assistants examples; preserved as teaching source, not a supported runnable quickstart."
+    },
+    {
+      "path": "20-agent-foundry/multi-agent",
+      "reason": "Imported create_agent definitions only; no standalone execution entrypoint."
+    },
+    {
+      "path": "40-agent-factory/40-aifactory-agent-v2",
+      "reason": "Explicit README-only placeholder; use the implemented sibling."
+    },
+    {
+      "path": "data",
+      "reason": "Source data, not an application."
+    },
+    {
+      "path": "**/images, **/data, **/tests, **/infra, **/config, **/scripts",
+      "reason": "Assets, tests, infrastructure and implementation helpers belong to their owning template; not independent runnable leaves."
+    },
+    {
+      "path": "40-agent-factory/agent_factory",
+      "reason": "Shared operator package, covered by the 40-agent-factory entry."
+    },
+    {
+      "path": "50-ml-model-factory/accelerator, ml-environment, user-config",
+      "reason": "Shared engine, environments, configuration and teaching helpers; covered by model-factory root and catalog leaves."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/notebook",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/azureml-pipeline-with-automl-step",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    }
+  ]
+}

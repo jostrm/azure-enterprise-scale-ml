@@ -1,0 +1,189 @@
+name: MLOps Stage - promote, smoke test, batch score, approve
+# Started by MLOps Dev when a new leader was registered. The package of that run is registered in the Stage (test)
+# workspace as a new version with origin tags, smoke tested on a few rows, then scored on the full batch. The run
+# then pauses at the approval gate; only an approval promotes the same package to Prod.
+'on':
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Run id of the MLOps Dev run that holds the promotion-package artifact
+        type: string
+        required: true
+      scenario:
+        description: Scenario file name in mlops/scenarios (without .json)
+        type: string
+        default: air-passengers
+permissions:
+  contents: read
+concurrency:
+  group: mlops-stage-${{ inputs.scenario }}
+  cancel-in-progress: false
+env:
+  SCENARIO: ${{ inputs.scenario }}
+  ESML_REF: ${{ vars.MLOPS_ESML_REF || 'main' }}
+  STAGE: --config mlops/config/esml-rollout.test.json --scenarios mlops/scenarios --scenario ${{ inputs.scenario }} --output receipts
+jobs:
+  promote:
+    name: Promote the package to Stage
+    runs-on: ${{ fromJSON(vars.MLOPS_RUNNER_TEST || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ vars.MLOPS_ENVIRONMENT_STAGE || 'Stage' }}
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    outputs:
+      model_id: ${{ steps.import.outputs.model_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: promotion-package
+          path: promotion-package
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - name: Register the same artifact in the Stage workspace
+        id: import
+        run: |
+          set -euo pipefail
+          esml mlops-import $STAGE --package promotion-package | tee import.json
+          echo "model_id=$(jq -r .model_id import.json)" >> "$GITHUB_OUTPUT"
+          echo "Stage leader: \`$(jq -r .model_id import.json)\`, promoted from \`$(jq -r .origin_environment import.json)\`" >> "$GITHUB_STEP_SUMMARY"
+  smoke-test:
+    name: Smoke test in Stage
+    needs: promote
+    runs-on: ${{ fromJSON(vars.MLOPS_RUNNER_TEST || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ vars.MLOPS_ENVIRONMENT_STAGE || 'Stage' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Score a few rows and require one prediction per request
+        env:
+          MODEL_ID: ${{ needs.promote.outputs.model_id }}
+        run: |
+          set -euo pipefail
+          esml mlops-score $STAGE --model-id "$MODEL_ID" --inference-date "$(date -u +%F)" \
+            --inference-run-id "smoke-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
+            --sample-rows "${{ vars.MLOPS_SMOKE_ROWS || '3' }}" | tee smoke.json
+          echo "Smoke test: $(jq -r .rows smoke.json) predictions from \`$MODEL_ID\` (job $(jq -r .job smoke.json))" >> "$GITHUB_STEP_SUMMARY"
+  batch-score:
+    name: Batch scoring pipeline in Stage
+    needs: [promote, smoke-test]
+    runs-on: ${{ fromJSON(vars.MLOPS_RUNNER_TEST || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ vars.MLOPS_ENVIRONMENT_STAGE || 'Stage' }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      rows: ${{ steps.score.outputs.rows }}
+      predictions: ${{ steps.score.outputs.predictions }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Score the batch and write predictions to the lake
+        id: score
+        env:
+          MODEL_ID: ${{ needs.promote.outputs.model_id }}
+        run: |
+          set -euo pipefail
+          esml mlops-score $STAGE --model-id "$MODEL_ID" --inference-date "$(date -u +%F)" \
+            --inference-run-id "batch-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
+            --sample-rows "${{ vars.MLOPS_BATCH_ROWS || '12' }}" | tee batch.json
+          echo "rows=$(jq -r .rows batch.json)" >> "$GITHUB_OUTPUT"
+          echo "predictions=$(jq -r .predictions batch.json)" >> "$GITHUB_OUTPUT"
+          echo "Batch scoring: $(jq -r .rows batch.json) predictions at \`$(jq -r .predictions batch.json)\`" >> "$GITHUB_STEP_SUMMARY"
+  approval-environment:
+    name: Approval gate (protected environment)
+    needs: [promote, batch-score]
+    if: vars.MLOPS_APPROVAL_MODE == 'environment'
+    runs-on: ubuntu-latest
+    # The environment's required reviewers pause this job; an environment without that rule is not a gate.
+    environment: ${{ vars.MLOPS_APPROVAL_ENVIRONMENT || 'mlops-approval' }}
+    timeout-minutes: 5
+    steps:
+      - run: echo "Approved by the environment's reviewers" >> "$GITHUB_STEP_SUMMARY"
+  approval-issue:
+    name: Approval gate (issue)
+    needs: [promote, batch-score]
+    if: vars.MLOPS_APPROVAL_MODE != 'environment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 370
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for /approve or /reject from a named approver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_ID: ${{ needs.promote.outputs.model_id }}
+          ROWS: ${{ needs.batch-score.outputs.rows }}
+          PREDICTIONS: ${{ needs.batch-score.outputs.predictions }}
+          APPROVERS: ${{ vars.MLOPS_APPROVERS || github.repository_owner }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Model \`$MODEL_ID\` passed the smoke test and the batch scoring pipeline in Stage."
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Scenario | $SCENARIO |"
+            echo "| Batch predictions | $ROWS rows at \`$PREDICTIONS\` |"
+            echo "| Stage run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
+          } > evidence.md
+          python mlops/scripts/approval_gate.py --repository "$GITHUB_REPOSITORY" \
+            --title "Approve $MODEL_ID for Prod ($SCENARIO, Stage run $GITHUB_RUN_NUMBER)" \
+            --body-file evidence.md --approvers "$APPROVERS" --output approval.json
+          echo "Approved by $(jq -r .by approval.json) on issue #$(jq -r .issue approval.json)" >> "$GITHUB_STEP_SUMMARY"
+  promote-prod:
+    name: Promote the package to Prod
+    needs: [approval-environment, approval-issue]
+    if: always() && (needs.approval-environment.result == 'success' || needs.approval-issue.result == 'success')
+    runs-on: ${{ fromJSON(vars.MLOPS_RUNNER_PROD || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ vars.MLOPS_ENVIRONMENT_PROD || 'Prod' }}
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: promotion-package
+          path: promotion-package
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - name: Register the approved artifact in the Prod workspace
+        run: |
+          set -euo pipefail
+          esml mlops-import --config mlops/config/esml-rollout.prod.json --scenarios mlops/scenarios \
+            --scenario "$SCENARIO" --output receipts --package promotion-package | tee import.json
+          echo "Prod leader: \`$(jq -r .model_id import.json)\`" >> "$GITHUB_STEP_SUMMARY"

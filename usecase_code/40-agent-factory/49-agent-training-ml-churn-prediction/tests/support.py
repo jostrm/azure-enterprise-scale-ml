@@ -77,3 +77,22 @@ def air_passengers_csv(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def prepublished_churn(container, config: dict, version="aif49-synth-v1"):
+    """Provision a minimal project-only release as the separate ingestion operator."""
+    import hashlib
+    import json
+    from azure_esml.domain_layer.shared_lake import SharedLake
+    from ml_agent.usecases import CHURN, DATA_FILE
+
+    layout = SharedLake(config["aifactory"], config["environment"], config["shared_lake"]["prefix"])
+    project = f"{config['project_number']:03d}"
+    root = layout.project(project, CHURN, version)
+    raw = b"synthetic teaching data"
+    marker = {"schema": "ml-model-factory-publication/v1", "state": "committed", "kind": "shared-project",
+              "project": project, "dataset": CHURN, "version": version,
+              "environment": config["environment"], "aifactory": config["aifactory"],
+              "files": {"in/" + DATA_FILE: hashlib.sha256(raw).hexdigest()}}
+    container.upload_blob(root + "/in/" + DATA_FILE, raw, overwrite=False)
+    container.upload_blob(root + "/_SUCCESS.json", json.dumps(marker).encode(), overwrite=False)

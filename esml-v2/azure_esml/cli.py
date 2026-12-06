@@ -59,7 +59,147 @@ def parser():
         command = commands.add_parser(name, help="Publish or resolve an exact producer/variation silver product in a local/mounted catalog")
         for field in ("settings", "request", "root", "output"):
             command.add_argument("--" + field, type=Path, required=True)
+    # MLOps lifecycle of one reviewed scenario binding (domain_layer.mlops.ModelLifecycle); each call is one CI job.
+    helps = {"mlops-setup": "Prepare this environment's workspace once: lake datastore binding and pinned Azure ML environment",
+             "mlops-train": "Train, compare with the registry's leading version, register and tag a winner",
+             "mlops-leader": "Show this environment's leading version",
+             "mlops-export": "Write a registered version as a promotion package (artifact, hashes, origin)",
+             "mlops-import": "Register a promotion package as this environment's new leading version",
+             "mlops-score": "Plan GOLD_INFERENCE for a pinned version, then run it once as a pipeline job"}
+    for name, text in helps.items():
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--config", required=True, type=Path, help="Reviewed esml.azureml-rollout-config/v1 of this environment")
+        command.add_argument("--scenarios", required=True, type=Path, help="Folder of scenario JSON files")
+        command.add_argument("--scenario", required=True)
+        command.add_argument("--output", required=True, type=Path, help="Receipts folder of this environment")
+        command.add_argument("--credential", choices=("azure_cli", "managed_identity"), default="azure_cli")
+        command.add_argument("--managed-identity-client-id")
+        if name in ("mlops-train", "mlops-score"):
+            command.add_argument("--mode", choices=("custom", "automl"), help="Default: the binding's mode")
+            command.add_argument("--timeout-seconds", type=int, default=7200)
+            command.add_argument("--poll-seconds", type=int, default=30)
+        if name == "mlops-train":
+            command.add_argument("--run-id", required=True)
+            command.add_argument("--component-version", required=True)
+            command.add_argument("--selection-policy", required=True, type=Path)
+            command.add_argument("--data-date-utc", help="Default: the configuration's data_date_utc")
+            command.add_argument("--data-version", help="Default: the binding's data_version")
+        if name == "mlops-setup":
+            command.add_argument("--environment-file", required=True, type=Path, help="Azure ML environment YAML")
+        if name in ("mlops-export", "mlops-import"):
+            command.add_argument("--package", required=True, type=Path)
+        if name == "mlops-export":
+            command.add_argument("--model-id", required=True)
+        if name == "mlops-score":
+            command.add_argument("--inference-run-id", required=True)
+            command.add_argument("--model-id", help="With --inference-date: plan the scoring of this version first")
+            command.add_argument("--inference-date")
+            command.add_argument("--plan-only", action="store_true", help="Render and print the lake paths; submit nothing")
+            rows = command.add_mutually_exclusive_group()
+            rows.add_argument("--input", type=Path, help="Unlabeled rows with request_id (.csv or .parquet): upload "
+                              "them once as gold input, score them and check one prediction per request")
+            rows.add_argument("--sample-rows", type=int, help="Score this many held-out test rows sampled from the "
+                              "binding's lake source version (prepare + sample-requests), instead of --input")
     return root
+
+
+def _lake(life):
+    """The selected lake container of the lifecycle's project, signed in like the workspace backend."""
+    from azure.identity import AzureCliCredential
+    from .base_layer.lake_folder import BlobLakeFolder
+    storage = life.project.settings.storage
+    if not storage.get("account_name") or not storage.get("container"):
+        raise ValueError("The rollout configuration's selected storage target needs account_name and container")
+    credential = AzureCliCredential(subscription=life.project.target.subscription_id, process_timeout=60)
+    return BlobLakeFolder(f"https://{storage['account_name']}.blob.core.windows.net", storage["container"],
+                          root_prefix=storage.get("prefix", "mlops/v1"), credential=credential)
+
+
+def _rows(path: Path):
+    import pandas as pd
+    if path.suffix.lower() == ".csv":
+        return pd.read_csv(path)
+    if path.suffix.lower() == ".parquet":
+        return pd.read_parquet(path)
+    raise ValueError("--input must be a .csv or .parquet file")
+
+
+def _lifecycle(args):
+    """Composition root of the mlops-* commands: rollout configuration -> project -> backend -> ModelLifecycle."""
+    from .base_layer.azure_ml import AzureMLModelRegistry, AzureMLSDKBackend
+    from .domain_layer.mlops import ModelLifecycle
+    from .domain_layer.rollout import AzureMLRollout, project_from_rollout_config, scenario_number
+    config = load_json(args.config)
+    project = project_from_rollout_config(config, args.scenarios, scenario=args.scenario,
+                                          mode=getattr(args, "mode", None))
+    if args.credential == "managed_identity":
+        backend = AzureMLSDKBackend.from_managed_identity(project.target, client_id=args.managed_identity_client_id)
+    else:
+        if args.managed_identity_client_id:
+            raise ValueError("--managed-identity-client-id requires --credential managed_identity")
+        backend = AzureMLSDKBackend.from_cli(project.target, subscription_bound=True)
+    project = ESMLProject(project.settings, backend=backend)
+    life = ModelLifecycle(AzureMLRollout(project, args.output), AzureMLModelRegistry.for_backend(backend),
+                          model_number=scenario_number(config, args.scenario))
+    return life, config
+
+
+def _mlops(args):
+    from ml_model_factory.azureml import ModelSelectionRejected
+    life, config = _lifecycle(args)
+    binding = config["scenarios"][args.scenario]
+    mode = getattr(args, "mode", None) or binding["mode"]
+    if args.command == "mlops-setup":
+        pinned = str(config["runtime"]["environment"])
+        if not pinned.startswith("azureml:") or pinned.count(":") != 2:
+            raise ValueError("runtime.environment must be a pinned workspace environment, azureml:<name>:<version>")
+        environment = life.project.backend.ensure_environment(args.environment_file, pinned.rsplit(":", 1)[1])
+        if environment["reference"] != pinned:
+            raise ValueError(f"{args.environment_file} defines {environment['reference']}, but the rollout "
+                             f"configuration pins {pinned}")
+        return {"datastore": life.project.connect_datastore(), "environment": environment,
+                "compute": config["runtime"]["compute"], "workspace": life.project.target.workspace_name}
+    if args.command == "mlops-leader":
+        leader = life.leader()
+        return {"model_id": f"azureml:{life.model_name}:{leader['version']}" if leader else None,
+                "tags": leader["tags"] if leader else {}}
+    if args.command == "mlops-export":
+        return life.export_model(args.model_id, args.package)
+    if args.command == "mlops-import":
+        return life.import_model(args.package)
+    if args.command == "mlops-score":
+        if bool(args.model_id) != bool(args.inference_date):
+            raise ValueError("Planning a scoring run needs both --model-id and --inference-date")
+        if args.input or args.sample_rows is not None:
+            if not args.model_id or args.plan_only:
+                raise ValueError("--input and --sample-rows score rows now: they need --model-id and --inference-date, "
+                                 "without --plan-only")
+            lake = _lake(life)
+            frame = _rows(args.input) if args.input else life.sample_requests(
+                load_json(args.scenarios / f"{args.scenario}.json"), input_path=binding["input_path"],
+                rows=args.sample_rows, work=args.output / args.inference_run_id / "requests-work", lake=lake)
+            return life.score(frame, lake=lake, model_id=args.model_id, mode=mode,
+                              inference_date_utc=args.inference_date, inference_run_id=args.inference_run_id,
+                              timeout_seconds=args.timeout_seconds, poll_seconds=args.poll_seconds)
+        planned = None
+        if args.model_id:
+            planned = life.plan_batch_scoring(model_id=args.model_id, mode=mode, inference_date_utc=args.inference_date,
+                                              inference_run_id=args.inference_run_id)
+        if args.plan_only:
+            if planned is None:
+                raise ValueError("--plan-only needs --model-id and --inference-date")
+            return planned
+        return life.run_batch_scoring(args.inference_run_id, timeout_seconds=args.timeout_seconds,
+                                      poll_seconds=args.poll_seconds)
+    try:
+        return life.retrain(
+            run_id=args.run_id, mode=mode, data_date_utc=args.data_date_utc or config["data_date_utc"],
+            data_version=args.data_version or binding.get("data_version"), component_version=args.component_version,
+            selection_policy=load_json(args.selection_policy), timeout_seconds=args.timeout_seconds,
+            poll_seconds=args.poll_seconds)
+    except ModelSelectionRejected as rejected:
+        # A kept champion is an outcome the facade returns; only a blocked comparison reaches here.
+        raise ValueError(str(rejected)) from rejected
 
 
 def _project(args):
@@ -79,6 +219,8 @@ def _project(args):
 
 
 def execute(args):
+    if args.command.startswith("mlops-"):
+        return _mlops(args)
     if args.command in ("shareback-silver", "resolve-silver"):
         from .domain_layer.shareback import SilverShareback
         from .domain_layer.shared_lake import SharedLake
@@ -164,7 +306,13 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         result = execute(args)
-    except (ValueError, OSError, RuntimeError, ImportError) as exc:
+    except ImportError as exc:
+        # A missing module is a broken installation, not a user error: show where the import came from.
+        import traceback
+        traceback.print_exc()
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2, allow_nan=False))

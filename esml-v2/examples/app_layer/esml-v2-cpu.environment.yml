@@ -1,0 +1,9 @@
+# Azure ML environment for the ESML v2 pipelines. Create it once per workspace (each environment has its own):
+#   az ml environment create --file esml-v2-cpu.environment.yml --version 20260928 \
+#     --subscription <id> --resource-group <project group> --workspace-name <workspace>
+# Then pin it in the rollout configuration: "environment": "azureml:esml-v2-cpu:20260928".
+$schema: https://azuremlschemas.azureedge.net/latest/environment.schema.json
+name: esml-v2-cpu
+image: mcr.microsoft.com/azureml/openmpi5.0-ubuntu24.04:20260920.v1
+conda_file: esml-v2-cpu.conda.yml
+description: Pinned CPU runtime of the ESML v2 lake pipelines (training, evaluation, GOLD_INFERENCE).

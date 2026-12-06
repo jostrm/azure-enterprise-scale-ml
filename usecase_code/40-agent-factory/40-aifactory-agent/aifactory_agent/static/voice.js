@@ -64,6 +64,7 @@
       resources = null;
       if (!current) return;
       if (current.timer) env.clearInterval(current.timer);
+      for (const [track, ended] of current.trackListeners || []) track.removeEventListener("ended", ended);
       for (const track of current.stream ? current.stream.getTracks() : []) {
         try { track.stop(); } catch { /* already stopped */ }
       }
@@ -102,6 +103,7 @@
     function levelTick() {
       const current = resources;
       if (!current || run.phase !== "active") return;
+      sendPlayback(current);
       let level = 0;
       const state = run.shown;
       const analyser = state === "listening" ? current.micAnalyser : state === "speaking" ? current.speakerAnalyser : null;
@@ -112,11 +114,55 @@
       emit("onLevel", level);
     }
 
+    function sendPlayback(current) {
+      if (!current.delegated || !current.socket || current.socket.readyState !== 1) return;
+      const context = current.context;
+      // Unsupported/suspended output clocks produce no receipt: truncation to an
+      // earlier confirmed position is safer than retaining unheard speech.
+      if (context.state !== "running" || typeof context.getOutputTimestamp !== "function") return;
+      const timestamp = context.getOutputTimestamp();
+      if (!timestamp || !Number.isFinite(timestamp.contextTime)) return;
+      const due = new Map();
+      current.receipts = current.receipts.filter(receipt => {
+        if (receipt.epoch !== current.playbackEpoch) return false;
+        if (receipt.context_time > timestamp.contextTime) return true;
+        due.set(receipt.playback_id, receipt);
+        return false;
+      });
+      for (const receipt of due.values()) {
+        if (receipt.played_samples <= (current.reported.get(receipt.playback_id) || 0)) continue;
+        current.reported.set(receipt.playback_id, receipt.played_samples);
+        current.socket.send(JSON.stringify({type: "playback", playback_id: receipt.playback_id,
+          item_id: receipt.item_id, played_samples: receipt.played_samples}));
+      }
+    }
+
+    function flushPlayback(current) {
+      sendPlayback(current);
+      current.playbackEpoch += 1;
+      current.receipts = [];
+      current.reported.clear();
+      current.audioMetadata = null;
+      current.playing = false;
+      current.playback.port.postMessage(null);
+    }
+
     function handleMessage(current, generation, event) {
       if (generation !== run.generation) return;
       if (typeof event.data !== "string") {
+        if (current.delegated && current.interruptPending) return;
+        if (current.delegated) {
+          const meta = current.audioMetadata;
+          current.audioMetadata = null;
+          if (!meta || event.data.byteLength !== (meta.end_sample - meta.start_sample) * 2) {
+            finish("error", "The voice audio stream could not be verified.", true);
+            return;
+          }
+          current.playback.port.postMessage({...meta, epoch: current.playbackEpoch, audio: event.data}, [event.data]);
+        } else {
+          current.playback.port.postMessage(event.data, [event.data]);
+        }
         current.playing = true;
-        current.playback.port.postMessage(event.data, [event.data]);
         show("speaking");
         return;
       }
@@ -124,7 +170,23 @@
       try { message = JSON.parse(event.data); } catch { return; }
       if (!message || typeof message.type !== "string") return;
       switch (message.type) {
+        case "voice_mode":
+          current.delegated = message.mode === "delegated" && message.playback_receipts === true;
+          break;
+        case "audio_chunk":
+          if (current.delegated) {
+            if (current.interruptPending) break;
+            if (current.audioMetadata || typeof message.playback_id !== "string" || typeof message.item_id !== "string"
+                || !Number.isSafeInteger(message.start_sample) || !Number.isSafeInteger(message.end_sample)
+                || message.start_sample < 0 || message.end_sample <= message.start_sample) {
+              finish("error", "The voice audio stream could not be verified.", true);
+              return;
+            }
+            current.audioMetadata = message;
+          }
+          break;
         case "ready":
+          current.delegated = message.mode === "delegated" && message.playback_receipts === true;
           run.phase = "active";
           current.ready = true;
           current.serverState = "listening";
@@ -143,8 +205,8 @@
           emit("onAnswer", message);
           break;
         case "interrupted":
-          current.playing = false;
-          current.playback.port.postMessage(null);
+          flushPlayback(current);
+          current.interruptPending = false;
           show(current.serverState || "listening");
           break;
         case "error":
@@ -179,14 +241,16 @@
       run.shown = undefined;
       show("connecting");
       const current = {nodes: [], playing: false, ready: false, serverState: "listening", samples: new Float32Array(512),
-        pending: [], timer: null};
+        pending: [], timer: null, delegated: false, receipts: [], reported: new Map(), playbackEpoch: 0,
+        audioMetadata: null};
       resources = current;
       try {
+        const constraints = options.audioInput ? options.audioInput.constraints() : {audio: {
+          channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}};
         const context = new env.AudioContext({sampleRate: SAMPLE_RATE, latencyHint: "interactive"});
         current.context = context;
         // WebView2 requires this call to retain the explicit Start talking gesture.
-        const stream = await env.navigator.mediaDevices.getUserMedia({audio: {
-          channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+        const stream = await env.navigator.mediaDevices.getUserMedia(constraints);
         if (generation !== run.generation) {
           // Stopped or restarted while the permission prompt was open: the late stream must never keep the microphone on.
           for (const track of stream.getTracks()) {
@@ -195,6 +259,21 @@
           return;
         }
         current.stream = stream;
+        if (options.audioInput) {
+          current.trackListeners = [];
+          for (const track of stream.getTracks()) {
+            if (!track.addEventListener) continue;
+            const ended = () => {
+              if (generation !== run.generation) return;
+              options.audioInput.reportError({audioInputCode: "ended"});
+              finish("off", options.describeInput ? options.describeInput("ended") : "");
+              void options.audioInput.refresh();
+            };
+            track.addEventListener("ended", ended);
+            current.trackListeners.push([track, ended]);
+          }
+          options.audioInput.captured();
+        }
         await context.resume();
         if (generation !== run.generation) return;
         await context.audioWorklet.addModule("/static/voice-capture-worklet.js");
@@ -218,6 +297,17 @@
         current.speakerAnalyser.connect(context.destination);
         current.nodes.push(source, capture, silent, current.micAnalyser, current.playback, current.speakerAnalyser);
         current.playback.port.onmessage = (event) => {
+          if (generation !== run.generation) return;
+          const receipt = event.data;
+          if (current.delegated && receipt && receipt.playback_id && receipt.epoch === current.playbackEpoch
+              && Number.isFinite(receipt.context_time) && Number.isSafeInteger(receipt.played_samples)) {
+            if (current.receipts.length >= 4096) {
+              finish("error", "Voice playback stopped because the output device is not progressing.", true);
+              return;
+            }
+            current.receipts.push(receipt);
+            sendPlayback(current);
+          }
           if (event.data && event.data.drained && generation === run.generation) {
             current.playing = false;
             show(current.serverState || "listening");
@@ -252,6 +342,11 @@
         current.timer = env.setInterval(levelTick, LEVEL_INTERVAL_MS);
       } catch (error) {
         if (generation !== run.generation) return;
+        if (options.audioInput && !current.stream) {
+          const code = options.audioInput.reportError(error);
+          finish("off", options.describeInput ? options.describeInput(code) : "");
+          return;
+        }
         const name = error && error.name;
         const text = name === "NotAllowedError" || name === "SecurityError"
           ? "Microphone access was blocked. Allow the microphone for this site and try again."
@@ -273,9 +368,9 @@
     function interrupt() {
       const current = resources;
       if (!current || run.phase !== "active") return;
+      flushPlayback(current);
+      if (current.delegated) current.interruptPending = true;
       if (current.socket && current.socket.readyState === 1) current.socket.send(JSON.stringify({type: "interrupt"}));
-      current.playing = false;
-      current.playback.port.postMessage(null);
       show(current.serverState || "listening");
     }
 
@@ -349,6 +444,12 @@
     let probedFor = null;
     let probeGeneration = 0;
     let embeddedGranted = !embedded;
+    let inputUI = null;
+    const inputAvailable = env.AIFactoryAudioInput && env.AIFactoryAudioInputUI && env.AIFactoryAudioInputText
+      && ["voice-audio-settings", "voice-input-device", "voice-input-refresh", "voice-input-allow", "voice-input-status"].every(element);
+    const audioInput = inputAvailable ? env.AIFactoryAudioInput.createAudioInput({
+      env, onInputChange: () => { void client.stop(); },
+    }) : null;
 
     const render = () => {
       transcript.replaceChildren();
@@ -372,10 +473,12 @@
       toggle.setAttribute("aria-pressed", String(live));
       mute.disabled = !live;
       interrupt.disabled = state !== "speaking" && state !== "thinking";
+      if (inputUI) inputUI.render();
     };
 
     const client = createVoiceClient({
-      env, getSession: () => host.voiceSession(),
+      env, audioInput, getSession: () => host.voiceSession(),
+      describeInput: code => inputUI ? inputUI.describe(code) : "",
       onState: (state) => {
         stateLabel.textContent = statusText(state, client.muted);
         if (orb) orb.setState(state);
@@ -396,6 +499,14 @@
         host.showAnswer(answer);
       },
       onMessage: message,
+    });
+    if (audioInput && env.AIFactoryAudioInputUI) inputUI = env.AIFactoryAudioInputUI.mount({
+      env, controller: audioInput,
+      canAllow: () => {
+        const session = enabled && !toggle.disabled && host.voiceSession();
+        return Boolean(session && session.expiresAt - Date.now() > MIN_TOKEN_LIFETIME_MS);
+      },
+      isLive: () => client.phase !== "off" && client.phase !== "error",
     });
 
     toggle.addEventListener("click", () => {
@@ -427,6 +538,7 @@
         toggle.disabled = true;
         probedFor = null;
         card.hidden = true;
+        if (audioInput) audioInput.cancelPermission();
         await client.stop();
         return;
       }
@@ -436,6 +548,7 @@
       toggle.disabled = true;
       probedFor = identity;
       const generation = ++probeGeneration;
+      if (audioInput) audioInput.cancelPermission();
       await client.stop();
       if (generation !== probeGeneration) return;
       try {
@@ -452,11 +565,12 @@
         }
         const status = await response.json();
         if (generation !== probeGeneration) return;
-        const compatible = !embedded || (status.mode === "realtime"
+        const compatible = !embedded || (["realtime", "delegated"].includes(status.mode)
           && status.protocol === 1 && status.embedded_voice_version === 1);
         enabled = status.enabled === true && compatible;
         card.hidden = !enabled;
         toggle.disabled = !enabled || status.ready !== true;
+        if (inputUI) inputUI.render();
         if (!compatible) {
           message("This deployment does not support native voice inside the app. Your Chat sign-in has not been changed.", false);
           return;
@@ -500,7 +614,11 @@
     probe();
     const retry = element("voice-retry");
     if (retry) retry.addEventListener("click", () => { probedFor = null; void probe(); });
-    return {client, probe, get enabled() { return enabled; }};
+    if (env.addEventListener) env.addEventListener("pagehide", () => {
+      if (audioInput) audioInput.cancelPermission();
+      void client.stop();
+    });
+    return {client, probe, audioInput, get enabled() { return enabled; }};
   }
 
   const exported = {createVoiceClient, initialize, rms, levelFromRms, statusText, languageLabel, LABELS};

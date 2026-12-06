@@ -26,12 +26,13 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPSConnection, IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -89,9 +90,14 @@ LOCAL_COMMAND_TIMEOUT_SECONDS = 240
 LEAF_DELETE_POLLS = 240                 # 20 min
 RESOURCE_GROUP_DELETE_POLLS = 2880      # 4 h: whole resource groups routinely outlast the leaf budget
 HELD_RECHECK_SECONDS = 60               # a read-only absence wait proves the held claim once a minute
+FOUNDRY_PREVIEW_ATTEMPTS = 6            # pre-mutation Foundry phase previews before a difference blocks
+FOUNDRY_PREVIEW_RETRY_SECONDS = 120     # backoff between them (aif-158 run 2764: the difference was transient)
 WHAT_IF_POLLS = 240                     # 20 min
 FOUNDRY_READINESS_POLLS = 360           # 30 min
 ARM_DEPLOYMENT_POLLS = 2880             # 4 h
+# Pipelines-only: each frozen step is its own `az deployment ... --template-file <step>.bicep` (design B).
+PER_STEP_TRANSPORT = "per-step-bicep-v1"
+AZ_DEPLOYMENT_COMMAND_TIMEOUT_SECONDS = 1200   # one step's az what-if, or its create submission
 GITHUB_DISPATCH_DISCOVERY_POLLS = 120   # x 2 s = 4 min
 # Not doubled: x 15 s = 6 h, GitHub's 360-minute job maximum; a longer wait would only hang the end-to-end run.
 PROVIDER_RUN_POLLS = 1440
@@ -112,6 +118,11 @@ RESOURCE_CLOSURE_READ_WORKERS = 8
 # 883 resources were Log Analytics tables, and their per-table body plus five extension reads each made every exact
 # inventory walk (review, start and worker) take 50 minutes under ARM throttling.
 LISTED_ONLY_CHILDREN = {"microsoft.operationalinsights/workspaces/tables"}
+# Children read again from their parent's list by read_ignored_instances. ARM echoes the requested name in a
+# diagnostic setting's body (aif87 rehearsal, 2026-11-29): a GET by the lowercase observed id of
+# setByPolicy-MCAPSGovernance answered name "setbypolicy-mcapsgovernance", so its fingerprint differed from the one
+# the closure recorded from the list. The closure itself still reads them one by one (same body as the list row).
+LISTED_READ_CHILDREN = LISTED_ONLY_CHILDREN | {"microsoft.insights/diagnosticsettings"}
 # ARM refuses some platform-managed children to every client when read on their own. A listed one is recorded from its
 # parent's list row; one only another body names stays a recorded reference, never read (deleted with its parent).
 # aif-138 (2026-11-01): the Container Apps subnet link serviceAssociationLinks/legionservicelink/details/detail.
@@ -258,9 +269,30 @@ def footprint_diagnostic(value):
     return {"resource_changes": {key: rows[key] for key in sorted(rows)}, "tag_updates": sorted(updates)}
 
 
+IGNORED_UNPROVEN_CODE = "ignored-resource-requires-exact-instance-proof"
+IGNORED_DIAGNOSTIC_ROWS = 32
+GROUP_TYPE = "microsoft.resources/resourcegroups"
+
+
+def ignored_rows_diagnostic(value):
+    """The Ignore rows an exact-instance refusal names: {resource id: type} (at most IGNORED_DIAGNOSTIC_ROWS) and how
+    many rows were unproven in all, nothing else."""
+    if type(value) is not dict or set(value) != {"unproven_ignored", "count"}:
+        return None
+    rows, count = value["unproven_ignored"], value["count"]
+    if (type(rows) is not dict or len(rows) > IGNORED_DIAGNOSTIC_ROWS or type(count) is not int or count < len(rows)
+            or any(not _safe_resource_identifier(key) or type(kind) is not str
+                   or not re.fullmatch(r"[a-z0-9.]{1,64}(?:/[a-z0-9_.-]{1,64}){1,8}", kind)
+                   for key, kind in rows.items())):
+        return None
+    return {"unproven_ignored": {key: rows[key] for key in sorted(rows)}, "count": count}
+
+
 def safe_instance_diagnostic(code, value):
     if code == "unsupported-child-inventory-endpoint":
         return child_inventory_diagnostic(value)
+    if code == IGNORED_UNPROVEN_CODE:
+        return ignored_rows_diagnostic(value)
     if code in (FOOTPRINT_CODE, PREVIEW_INCOMPLETE_CODE):
         return footprint_diagnostic(value)
     if (code not in ("bootstrap-resource-instance-changed", "project-resource-instance-changed",
@@ -389,6 +421,19 @@ def digest(value):
 # of their own. Fingerprints leave these out, so a night, a disk downgrade or a Defender retry is not a changed
 # reviewed resource; every other field still is.
 VOLATILE_FIELDS = {
+    # Diagnostic-setting retention policies are retired. ARM keeps {"enabled": false} (and a GET also "days": 0) on
+    # every log and metric entry the template leaves it out of, so a later phase's what-if Modify of a setting an
+    # earlier phase created never matched its reviewed Create (aif87 rehearsal, 2026-11-29). Destination, categories
+    # and enabled flags still count.
+    "microsoft.insights/diagnosticsettings": (
+        ("properties", "logs", "*", "retentionPolicy"), ("properties", "metrics", "*", "retentionPolicy")),
+    # A Foundry account mirrors children the closure inventories on their own: creating its project fills in
+    # associatedProjects and defaultProject, every private endpoint (its own, AI Search's shared private links) adds a
+    # privateEndpointConnections entry, and the etag rolls with them while the account itself is not written
+    # (aif89 worker 2660, 2026-11-30: native-foundry-readiness-instance-changed). Identity, network and the rest count.
+    "microsoft.cognitiveservices/accounts": (
+        ("etag",), ("properties", "associatedProjects"), ("properties", "defaultProject"),
+        ("properties", "privateEndpointConnections")),
     # A Bot Service channel's etag embeds the time it was read (W/"...11/4/2026 5:46:27 PM"), so every read differs
     # (aif-144 2026-11-04 delete_factory run7: confirmation looped on DirectLineChannel). Its settings still count.
     "microsoft.botservice/botservices/channels": (("etag",), ("properties", "etag")),
@@ -442,12 +487,21 @@ VOLATILE_FIELDS = {
     "microsoft.network/virtualnetworks": (
         ("etag",), ("properties", "subnets", "*", "etag"),
         ("properties", "subnets", "*", "properties", "delegations", "*", "etag"),
+        # The own hub's DNS-resolver subnet link carries it too (aif-154 2026-11-09, ESAF job 10657e03).
+        ("properties", "subnets", "*", "properties", "serviceAssociationLinks", "*", "etag"),
+        ("properties", "subnets", "*", "properties", "serviceAssociationLinks", "*", "properties", "details"),
         ("properties", "subnets", "*", "properties", "purpose"),
         ("properties", "virtualNetworkPeerings", "*", "etag")),
     # Network RP sets a subnet's read-only purpose from what is in it; it leaves when the last private endpoint does
     # (aif-138 2026-11-02 run18).
     "microsoft.network/virtualnetworks/subnets": (
-        ("etag",), ("properties", "delegations", "*", "etag"), ("properties", "purpose")),
+        ("etag",), ("properties", "delegations", "*", "etag"), ("properties", "serviceAssociationLinks", "*", "etag"),
+        ("properties", "serviceAssociationLinks", "*", "properties", "details"), ("properties", "purpose")),
+    # The link listed as a child resource carries the same rolled etag (aif-154 2026-11-09 run20, catalog run d80a0008),
+    # and from api-version 2026-07-01 platform-owned details[] with it and per-request context ids (run21, 071d4916).
+    # Its link and linked resource type still count.
+    "microsoft.network/virtualnetworks/subnets/serviceassociationlinks": (("etag",), ("properties", "details")),
+    "microsoft.network/virtualnetworks/subnets/delegations": (("etag",),),
     # A peering's etag is its parent VNet's and rolls whenever the VNet changes (aif-138 COMMON added subnets and
     # endpoints to the factory VNet); its sync level is transient. Identity and every peering setting still count.
     "microsoft.network/virtualnetworks/virtualnetworkpeerings": (("etag",), ("properties", "peeringSyncLevel")),
@@ -472,6 +526,10 @@ VOLATILE_FIELDS = {
         ("properties", "resultStatistics"), ("properties", "restoredLogs"), ("properties", "searchResults"),
         ("systemData",)),
 }
+# ARM ids and names are case-insensitive, and Microsoft re-cases a Log Analytics table's name centrally (aif-160 worker
+# 2733, 2026-12-02: ACSCallAutomationStreamingUsage became AcsCallAutomationStreamingUsage mid-run, every setting
+# unchanged, and the phase observation stopped). These kinds fingerprint their id and name in lower case.
+CASE_INSENSITIVE_IDENTITY = {"microsoft.operationalinsights/workspaces/tables"}
 DEFENDER_EXTENSION_PUBLISHER = "Microsoft.Azure.AzureDefenderForServers"
 # The Defender for Cloud compute baseline installs these with enableAutomaticUpgrade, so the platform upgrades them
 # (version, provisioning state) on its own schedule: like Defender's extension, only their identity counts.
@@ -481,10 +539,60 @@ AUTO_UPGRADED_EXTENSION_PUBLISHERS = {
 }
 
 
+# A live ARM body can carry a value durable state must never hold (aif-159 run 2750, 2026-12-02, Scenario 4: the
+# project's Application Insights returns properties.ConnectionString, and Prepare stopped with
+# secret-material-in-durable-state). A frozen body keeps such a value as its digest. The fingerprint of the raw and the
+# redacted body is the same, so a changed value still counts. pipeline_lifecycle_adapters.no_secret_material refuses
+# every other secret in durable state.
+SECRET_KEYS = {"accesstoken", "clientsecret", "serviceprincipalsecret", "password", "adminpassword",
+               "adminpasswordvm", "personalaccesstoken", "pat", "authorization", "privatekey", "accountkey",
+               "connectionstring", "authclientsecret", "sastoken"}
+SECRET_KEY_SUFFIXES = ("password", "clientsecret", "accesstoken", "connectionstring", "accountkey", "privatekey")
+SECRET_STRING = re.compile(r"(?i)(?:SharedAccessSignature|AccountKey|sig)=[^;&\s]+")
+REDACTED_PREFIX = "redacted-sha256:"
+
+
+def secret_key(name):
+    normalized = re.sub(r"[^a-z0-9]", "", str(name).lower())
+    return normalized in SECRET_KEYS or normalized.endswith(SECRET_KEY_SUFFIXES)
+
+
+def is_redacted(value):
+    return isinstance(value, str) and value.startswith(REDACTED_PREFIX) and len(value) == len(REDACTED_PREFIX) + 64
+
+
+def secret_string(value):
+    return isinstance(value, str) and ("-----BEGIN PRIVATE KEY-----" in value or bool(SECRET_STRING.search(value)))
+
+
+def redact_secret_values(value):
+    """The value with each secret-named value and secret-looking string replaced by its digest; idempotent."""
+    if isinstance(value, dict):
+        result = {}
+        for key, child in value.items():
+            keep = child in ("", None) or is_redacted(child) or (isinstance(child, dict) and set(child) == {"reference"})
+            result[key] = (REDACTED_PREFIX + digest(child) if secret_key(key) and not keep
+                           else redact_secret_values(child))
+        return result
+    if isinstance(value, list):
+        return [redact_secret_values(child) for child in value]
+    return REDACTED_PREFIX + digest(value) if secret_string(value) else value
+
+
+def manifest_bodies(bodies):
+    """The bodies a frozen manifest holds: secret values redacted, and a listed-only child's fingerprint body. Each
+    body_hash is unchanged (the fingerprint is idempotent and redaction-invariant), and a Log Analytics table drops its
+    schema: aif-144 (2026-11-04 run5) froze 697 tables into a 9.30 MB manifest against the protected worker's 8 MB."""
+    return {key: fingerprint_body(body, resource_type_from_id(key))
+            if resource_type_from_id(key) in LISTED_ONLY_CHILDREN else redact_secret_values(body)
+            for key, body in bodies.items()}
+
+
 def fingerprint_body(body, kind=None):
-    """The part of an ARM resource body a review fingerprints: everything except VOLATILE_FIELDS."""
+    """The part of an ARM resource body a review fingerprints: everything except VOLATILE_FIELDS, secrets as digests."""
     if not isinstance(body, dict):
         return body
+    body = redact_secret_values(body)
     kind = (kind or str(body.get("type") or "")).lower()
     properties = body.get("properties") if isinstance(body.get("properties"), dict) else {}
     if kind == "microsoft.compute/virtualmachines/extensions" and properties.get("publisher") == DEFENDER_EXTENSION_PUBLISHER:
@@ -508,11 +616,40 @@ def fingerprint_body(body, kind=None):
         for parent in parents:
             if isinstance(parent, dict):
                 parent.pop(path[-1], None)
+    if kind in CASE_INSENSITIVE_IDENTITY:
+        result.update({field: result[field].lower() for field in ("id", "name") if isinstance(result.get(field), str)})
     return result
+
+
+def resource_provisioned(body):
+    """No provisioningState, or Succeeded in any casing: AI Search spells it "succeeded" (aif89 rehearsal, 2026-11-30)."""
+    state = (body.get("properties") or {}).get("provisioningState") if isinstance(body, dict) else None
+    return state is None or str(state).lower() == "succeeded"
+
+
+def resource_terminal(body):
+    """No provisioningState, or Succeeded/Failed/Canceled in any casing (AI Search "succeeded", aif-170 run 2708)."""
+    state = (body.get("properties") or {}).get("provisioningState") if isinstance(body, dict) else None
+    return state is None or str(state).lower() in ("succeeded", "failed", "canceled")
 
 
 def resource_digest(body, kind=None):
     return digest(fingerprint_body(body, kind))
+
+
+def observed_digest(identifier, body):
+    """An observed body's fingerprint as collect_resource_closure records it: a resource as the kind its id names,
+    which the body itself may not (aif-174 run 2560, 2026-11-27: a Log Analytics table's list row and its own read
+    carry no "type", so an untyped rehash kept the volatile schema of all 700 tables and every check failed)."""
+    return resource_digest(body, None if RG_ID.fullmatch(identifier) else resource_type_from_id(identifier))
+
+
+def newest_schema_api_version(available):
+    """The newest stable api-version a provider schema lists for a type, else its newest preview; None for neither."""
+    stable = sorted((value for value in available if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)), reverse=True)
+    preview = sorted((value for value in available if re.fullmatch(r"\d{4}-\d{2}-\d{2}-preview", value)),
+                     reverse=True)
+    return (stable or preview or [None])[0]
 
 
 def resource_etag(body, headers, kind=None):
@@ -585,6 +722,41 @@ def repository_state_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+_GITHUB_HOST = None
+
+
+def github_host_module():
+    """github_host.py next to this file: the one rule for github.com, GHE.com (SUB.ghe.com) and GitHub Enterprise
+    Server hosts (github_repository = [HOST/]OWNER/REPO, decided 2026-11-18)."""
+    global _GITHUB_HOST
+    if _GITHUB_HOST is None:
+        spec = importlib.util.spec_from_file_location("github_host", Path(__file__).with_name("github_host.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _GITHUB_HOST = module
+    return _GITHUB_HOST
+
+
+def github_route_repository(repository):
+    """The bound gha route repository (https://HOST/OWNER/REPO) parsed on its GitHub host."""
+    try:
+        return github_host_module().parse_github_repository(repository)
+    except ValueError:
+        raise Blocked("unsupported-repository") from None
+
+
+def supported_route_repository(kind, repository):
+    """gha: https://HOST/OWNER/REPO on a GitHub host (github.com, SUB.ghe.com or GitHub Enterprise Server; lowercase
+    host, no port); ado: https://dev.azure.com/ORG/PROJECT/_git/REPO."""
+    parsed = urlsplit(repository)
+    if kind == "gha":
+        return (parsed.netloc == (parsed.hostname or "") and github_host_module().is_valid_host(parsed.netloc)
+                and bool(re.fullmatch(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", parsed.path)))
+    return (kind == "ado" and parsed.netloc == "dev.azure.com"
+            and bool(re.fullmatch(r"/[A-Za-z0-9_. -]+/[A-Za-z0-9_. -]+/_git/[A-Za-z0-9_. -]+", unquote(parsed.path)))
+            and len(parsed.path.split("/")) == len(unquote(parsed.path).split("/")))
 
 
 def factory_deletion_module():
@@ -686,12 +858,7 @@ def _validate_manifest(document):
     parsed = urlsplit(repository)
     require(parsed.scheme == "https" and not parsed.username and not parsed.password and not parsed.query
             and not parsed.fragment and parsed.port in (None, 443), "credential-free-repository-required")
-    require((route["kind"] == "gha" and parsed.netloc == "github.com"
-             and re.fullmatch(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", parsed.path))
-            or (route["kind"] == "ado" and parsed.netloc == "dev.azure.com"
-                and re.fullmatch(r"/[A-Za-z0-9_. -]+/[A-Za-z0-9_. -]+/_git/[A-Za-z0-9_. -]+", unquote(parsed.path))
-                and len(parsed.path.split("/")) == len(unquote(parsed.path).split("/"))),
-            "unsupported-repository")
+    require(supported_route_repository(route["kind"], repository), "unsupported-repository")
     require(isinstance(route.get("commit"), str) and re.fullmatch(r"[0-9a-f]{40}", route["commit"])
             and valid_ref(route.get("ref")), "exact-consumer-version-required")
     locks = document["locks"]
@@ -772,6 +939,9 @@ def validate_deployment_plan(document):
     plan, target, route = document["deployment"], document["target"], document["route"]
     require(isinstance(plan, dict) and plan.get("contract") == 1
             and plan.get("configuration_hash") == digest(document["config"]), "frozen-deployment-plan-required")
+    require(plan.get("parameter_transport") in (None, "arm-keyvault-reference-v1"),
+            "unsupported-arm-parameter-transport")
+    require(plan.get("deployment_transport") in (None, PER_STEP_TRANSPORT), "unsupported-deployment-transport")
     require(guid(document["identity"].get("deployment_object_id")), "bound-deployment-principal-required")
     require(route.get("scoped_contract") == 1 and isinstance(route.get("auth_namespace"), str)
             and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", route["auth_namespace"]), "namespaced-route-required")
@@ -816,7 +986,8 @@ def validate_deployment_plan(document):
     known = plan.get("known_ownership", {})
     require(isinstance(known, dict) and all(
         isinstance(key, str) and key == key.lower() and NESTED_ID.fullmatch(key)
-        and isinstance(value, dict) and guid(value.get("run_id")) and hash_value(value.get("receipt_hash"))
+        and isinstance(value, dict) and (guid(value.get("run_id")) and hash_value(value.get("receipt_hash"))
+                                         or reconciliation_audit_evidence(value))
         for key, value in known.items()), "invalid-known-ownership-evidence")
     if plan.get("bootstrap_foundation", {}).get("contract") == EXACT_BOOTSTRAP_CONTRACT:
         validate_exact_bootstrap(document)
@@ -885,6 +1056,20 @@ def validate_deployment_plan(document):
                     "destructive-or-unknown-arm-change")
             ids.add(resource_id)
     require(projects == set(target["project_ids"]), "selected-project-plan-incomplete")
+    ignored = plan.get("ignored_instances", {})
+    own_groups = plan_step_groups(document)
+    require(isinstance(ignored, dict) and all(
+        isinstance(key, str) and key == key.lower() and NESTED_ID.fullmatch(key) and not RG_ID.fullmatch(key)
+        and arm_scope(key) in own_groups
+        and isinstance(value, dict) and set(value) == {"api_version", "body_hash"}
+        and isinstance(value["api_version"], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:-preview)?", value["api_version"])
+        and hash_value(value["body_hash"]) for key, value in ignored.items()), "invalid-ignored-instance-proof")
+    groups = plan.get("ignored_groups", {})
+    require(isinstance(groups, dict) and all(
+        isinstance(key, str) and key == key.lower() and RG_ID.fullmatch(key) and key in own_groups
+        and isinstance(value, dict) and set(value) == {"api_version", "body_hash"}
+        and value["api_version"] == RG_API and hash_value(value["body_hash"]) for key, value in groups.items()),
+        "invalid-ignored-instance-proof")
     if document["operation"] in ("create-factory", "create-scaleset"):
         required = {COMMON_TEMPLATES["11-rgCommon"], COMMON_TEMPLATES["13-rgLevel"]}
         require(plan.get("network_mode") in ("managed", "byo"), "explicit-network-mode-required")
@@ -972,15 +1157,21 @@ def validate_deletion(document):
         owner = resource.get("owner")
         require(isinstance(owner, dict) and owner.get("factory_id") == target["factory_id"]
                 and owner.get("scaleset_id") == target["scaleset_id"], "unknown-resource-ownership")
-        require(not owner.get("project_id") or owner["project_id"] in target["project_ids"],
+        require(not owner.get("project_id") or owner["project_id"] in target["project_ids"]
+                or resource.get("retired_project_id") == owner["project_id"] == retired_project_remnant(owner, target),
                 "project-ownership-mismatch")
         depends = resource.get("depends_on")
         require(isinstance(depends, list) and all(isinstance(value, str) for value in depends),
                 "explicit-dependencies-required")
     deleted_ids = {item["id"].lower() for item in resources if item["delete"]}
     external_scopes = {scope.lower() for scope in document["locks"]["common_dependencies"]}
+    # A joined scale set's references into the factory's own hub (a sibling scale set's group), frozen and proven
+    # by freeze_deletion_inventory; without that plan they stay unknown.
+    own_hub = (factory_deletion_module().validate_own_hub(document, resources) if "own_hub" in data
+               else lambda kind, value: False)
     for item in resources:
-        require(all((value.lower() in ids or arm_scope(value) in external_scopes)
+        require(all((value.lower() in ids or arm_scope(value) in external_scopes
+                     or own_hub(str(item.get("type", "")).lower(), value))
                     and value.lower() != item["id"].lower() for value in item["depends_on"]),
                 "unknown-resource-dependency")
         require(item["delete"] or not any(value.lower() in deleted_ids for value in item["depends_on"]),
@@ -993,6 +1184,7 @@ def validate_deletion(document):
         require(isinstance(data.get("closure"), dict) and hash_value(data.get("closure_hash"))
                 and digest(data["closure"]) == data["closure_hash"], "complete-provider-closure-required")
     if not full:
+        require("own_hub" not in data, "own-hub-attachments-invalid")
         deletion_order(resources)
 
 
@@ -1018,6 +1210,7 @@ def capabilities():
     return {
         "contract": CONTRACT, "manifest_schema": CONTRACT,
         "protected_inputs": ["stdin", "windows-current-user-dpapi"],
+        "arm_parameter_transport": "arm-keyvault-reference-v1",
         "local_preview": True, "distributed_lock": "azure-blob-infinite-lease-v1",
         "coordination_modes": ["blob", "single-writer"],
         "single_writer": "provider-repository-cas-v1",
@@ -1207,8 +1400,9 @@ class Cloud:
         self.pipeline_identity = expected_object_id is not None
         self.workload_client_id = None
 
-    def command(self, argv, cwd=None, data=None):
+    def command(self, argv, cwd=None, data=None, timeout=None):
         command = list(argv)
+        label = command_label(command)
         if command[0] == "git":
             executable = shutil.which("git")
             if not executable and sys.platform == "win32":
@@ -1231,9 +1425,14 @@ class Cloud:
             command[0] = executable
         try:
             result = self.runner(command, cwd=cwd, input=data, shell=False, text=True, encoding="utf-8",
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=LOCAL_COMMAND_TIMEOUT_SECONDS)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 timeout=timeout or LOCAL_COMMAND_TIMEOUT_SECONDS)
         except (OSError, subprocess.SubprocessError):
             raise Blocked("command-unavailable-or-timed-out") from None
+        if result.returncode != 0:
+            # The error code stays generic; the operator log names the command and a sanitized stderr tail.
+            print(json.dumps({"event": "command-failed", "command": label, "returncode": result.returncode,
+                              "stderr": sanitized_stderr(result.stderr)}, sort_keys=True), file=sys.stderr, flush=True)
         require(result.returncode == 0, "command-failed")
         require(len(result.stdout.encode("utf-8")) <= MAX_DOCUMENT, "command-response-too-large")
         return result.stdout.strip()
@@ -1289,8 +1488,11 @@ class Cloud:
         url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
         credential = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
         parsed = urlsplit(url)
+        hosts, github = github_host_module(), github_route_repository(self.document["route"]["repository"])
         require(os.environ.get("GITHUB_ACTIONS") == "true" and credential and parsed.scheme == "https"
-                and parsed.hostname and parsed.hostname.endswith(".actions.githubusercontent.com")
+                and parsed.hostname and (parsed.hostname.endswith(".actions.githubusercontent.com")
+                                         if github.host == hosts.DOTCOM else
+                                         hosts.is_actions_token_request_host(github.host, parsed.hostname))
                 and parsed.port in (None, 443) and not parsed.username and not parsed.password and not parsed.fragment,
                 "trusted-github-oidc-context-required")
         query = parse_qs(parsed.query)
@@ -1307,7 +1509,7 @@ class Cloud:
             raise Blocked("invalid-github-oidc-assertion") from None
         route = self.document["route"]
         repository = urlsplit(route["repository"]).path.strip("/").removesuffix(".git")
-        require(claims.get("iss") == "https://token.actions.githubusercontent.com"
+        require(claims.get("iss") == github.oidc_issuer
                 and claims.get("aud") == requested_audience and claims.get("repository") == repository
                 and claims.get("sha") == route["commit"]
                 and claims.get("ref") == "refs/tags/aifactory-runs/" + self.document["run_id"]
@@ -1439,15 +1641,18 @@ class Cloud:
     def state_request(self, kind, method, endpoint, body, allowed):
         require(single_writer(self.document), "single-writer-not-selected")
         if kind == "gha":
-            url = "https://api.github.com/" + endpoint
-            token = (os.environ.get("GH_TOKEN", "") if self.pipeline_identity else
-                     self.command(["gh", "auth", "token", "--hostname", "github.com"]))
+            # The route's own host: api.github.com, api.SUB.ghe.com or HOST/api/v3, with the token gh would use for
+            # it (GH_ENTERPRISE_TOKEN on GitHub Enterprise Server), so a github.com token never leaves github.com.
+            hosts = github_host_module()
+            host = github_route_repository(self.document["route"]["repository"]).host
+            url, api_host = hosts.api_base_for(host) + "/" + endpoint, hosts.api_hostname_for(host)
+            token = (os.environ.get(hosts.token_variables(host)[0], "") if self.pipeline_identity else
+                     self.command(["gh", "auth", "token", "--hostname", host]))
         else:
-            url = endpoint
+            url, api_host = endpoint, "dev.azure.com"
             token = (os.environ.get("AIFACTORY_STATE_TOKEN", "") if self.pipeline_identity else
                      self.token("499b84ac-1321-427f-aa17-267ca6975798"))
-        require(token and urlsplit(url).hostname == ("api.github.com" if kind == "gha" else "dev.azure.com"),
-                "single-writer-provider-auth-required")
+        require(token and urlsplit(url).hostname == api_host, "single-writer-provider-auth-required")
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
                    "Accept": "application/vnd.github+json" if kind == "gha" else "application/json"}
         # A state read is sent again after a failed transport or a cut-short body (aif-138, 2026-11-01: one 20 MB
@@ -1540,13 +1745,12 @@ class Cloud:
             require(not parsed.query and not parsed.fragment and not parsed.username and not parsed.password
                     and parsed.scheme == "https", "invalid-enrolled-repository")
             if writer.get("kind") == "gha":
-                require(parsed.netloc == "github.com" and re.fullmatch(
-                    r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", parsed.path), "invalid-enrolled-repository")
+                require(supported_route_repository("gha", repository), "invalid-enrolled-repository")
                 name = parsed.path.strip("/").removesuffix(".git")
                 for status in ("queued", "in_progress", "waiting", "pending", "requested"):
                     page = json.loads(self.command([
                         "gh", "api", "repos/" + name + "/actions/runs?per_page=1&status=" + status,
-                        "--hostname", "github.com",
+                        "--hostname", parsed.hostname,
                     ]))
                     require(isinstance(page, dict) and isinstance(page.get("workflow_runs"), list)
                             and type(page.get("total_count")) is int, "incomplete-remote-run-inventory")
@@ -1647,11 +1851,40 @@ class Cloud:
         return sorted(values, key=lambda row: row["id"].lower()), None
 
     def compile_template(self, source_root, relative):
+        # Pipelines pass a repository-relative source root; containment compares resolved paths.
+        source_root = clean_path(source_root)
         path = clean_path(source_root / Path(relative))
         require(path.is_relative_to(source_root) and path.is_file(), "canonical-template-unavailable")
         template = json.loads(self.command(["az", "bicep", "build", "--file", str(path), "--stdout"], cwd=str(source_root)))
         require(isinstance(template, dict) and isinstance(template.get("parameters"), dict), "invalid-compiled-template")
         return template
+
+
+def command_label(argv):
+    """Executable plus its first two verbs; option values (e.g. git -c key=value) never appear."""
+    words, skip = [str(argv[0])], False
+    for token in argv[1:]:
+        if skip:
+            skip = False
+        elif token == "-c":
+            skip = True
+        elif not str(token).startswith("-") and len(words) < 3:
+            words.append(str(token))
+    return " ".join(words)
+
+
+SECRET_PATTERNS = (
+    (re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"), "<jwt>"),
+    (re.compile(r"(?i)(bearer|basic)\s+\S+"), r"\1 <redacted>"),
+    (re.compile(r"(https?://)[^/\s@]+@"), r"\1<redacted>@"),
+)
+
+
+def sanitized_stderr(text, limit=600):
+    value = " ".join(str(text or "").split())
+    for pattern, replacement in SECRET_PATTERNS:
+        value = pattern.sub(replacement, value)
+    return value[-limit:]
 
 
 def resource_references(body, tolerant=False):
@@ -1722,6 +1955,22 @@ class ClosureReads:
             self.pool.shutdown(wait=True, cancel_futures=True)
 
 
+# AI Search's ARM type is Microsoft.Search/searchServices (az provider show -n Microsoft.Search lists searchServices):
+# aif-181 run 2607 (2026-11-28) stopped after all ten project001 deployments because the walk refused it. The older
+# spelling "services" stays accepted so closures recorded with it still compare.
+SEARCH_SERVICE_TYPES = frozenset({"microsoft.search/searchservices", "microsoft.search/services"})
+SEARCH_SHARED_PRIVATE_LINK_TYPES = frozenset(kind + "/sharedprivatelinkresources" for kind in SEARCH_SERVICE_TYPES)
+SEARCH_LINK_TYPES = frozenset(kind + "/sharedprivatelinkresources" for kind in SEARCH_SERVICE_TYPES)
+# Documented ARM children that provider discovery leaves out: (child, api-version) per parent type. They are listed
+# even when the schema omits them; a failed list never means an empty list. aif89 worker 2660 (2026-11-30): the
+# Microsoft.CognitiveServices registration names no accounts/deployments, so the Foundry project phase's model
+# deployments were never inventoried (native-foundry-phase-observation-incomplete).
+DOCUMENTED_CHILDREN = {**{kind: (("sharedPrivateLinkResources", "2025-05-01"),) for kind in SEARCH_SERVICE_TYPES},
+                       "microsoft.cognitiveservices/accounts": (("deployments", "2024-10-01"),)}
+DOCUMENTED_CHILD_TYPES = frozenset(kind + "/" + child.lower() for kind, children in DOCUMENTED_CHILDREN.items()
+                                   for child, _ in children)
+
+
 def collect_resource_closure(cloud, scopes, resource_versions=None):
     """Complete registered child-resource closure, including scoped extensions.
 
@@ -1762,6 +2011,10 @@ def _collect_resource_closure(reader, scopes, resource_versions):
     ahead = reader.pool is not None
     derived = set()  # resources whose api-version came from the provider schema, not a pin
     referenced = set()  # resources only another body names; they may already be deleted (dangling reference)
+    # Resources a group listing or a parent's child list named. ARM's lists lag a deletion (aif-165 2026-11-19, run
+    # e0267f20: a private DNS zone the run had just deleted and proven gone was still listed), so the listing is a hint
+    # and the resource's own read decides: a 404 there is absent (gone), left out as if the list had not named it.
+    listed_ids, gone = set(), set()
     planned = set()  # queued resources whose child reads were already started
 
     def arm_read(path, api, allowed=None):
@@ -1771,7 +2024,7 @@ def _collect_resource_closure(reader, scopes, resource_versions):
         # A dashboard tile or an alert rule still names a resource a project deletion removed: its 404 is a
         # dangling reference (recorded in closure["references"], never walked), not a failed inventory.
         # A listed or referenced child may answer 409; only PLATFORM_REFUSED_READ is accepted (see the walk).
-        allowed = (200, *((404,) if resource_id.lower() in referenced else ()),
+        allowed = (200, *((404,) if resource_id.lower() in referenced or resource_id.lower() in listed_ids else ()),
                    *((409,) if resource_id.lower() in listed_rows or resource_id.lower() in referenced else ()))
         return arm_read(resource_id, api, allowed if len(allowed) > 1 else None)
 
@@ -1831,17 +2084,15 @@ def _collect_resource_closure(reader, scopes, resource_versions):
 
     def version(kind, parent_api=None):
         namespace, relative = kind.split("/", 1)
-        available = provider(namespace).get(relative.lower(), [])
-        stable = sorted((value for value in available if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)), reverse=True)
-        fallback = sorted((value for value in available if re.fullmatch(r"\d{4}-\d{2}-\d{2}-preview", value)), reverse=True)
-        if not stable and not fallback and parent_api and classify(kind) != "operation":
+        newest = newest_schema_api_version(provider(namespace).get(relative.lower(), []))
+        if newest is None and parent_api and classify(kind) != "operation":
             return parent_api
-        if not stable and not fallback and "/" in relative and classify(kind) != "operation":
+        if newest is None and "/" in relative and classify(kind) != "operation":
             # A child type the schema leaves out is served at its parent type's versions, as a walked child is above
             # (aif-138 2026-11-02: a private endpoint proxy named a deleted Key Vault connection, from Microsoft.Network).
             return version(namespace + "/" + relative.rsplit("/", 1)[0])
-        require(stable or fallback, "resource-api-version-not-discoverable")
-        return (stable or fallback)[0]
+        require(newest is not None, "resource-api-version-not-discoverable")
+        return newest
 
     def served(read, api, kind=None):
         """(version used, read(version)). A version from the provider schema (kind given) that the region does
@@ -1870,16 +2121,15 @@ def _collect_resource_closure(reader, scopes, resource_versions):
         """The walk's child-inventory steps for one resource, planned lazily in serial order."""
         namespace, relative = kind.split("/", 1)
         key = resource_id.lower()
-        if kind == "microsoft.search/services":
-            # This documented ARM child must be inventoried even when omitted
-            # from provider discovery; a failed list never means an empty list.
-            yield "collection", resource_id + "/sharedPrivateLinkResources", "2025-05-01", None, None
+        for child, api in DOCUMENTED_CHILDREN.get(kind.lower(), ()):
+            # A documented ARM child is inventoried even when omitted from provider discovery (DOCUMENTED_CHILDREN).
+            yield "collection", resource_id + "/" + child, api, None, None
         for child in sorted(provider(namespace)):
             tail = child.removeprefix(relative + "/")
             if not child.startswith(relative + "/") or "/" in tail:
                 continue
             full_type = namespace + "/" + child
-            if full_type == "microsoft.search/services/sharedprivatelinkresources":
+            if full_type.lower() in DOCUMENTED_CHILD_TYPES:
                 continue
             if full_type in inline:
                 yield "inline", key + "/" + tail, None, None, None
@@ -1937,7 +2187,7 @@ def _collect_resource_closure(reader, scopes, resource_versions):
             if kind in LISTED_ONLY_CHILDREN:
                 return
             reader.prefetch(resource_read(resource_id, versions[resource_id.lower()]))
-            if kind not in terminal_extensions and kind != "microsoft.search/searchservices":
+            if kind not in terminal_extensions:
                 read_children_ahead(resource_id, kind)
                 read_extensions_ahead(resource_id)
 
@@ -1964,7 +2214,7 @@ def _collect_resource_closure(reader, scopes, resource_versions):
             # aif-135: ACR registries/privateEndpointConnectionProxies answers 404 at every api-version.
             # Documented pinned children (Search sharedPrivateLinkResources) stay strict: a failed list there
             # never means an empty list.
-            pinned = collection_resource_type(path) == "microsoft.search/services/sharedprivatelinkresources"
+            pinned = collection_resource_type(path) in SEARCH_LINK_TYPES
             try:
                 api, (rows, unsupported) = served(
                     lambda value: reader.get(collection_read(path, value, extension)), api, kind)
@@ -2005,6 +2255,7 @@ def _collect_resource_closure(reader, scopes, resource_versions):
         closure["collections"][path.lower()] = entry
         for row in rows:
             resource_id = row["id"].lower()
+            listed_ids.add(resource_id)
             if resource_id not in versions:
                 adopt(resource_id, resource_versions.get(resource_id, api),
                       kind is not None and resource_id not in resource_versions)
@@ -2042,6 +2293,7 @@ def _collect_resource_closure(reader, scopes, resource_versions):
         for row in roots:
             resource_id = row["id"]
             require(arm_scope(resource_id) == scope.lower(), "inventory-escaped-resource-group")
+            listed_ids.add(resource_id.lower())
             api = resource_versions.get(resource_id.lower()) or version(resource_type_from_id(resource_id))
             if resource_id.lower() not in versions:
                 adopt(resource_id, api, not resource_versions.get(resource_id.lower()))
@@ -2067,6 +2319,8 @@ def _collect_resource_closure(reader, scopes, resource_versions):
         api, (status, headers, body) = served(lambda value: reader.get(resource_read(resource_id, value)), versions[key],
                                               kind if key in derived else None)
         if status == 404:
+            if key in listed_ids:
+                gone.add(key)  # a lagging list named it; its own read proves it absent
             continue
         if status == 409:
             error = body.get("error") if isinstance(body, dict) else None
@@ -2111,9 +2365,6 @@ def _collect_resource_closure(reader, scopes, resource_versions):
             enqueue(reference)
         if kind in terminal_extensions:
             continue
-        if kind == "microsoft.search/searchservices":
-            # Search's ARM resource type is services, never searchServices.
-            raise Blocked("invalid-search-service-arm-resource-type")
         for step, path, value, single, child_kind in child_steps(resource_id, kind):
             read_children_ahead(resource_id, kind)
             if step == "inline":
@@ -2123,6 +2374,13 @@ def _collect_resource_closure(reader, scopes, resource_versions):
             else:
                 add_collection(path, value, single=single, kind=child_kind)
         extensions(resource_id)
+    for entry in closure["collections"].values():
+        # The closure a caught-up listing gives: what a lagging list still named, and its own read proved absent, is
+        # left out of that list, so every later comparison of the inventory sees no change from the lag.
+        if isinstance(entry.get("ids"), list) and gone & set(entry["ids"]):
+            entry["ids"] = [identifier for identifier in entry["ids"] if identifier not in gone]
+            entry["items"] = [row for row in entry["items"] if row["id"].lower() not in gone]
+            entry["body_hash"] = digest(entry["items"])
     for reference, metadata in closure["inline"].items():
         parent = metadata["parent_id"]
         if parent not in bodies and parent in referenced:
@@ -2232,7 +2490,110 @@ def inherited_new_resource_owner(resource_id, bodies):
     return {}
 
 
+# Rule R (Bug #16 part 2, option R1, approved 2026-12-04): a worker that failed after its first write leaves untagged
+# children (private endpoint NICs, secrets, rules) in its own groups that no succeeded receipt owns, so the reviewed
+# residual re-plan stopped with child-ownership-evidence-required and every such stop cost a fresh factory. The
+# retained-claim reconciliation adopts such a child exactly as the success path owns a NEW untagged resource
+# (inherited_new_resource_owner), and only with proof the run created it: its id is absent from the inventory the
+# worker recorded before its first write, and ARM's systemData.createdAt lies inside the claim window (R1). The
+# adoption is shown to the protected review, stored in the audit record and verified here against its hash.
+RECONCILED_NEW_SOURCE = "reconciled-new-during-claim"
+RECONCILIATION_AUDIT_CONTRACT = "pipeline-retained-claim-reconciliation-v1"
+RECONCILIATION_AUDIT_RECORD = re.compile(r"pipeline-claim-reconciliations/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json")
+RECONCILED_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def _arm_time(value):
+    """An ARM or utc_now() timestamp as an aware datetime (7-digit fractions allowed), else None."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?([+-]\d{2}:\d{2})?", text)
+    if not match:
+        return None
+    fraction = (match.group(2) or "")[:6].ljust(6, "0")
+    try:
+        parsed = datetime.fromisoformat(match.group(1) + "." + fraction + (match.group(3) or "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def reconciled_new_owner(resource_id, bodies, worker, target):
+    """Rule R: the owner the failed run's tagged parent gives a child the run provably created, else None."""
+    key = str(resource_id).lower()
+    inventory = worker.get("pre_write_inventory") if isinstance(worker, dict) else None
+    if not (isinstance(inventory, dict) and isinstance(inventory.get("resource_ids"), list)
+            and NESTED_ID.fullmatch(key) and not RG_ID.fullmatch(key)):
+        return None
+    if key in {str(item).lower() for item in inventory["resource_ids"]}:
+        return None
+    body = (bodies or {}).get(key)
+    if not _without_ownership_tags(body):
+        return None
+    start, end = _arm_time(inventory.get("observed_at")), _arm_time(worker.get("updated_at"))
+    created = _arm_time((body.get("systemData") or {}).get("createdAt") if isinstance(body.get("systemData"), dict)
+                        else None)
+    if start is None or end is None or created is None or not (
+            start - RECONCILED_CLOCK_SKEW <= created <= end + RECONCILED_CLOCK_SKEW):
+        return None
+    owner = inherited_new_resource_owner(key, bodies)
+    if not all(owner.get(field) and owner.get(field) == target.get(field) for field in ("factory_id", "scaleset_id")):
+        return None
+    if owner.get("project_id") is not None and owner["project_id"] not in (target.get("project_ids") or []):
+        return None
+    return owner
+
+
+def reconciliation_audit_evidence(value):
+    return (isinstance(value, dict) and set(value) == {"audit_record", "audit_hash"}
+            and isinstance(value["audit_record"], str) and bool(RECONCILIATION_AUDIT_RECORD.fullmatch(value["audit_record"]))
+            and hash_value(value["audit_hash"]))
+
+
+def reconciliation_audit_owner(locks, evidence, resource_id, body_hash, cache, drift=None):
+    """Rule R: the owner an audited reconciliation adopted for exactly this id. A body hash that changed after the
+    audit is appended to `drift` as a warning when given (standing rule: hashes warn, id and owner decide)."""
+    require(reconciliation_audit_evidence(evidence), "child-ownership-evidence-required")
+    cache_key = (evidence["audit_record"], evidence["audit_hash"])
+    if cache_key not in cache:
+        _, _, audit = locks.request("GET", evidence["audit_record"])
+        require(isinstance(audit, dict) and digest(audit) == evidence["audit_hash"] and audit.get("schema") == 1
+                and audit.get("contract") == RECONCILIATION_AUDIT_CONTRACT and audit.get("azure_writes") is False,
+                "child-ownership-receipt-unverified")
+        cache[cache_key] = audit
+    audit = cache[cache_key]
+    matches = [row for child in (audit.get("observed") or {}).get("children", []) for row in child.get("resources", [])
+               if str(row.get("id", "")).lower() == resource_id.lower()
+               and row.get("ownership_source") == RECONCILED_NEW_SOURCE]
+    require(len(matches) == 1, "child-instance-ownership-unverified")
+    if (matches[0].get("metadata") or {}).get("body_hash") != body_hash:
+        require(drift is not None, "child-instance-ownership-unverified")
+        drift.append(resource_id)
+    owner = matches[0].get("owner")
+    require(isinstance(owner, dict) and owner.get("factory_id") and owner.get("scaleset_id"),
+            "child-receipt-target-mismatch")
+    return copy.deepcopy(owner)
+
+
 UNTAGGABLE_GROUP_EXTENSIONS = {"microsoft.authorization/roleassignments"}
+DNS_POLICY_EXEMPTION_CONTRACT = "aifactory-dns-policy-exemption-v1"
+
+
+def owned_group_extension(key, resource_type, bodies, group):
+    """An untaggable extension directly on an owned group that dies with it: a role assignment, or the DNS policy
+    exemption the bootstrap or scale-set enrollment wrote for exactly this group's factory and scale set (policy
+    exemptions carry metadata, not tags; Azure removes an exemption with its scope, aif-154 2026-11-08)."""
+    if resource_type in UNTAGGABLE_GROUP_EXTENSIONS:
+        return True
+    if resource_type != "microsoft.authorization/policyexemptions":
+        return False
+    metadata = ((bodies.get(key) or {}).get("properties") or {}).get("metadata")
+    tags = {str(name).lower(): str(value) for name, value in ((bodies[group].get("tags") or {}).items())}
+    return (isinstance(metadata, dict) and metadata.get("contract") == DNS_POLICY_EXEMPTION_CONTRACT
+            and bool(tags.get(TAG_KEYS["factory_id"])) and bool(tags.get(TAG_KEYS["scaleset_id"]))
+            and metadata.get("factory_id") == tags[TAG_KEYS["factory_id"]]
+            and metadata.get("scale_set_id") == tags[TAG_KEYS["scaleset_id"]])
 
 
 def endpoint_managed_nic_parent(key, bodies):
@@ -2244,27 +2605,47 @@ def endpoint_managed_nic_parent(key, bodies):
     return endpoint if key in {str(row.get("id", "")).lower() for row in rows if isinstance(row, dict)} else None
 
 
+def machine_managed_disk_parent(key, bodies):
+    """The virtual machine whose managed disk this is: Azure creates the OS and data disks of a machine without tags
+    and without a deployment receipt, and sets managedBy only while that machine has the disk attached (aif-160
+    2026-11-14: both disks of the tagged dsvm-cmn machine were retained as unowned and the whole-group common teardown
+    refused). Only a machine that lists the disk back in its storage profile qualifies; the caller still requires the
+    same resource group and the machine's own ownership."""
+    machine = str((bodies.get(key) or {}).get("managedBy") or "").lower()
+    if not machine or resource_type_from_id(machine) != "microsoft.compute/virtualmachines":
+        return None
+    profile = ((bodies.get(machine) or {}).get("properties") or {}).get("storageProfile") or {}
+    rows = [profile.get("osDisk"), *(profile.get("dataDisks") or [])] if isinstance(profile, dict) else []
+    listed = {str((row.get("managedDisk") or {}).get("id") or "").lower() for row in rows if isinstance(row, dict)}
+    return machine if key in listed else None
+
+
+# Untaggable top-level resources Azure creates for, and deletes with, exactly one other resource that names them back.
+MANAGER_PARENTS = {"microsoft.network/networkinterfaces": endpoint_managed_nic_parent,
+                   "microsoft.compute/disks": machine_managed_disk_parent}
+
+
 def managed_parent_id(resource_id, bodies, owner):
     """Whole-group deletion only: the owned resource an untagged child is deleted with, so it needs no receipt of its
     own - its nested parent, the resource an extension sits on, the owned group of an RG-scoped role assignment, the
-    owned source of an Event Grid system topic, or the private endpoint whose managed NIC it is. A top-level resource
-    never inherits its group's owner."""
+    owned source of an Event Grid system topic, the private endpoint whose managed NIC it is, or the virtual machine
+    whose managed disk it is. Any other top-level resource never inherits its group's owner."""
     key = resource_id.lower()
     scope, relative = key.rsplit("/providers/", 1)
     parts = relative.split("/")
     resource_type = resource_type_from_id(key)
     topic = resource_type == "microsoft.eventgrid/systemtopics"
-    endpoint = endpoint_managed_nic_parent(key, bodies) if resource_type == "microsoft.network/networkinterfaces" else None
+    manager = MANAGER_PARENTS.get(resource_type, lambda *_: None)(key, bodies)
     if topic:
         parent = str(((bodies.get(key) or {}).get("properties") or {}).get("source", "")).lower()
-    elif endpoint:
-        parent = endpoint
+    elif manager:
+        parent = manager
     elif len(parts) > 3:
         parent = scope + "/providers/" + "/".join(parts[:-2])
     else:
         parent = scope
     require(parent in bodies and parent != key and arm_scope(parent) == arm_scope(key)
-            and (parent != arm_scope(key) or resource_type in UNTAGGABLE_GROUP_EXTENSIONS)
+            and (parent != arm_scope(key) or owned_group_extension(key, resource_type, bodies, parent))
             and not (topic and resource_type_from_id(parent) == resource_type),
             "known-child-ownership-record-required")
     tags = {name.lower() for name in (bodies[parent].get("tags") or {})}
@@ -2329,6 +2710,64 @@ def frozen_closure(closure):
     return {**closure, "providers": {}}
 
 
+def absence_codes(resource_id, codes):
+    """The ARM 404 error codes that prove resource_id is gone: codes, plus the Authorization provider's own one.
+
+    aif-156 (2026-12-04, video 11 Scenario 5, run 2808): after the scale set's group and all 1,148 reviewed resources
+    were deleted, the absence check refused six role assignments, which Microsoft.Authorization answers with 404
+    RoleAssignmentNotFound instead of ResourceNotFound or ResourceGroupNotFound.
+    """
+    if "/providers/microsoft.authorization/roleassignments/" in str(resource_id).lower():
+        return tuple(codes) + ("RoleAssignmentNotFound",)
+    return tuple(codes)
+
+
+CAPABILITY_HOST_ID = re.compile(
+    r"/providers/microsoft\.cognitiveservices/accounts/[^/]+(?:/projects/[^/]+)?/capabilityhosts/[^/]+\Z", re.I)
+
+
+def proves_absence(resource_id, body, codes):
+    """Whether an ARM 404 answer's body proves resource_id is gone: the one rule every absence check asks.
+
+    Its error code is one of absence_codes(resource_id, codes), or it is a Cognitive Services capability host's own
+    not-found answer. aif-156 (2026-12-06, video 11 Scenario 6, run 2822): a GET for a deleted account or project
+    capability host (api-version 2025-06-01) answers 404 UserError, "CapabilityHost '...' not found in workspace
+    '...'", with an additionalInfo InnerError whose code is NotFoundError, instead of ResourceNotFound. UserError alone
+    is any caller mistake, so it proves absence only with that inner NotFoundError and only for a capability host.
+    A gone parent account still answers ParentResourceNotFound.
+    """
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in absence_codes(resource_id, codes):
+        return True
+    if error.get("code") != "UserError" or not CAPABILITY_HOST_ID.search(str(resource_id)):
+        return False
+    details = error.get("additionalInfo")
+    return isinstance(details, list) and any(
+        isinstance(item, dict) and item.get("type") == "InnerError" and isinstance(item.get("info"), dict)
+        and isinstance(item["info"].get("value"), dict) and item["info"]["value"].get("code") == "NotFoundError"
+        for item in details)
+
+
+def retired_project_remnant(owner, target):
+    """The project id of a deleted project's remnant that the scale-set deletion owns, or None.
+
+    aif-156 (2026-12-04, video 11 Scenario 5, runs 2804 and 2806): a project deleted with include_project_subnets
+    false leaves its NSGs and their rules in the scale set's common group, owned by the project through tags or the
+    project's deployment receipt. The register no longer places that project, so the target lists no project for it
+    and Prepare stopped with project-ownership-mismatch. The whole scale set is deleted, so an owner that names this
+    factory and this scale set proves it; the recorded owner stays unchanged, so Execute rechecks tags and receipts
+    exactly. An owner of another scale set or factory still blocks.
+    """
+    project = owner.get("project_id")
+    if not project or project in target["project_ids"]:
+        return None
+    if any(owner.get(key) != target[key] for key in ("factory_id", "scaleset_id")):
+        return None
+    return project
+
+
 def freeze_deletion_inventory(cloud, document, ownership_records):
     """Read-only exact RG inventory builder; an untagged child needs a real receipt or an owned parent it dies with."""
     cloud.verify_identity()
@@ -2380,12 +2819,18 @@ def freeze_deletion_inventory(cloud, document, ownership_records):
                 # Pipeline-created children (role assignments, peerings, tables) record no receipt.
                 parent = (receipt_parent_id if superseded else managed_parent_id)(resource_id, bodies, owner)
                 item = {"owner": owner, "ownership_source": "managed-parent", "managed_parent_id": parent, **superseded}
+        retired = retired_project_remnant(item["owner"], document["target"])
+        if retired:
+            item["retired_project_id"] = retired
         resources.append({**item, "id": resource_id, **metadata, "delete": True,
                           "depends_on": sorted(cross_group_references(body, arm_scope(resource_id)))})
     closure = frozen_closure(closure)
     result = {"inventory_mode": "arm-provider-closure-v1", "inventory_complete": True,
               "revision": document["manifest_revision"], "resource_groups": groups, "resources": resources,
               "inventory_hash": digest(resources), "closure": closure, "closure_hash": digest(closure)}
+    own_hub = factory_deletion_module().freeze_own_hub(cloud, document, resources)
+    if own_hub:
+        result["own_hub"] = own_hub
     draft = {**document, "deletion": result}
     validate_deletion(draft)
     verify_full_inventory(cloud, draft)
@@ -2442,15 +2887,21 @@ def project_deletion_policy(document):
 def project_delete_roots(data):
     entries = [*data["resource_groups"], *data["resources"]]
     deleted = {item["id"].lower(): item for item in entries if item["delete"]}
+    # aif-159 Scenario 4 (2026-12-03, run 2757): ARM refuses to delete a Search service, and rolls back the whole
+    # resource group's DELETE, while a shared private link remains (ConflictError LockedSPLResourceFound). Each link is
+    # its own root, deleted before whatever holds it, as the factory deletion's phase 1 does.
+    links = {key for key in deleted if resource_type_from_id(key) in SEARCH_SHARED_PRIVATE_LINK_TYPES}
     roots = {key: item for key, item in deleted.items()
-             if not any(key.startswith(parent + "/") for parent in deleted if parent != key)}
+             if key in links or not any(key.startswith(parent + "/") for parent in deleted if parent != key)}
     plan = []
     for key, item in roots.items():
         references = {ref.lower() for child in entries if child["id"].lower() == key
                       or child["id"].lower().startswith(key + "/") for ref in child.get("depends_on", [])}
-        dependencies = [other for other in roots if other != key
-                        and any(ref == other or ref.startswith(other + "/") for ref in references)]
-        plan.append({**item, "depends_on": dependencies})
+        dependencies = {other for other in roots if other != key and not other.startswith(key + "/")
+                        and any(ref == other or ref.startswith(other + "/") for ref in references)}
+        if key in links:
+            dependencies |= {parent for parent in roots if key.startswith(parent + "/")}
+        plan.append({**item, "depends_on": sorted(dependencies)})
     return deletion_order(plan)
 
 
@@ -2763,7 +3214,7 @@ def freeze_project_deletion(cloud, document, ownership_records):
               "revision": document["manifest_revision"], "project_resource_group": entries[project_group]["id"],
               "resource_groups": [entries[key] for key in sorted({*closure["groups"], *(s.lower() for s in absent)})],
               "resources": [entries[key] for key in sorted(closure["resources"])],
-              "closure": closure, "closure_hash": digest(closure), "bodies": bodies}
+              "closure": closure, "closure_hash": digest(closure), "bodies": manifest_bodies(bodies)}
     result["inventory_hash"] = digest(result["resources"])
     validate_project_deletion({**document, "deletion": result})
     for scope in scopes:
@@ -2773,6 +3224,56 @@ def freeze_project_deletion(cloud, document, ownership_records):
     verify_project_permissions(cloud, result)
     return result
 
+
+def platform_dropped_delegations(frozen, live, removed):
+    """Delegation ids the platform dropped with a removed service association link of the same service.
+
+    aif-154 (2026-11-09, catalog run 8d03dc78): deleting the own hub's DNS resolver inbound endpoint removed the subnet's
+    dnsResolverLink (a reviewed child) and its dns-resolver delegation, which no plan row deletes; the worker stopped
+    with project-retained-parent-changed. Only a delegation whose serviceName is the linkedResourceType of a removed
+    link, and which no live subnet still holds, counts as gone; every other delegation and setting still compares."""
+    def subnets(body):
+        props = (body or {}).get("properties") or {}
+        if str((body or {}).get("type", "")).lower() == "microsoft.network/virtualnetworks":
+            return [item for item in props.get("subnets") or [] if isinstance(item, dict)]
+        return [body] if str((body or {}).get("type", "")).lower() == "microsoft.network/virtualnetworks/subnets" else []
+
+    present = {str(delegation.get("id", "")).lower() for body in live.values() for subnet in subnets(body)
+               for delegation in ((subnet.get("properties") or {}).get("delegations") or []) if isinstance(delegation, dict)}
+    dropped = set()
+    for body in frozen.values():
+        for subnet in subnets(body):
+            props = subnet.get("properties") or {}
+            services = {str((link.get("properties") or {}).get("linkedResourceType", "")).lower()
+                        for link in props.get("serviceAssociationLinks") or []
+                        if isinstance(link, dict) and str(link.get("id", "")).lower() in removed}
+            for delegation in props.get("delegations") or []:
+                identifier = str((delegation or {}).get("id", "")).lower() if isinstance(delegation, dict) else ""
+                service = str(((delegation or {}).get("properties") or {}).get("serviceName", "")).lower()
+                if identifier and service in services and identifier not in present:
+                    dropped.add(identifier)
+    return dropped
+
+
+
+def platform_dropped_traffic_consumers(expected, live, removed):
+    """Tagged traffic consumer ids the platform dropped from a retained VNet with a removed private endpoint.
+
+    aif-156 (2026-12-04, video 11 Scenario 4, run 2798): deleting project002's private endpoints shrank the shared VNet's
+    platform-maintained taggedTrafficConsumers list (cosmosdb, keyvault, storage slice -> keyvault). The entries are not
+    resources, no plan row can delete them, and the worker stopped with project-child-inventory-changed after a complete
+    deletion. Only a shrink of that list, while the run removed a private endpoint, counts as gone; an added entry and
+    every other child collection still compare exactly."""
+    if not any("/providers/microsoft.network/privateendpoints/" in item and item.count("/") == 8 for item in removed):
+        return set()
+    dropped = set()
+    for key, old in expected.items():
+        if not key.lower().endswith("/taggedtrafficconsumers") or key not in live or "ids" not in old:
+            continue
+        before, after = list(old.get("ids") or []), list(live[key].get("ids") or [])
+        if set(after) <= set(before) and after == [item for item in before if item in set(after)]:
+            dropped |= set(before) - set(after)
+    return dropped
 
 def _without_deleted_children(body, removed):
     if isinstance(body, list):
@@ -2858,6 +3359,9 @@ def verify_project_inventory(cloud, document, removed=()):
     deletable = {row["id"].lower() for row in data["resources"] if row["delete"]}
     vanished = set(data["bodies"]) - removed - set(bodies) - {scope.lower() for scope in scopes}
     removed = removed | (vanished & deletable)
+    # The platform drops a subnet's delegation with its delegated service's last link (aif-154 2026-11-09, run 8d03dc78).
+    removed = removed | platform_dropped_delegations(data["bodies"], bodies, removed)
+    removed = removed | platform_dropped_traffic_consumers(expected["collections"], closure["collections"], removed)
     # A provider-schema fingerprint is derived and warns, never blocks (as verify_full_inventory, 48b243f8; aif-138
     # 2026-11-01: the factory deletion's project stage under ARM throttling). The live closure decides.
     if not removed:
@@ -2938,8 +3442,9 @@ def delete_project_resources(cloud, locks, document, receipt, persist, sleep=tim
         cloud.arm("DELETE", item["id"], api, allowed=(200, 202, 204),
                   headers={"If-Match": item["etag"]} if item.get("etag") else None)
         wait_absent(cloud, locks, item["id"], api, sleep)
-        affected = [row for row in entries if row["id"].lower() == item["id"].lower()
-                    or row["id"].lower().startswith(item["id"].lower() + "/")]
+        affected = [row for row in entries if row["id"].lower() not in removed
+                    and (row["id"].lower() == item["id"].lower()
+                         or row["id"].lower().startswith(item["id"].lower() + "/"))]
         for row in affected:
             wait_absent(cloud, locks, row["id"], RG_API if RG_ID.fullmatch(row["id"]) else row["api_version"], sleep)
             removed.add(row["id"].lower())
@@ -3001,6 +3506,117 @@ def verified_receipt_owner(locks, evidence, resource_id, body_hash, cache, drift
     return owner
 
 
+# Rule T (aif68 run 2526, approved 2026-11-24): Azure creates Log Analytics tables (AzureDiagnostics) in a workspace
+# once diagnostics flow, after the receipt that deployed the workspace, and leaves them untagged. Only this type, and
+# only through its parent workspace's own verified receipt.
+AZURE_CREATED_TABLE_TYPE = "microsoft.operationalinsights/workspaces/tables"
+# Rule D (aif68 2026-11-25, approved 2026-11-25): Microsoft Defender for Storage malware scanning creates an Event Grid
+# system topic on the scanned storage account, and its StorageAntimalwareSubscription, after the receipt that deployed
+# the account, and leaves both untagged. Only this topic (source a storage account, topicType the storage type when
+# present) and only that subscription name, and only through the source account's own verified receipt.
+DEFENDER_SYSTEM_TOPIC_TYPE = "microsoft.eventgrid/systemtopics"
+DEFENDER_SUBSCRIPTION_TYPE = "microsoft.eventgrid/systemtopics/eventsubscriptions"
+DEFENDER_SUBSCRIPTION_NAME = "storageantimalwaresubscription"
+DEFENDER_SOURCE_TYPE = "microsoft.storage/storageaccounts"
+DEFENDER_TOPIC_TYPE = "microsoft.storage.storageaccounts"
+# Defender for Storage also adds its own StorageDataScanner resource access rule to the account it scans (aif68: the
+# only difference from the account's receipt body). Rule D accepts the receipt hash for the current body without
+# exactly those rules; any other drift still blocks, and the account's own receipt check is unchanged.
+DEFENDER_DATA_SCANNER = "/providers/microsoft.security/datascanners/storagedatascanner"
+
+
+def _without_ownership_tags(body):
+    return isinstance(body, dict) and not any(TAG_KEYS[field] in (body.get("tags") or {}) for field in TAG_KEYS)
+
+
+def defender_scanned_account(key, resources, bodies):
+    """The storage account whose verified receipt owns an untagged Defender for Storage system topic or its
+    StorageAntimalwareSubscription (Rule D), else None. Read only from the walk's own current bodies."""
+    kind = resource_type_from_id(key)
+    if kind == DEFENDER_SUBSCRIPTION_TYPE:
+        topic, name = key.rsplit("/eventsubscriptions/", 1)
+        subscription = (bodies or {}).get(key)
+        properties = subscription.get("properties") if isinstance(subscription, dict) else None
+        if (name != DEFENDER_SUBSCRIPTION_NAME or not _without_ownership_tags(subscription)
+                or not isinstance(properties, dict)
+                or ("topic" in properties and str(properties["topic"]).lower() != topic)):
+            return None
+    elif kind == DEFENDER_SYSTEM_TOPIC_TYPE:
+        topic = key
+    else:
+        return None
+    body = (bodies or {}).get(topic)
+    properties = body.get("properties") if isinstance(body, dict) else None
+    if topic not in resources or not _without_ownership_tags(body) or not isinstance(properties, dict):
+        return None
+    source = properties.get("source")
+    if not (isinstance(source, str) and NESTED_ID.fullmatch(source)
+            and resource_type_from_id(source) == DEFENDER_SOURCE_TYPE):
+        return None
+    if "topicType" in properties and str(properties["topicType"]).lower() != DEFENDER_TOPIC_TYPE:
+        return None
+    return source.lower()
+
+
+def defender_unscanned_digest(account, resources, bodies):
+    """The Rule D source account's current body hash without Defender's own StorageDataScanner resource access rules
+    (the key is dropped when none remain), or None when the body is not the walk's current instance or has none."""
+    body = (bodies or {}).get(account)
+    if not (isinstance(body, dict) and resource_digest(body, DEFENDER_SOURCE_TYPE) == resources[account]["body_hash"]):
+        return None
+    properties = body.get("properties") if isinstance(body.get("properties"), dict) else {}
+    acls = properties.get("networkAcls") if isinstance(properties.get("networkAcls"), dict) else {}
+    rules = acls.get("resourceAccessRules")
+    scanner = "/subscriptions/" + account.split("/")[2] + DEFENDER_DATA_SCANNER
+    if not isinstance(rules, list):
+        return None
+    kept = [rule for rule in rules if not (isinstance(rule, dict) and str(rule.get("resourceId", "")).lower() == scanner)]
+    if len(kept) == len(rules):
+        return None
+    unscanned = copy.deepcopy(body)
+    if kept:
+        unscanned["properties"]["networkAcls"]["resourceAccessRules"] = kept
+    else:
+        del unscanned["properties"]["networkAcls"]["resourceAccessRules"]
+    return resource_digest(unscanned, DEFENDER_SOURCE_TYPE)
+
+
+def defender_source_owner(locks, evidence, account, resources, bodies, cache):
+    """verified_receipt_owner for a Rule D source account: its current body hash, else that hash without Defender's
+    own StorageDataScanner resource access rules."""
+    try:
+        return verified_receipt_owner(locks, evidence, account, resources[account]["body_hash"], cache)
+    except Blocked as error:
+        unscanned = defender_unscanned_digest(account, resources, bodies)
+        if error.code != "child-instance-ownership-unverified" or unscanned is None:
+            raise
+        return verified_receipt_owner(locks, evidence, account, unscanned, cache)
+
+
+def existing_receipt_owner(locks, known, resource_id, resources, cache, bodies=None, drift=None):
+    """verified_receipt_owner for an untagged existing resource of the Execute ownership walk. Without evidence of its
+    own, a Log Analytics table is owned through its parent workspace's verified receipt (Rule T), and a Defender for
+    Storage system topic or its StorageAntimalwareSubscription through its source storage account's (Rule D). With a
+    `drift` list, a body hash that changed after the resource's own receipt row is recorded there instead of blocking;
+    inherited ownership stays strict."""
+    key = resource_id.lower()
+    evidence = known.get(key, {})
+    if isinstance(evidence, dict) and "audit_record" in evidence:
+        return reconciliation_audit_owner(locks, evidence, key, resources[key]["body_hash"], cache, drift)
+    parent = None
+    if not evidence and NESTED_ID.fullmatch(key):
+        if resource_type_from_id(key) == AZURE_CREATED_TABLE_TYPE:
+            parent = key.rsplit("/tables/", 1)[0]
+        elif resource_type_from_id(key) in (DEFENDER_SYSTEM_TOPIC_TYPE, DEFENDER_SUBSCRIPTION_TYPE):
+            parent = defender_scanned_account(key, resources, bodies)
+            require(parent is not None and parent in resources and known.get(parent), "child-ownership-evidence-required")
+            return defender_source_owner(locks, known[parent], parent, resources, bodies, cache)
+    if parent is not None:
+        require(parent in resources and known.get(parent), "child-ownership-evidence-required")
+        return verified_receipt_owner(locks, known[parent], parent, resources[parent]["body_hash"], cache)
+    return verified_receipt_owner(locks, evidence, key, resources[key]["body_hash"], cache, drift)
+
+
 def verify_full_inventory(cloud, document, removed_groups=(), removed_resources=()):
     data = document["deletion"]
     absent = [group["id"] for group in data["resource_groups"] if group.get("already_absent") is True]
@@ -3054,9 +3670,7 @@ def verify_full_inventory(cloud, document, removed_groups=(), removed_resources=
         require(managed <= approved_groups,
                 "implicit-managed-group-not-authorized")
         cascades.setdefault(arm_scope(key), set()).update(managed)
-        provisioning = (bodies[key].get("properties") or {}).get("provisioningState")
-        require(provisioning is None or provisioning in ("Succeeded", "Failed", "Canceled"),
-                "active-or-unknown-resource-operation")
+        require(resource_terminal(bodies[key]), "active-or-unknown-resource-operation")
         require(cross_group_references(bodies[key], arm_scope(key)) <= {value.lower() for value in item["depends_on"]},
                 "undeclared-cross-group-resource-dependency")
         verify_fingerprint(item, bodies[key], {"etag": closure["resources"][key]["etag"]})
@@ -3080,6 +3694,9 @@ def delete_owned_groups(cloud, locks, document, receipt, persist, sleep=time.sle
     require(all(group["delete"] for group in document["deletion"]["resource_groups"])
             and all(row["delete"] for row in document["deletion"]["resources"]), "whole-owned-groups-only")
     initial_cascades = verify_full_inventory(cloud, document)
+    own_hub = factory_deletion_module() if document["deletion"].get("own_hub") else None
+    if own_hub:
+        own_hub.verify_own_hub(cloud, document)
     resources = document["deletion"]["resources"]
     groups = document["deletion"]["resource_groups"]
     planned = {group["id"].lower(): {"id": group["id"], "delete": True, "depends_on": []} for group in groups}
@@ -3100,8 +3717,7 @@ def delete_owned_groups(cloud, locks, document, receipt, persist, sleep=time.sle
     # Only independently proven entries in the immutable manifest are eligible.
     # Leave private endpoint connections to the reviewed RG cascade: deleting
     # them individually changes embedded parent bodies before the next guard.
-    links = [item for item in resources if resource_type_from_id(item["id"]) ==
-             "microsoft.search/services/sharedprivatelinkresources"]
+    links = [item for item in resources if resource_type_from_id(item["id"]) in SEARCH_LINK_TYPES]
     for item in deletion_order(links):
         locks.authorize(document)
         locks.assert_held()
@@ -3164,6 +3780,9 @@ def delete_owned_groups(cloud, locks, document, receipt, persist, sleep=time.sle
             removed.append(managed)
         receipt.pop("pending_resource_group", None)
         persist()
+    if own_hub:
+        # Last, once the spoke VNet is verifiably gone: its peerings and links on the own hub's side.
+        own_hub.unlink_own_hub(cloud, locks, document, receipt, persist, sleep)
 
 
 class _ExecutionClaim:
@@ -3431,7 +4050,8 @@ class RepositoryCoordination:
         self.authorize(self.document)
 
     def request(self, method, name, data=None, headers=None, allowed=(200,), query=""):
-        require(not query and re.fullmatch(r"runs/[a-fA-F0-9-]{36}\.(?:claim\.|worker\.)?json", name),
+        require(not query and (re.fullmatch(r"runs/[a-fA-F0-9-]{36}\.(?:claim\.|worker\.)?json", name)
+                               or method == "GET" and RECONCILIATION_AUDIT_RECORD.fullmatch(name)),
                 "single-writer-record-path-invalid")
         head, value = self.state()
         records = value["records"]
@@ -3467,12 +4087,39 @@ class RepositoryCoordination:
         if self.execution_claim is not None:
             receipt["execution_claim"] = json.loads(self.execution_claim.proof)
         if self.closed:
-            # The successful receipt is already durable; do not rewrite it after
+            # The successful (or aborted pre-mutation) receipt is already durable; do not rewrite it after
             # releasing the claim or overwrite another run's active state.
-            require(receipt["status"] == "succeeded", "single-writer-terminal-record-immutable")
+            require(receipt["status"] == "succeeded" or getattr(self, "aborted", False)
+                    and receipt["status"] == "blocked", "single-writer-terminal-record-immutable")
             return
         self.request("PUT", "runs/" + self.document["run_id"] + ".json", data=receipt,
                      headers={"If-Match": "*"}, allowed=(201,))
+
+    def abort(self, receipt):
+        """Release the claim of a run that stopped before any effect, in one compare-and-swap.
+
+        ado_scoped/github_scoped persist mutation_started=True and pending_dispatch before every dispatch,
+        so a blocked receipt without them, with no worker receipt, proves nothing ran (aif-163 run 2478)."""
+        if not self.held:
+            return
+        head, value = self.state()
+        self._active(value)
+        name = "runs/" + self.document["run_id"]
+        stored = value["records"].get(name + ".json", {})
+        require(receipt.get("status") == "blocked" and receipt.get("mutation_started") is False
+                and stored.get("mutation_started") is not True
+                and not any(key == "remote_run" or key.startswith("pending_") for row in (receipt, stored) for key in row)
+                and name + ".worker.json" not in value["records"]
+                and receipt.get("run_id") == self.document["run_id"]
+                and receipt.get("manifest_hash") == self.document["manifest_hash"],
+                "single-writer-claim-retained-reconciliation-required")
+        if self.execution_claim is not None:
+            receipt["execution_claim"] = json.loads(self.execution_claim.proof)
+        receipt.update(lock_retained=False, locks_retained=[])
+        value["records"][name + ".json"] = json.loads(canonical(receipt))
+        self.store.update(head, value, active=None)
+        self.held.clear()
+        self.closed = self.aborted = True
 
     def release(self):
         if not self.held:
@@ -3497,8 +4144,15 @@ def _verify_source(cloud, root, source, *, published):
     require(root.is_dir(), "version-source-unavailable")
     require(clean_path(cloud.command(["git", "rev-parse", "--show-toplevel"], cwd=str(root))) == root,
             "version-source-repository-root-required")
-    require(cloud.command(["git", "rev-parse", "HEAD"], cwd=str(root)) == source["commit"],
-            "version-source-commit-mismatch")
+    head = cloud.command(["git", "rev-parse", "HEAD"], cwd=str(root))
+    if head != source["commit"]:
+        # Standing rule (2026-10-30): a commit comparison warns and the live checks decide. A checkout at a published
+        # descendant or ancestor of the reviewed commit continues (release/v1.25 moved under queued aif-146..152
+        # deletes, 2026-11-07); only unrelated history still blocks.
+        require(_related_checkout(cloud, root, head, source, fetch=published), "version-source-commit-mismatch")
+        print(json.dumps({"event": "version-source-commit-drift", "checkout_commit": head,
+                          "published_commit": source["commit"], "action": "continued; live checks decide"},
+                         sort_keys=True), file=sys.stderr, flush=True)
     require(not cloud.command(["git", "status", "--porcelain", "--untracked-files=no"], cwd=str(root)),
             "version-source-dirty")
     origin = cloud.command(["git", "remote", "get-url", "origin"], cwd=str(root)).removesuffix(".git")
@@ -3534,6 +4188,22 @@ def _verify_source(cloud, root, source, *, published):
         require(published_state == Path(__file__).with_name("provider_repository_state.py").read_text(encoding="utf-8").strip(),
                 "published-single-writer-adapter-mismatch")
     return root
+
+
+def _related_checkout(cloud, root, head, source, *, fetch):
+    def base():
+        try:
+            return cloud.command(["git", "merge-base", head, source["commit"]], cwd=str(root))
+        except Blocked:
+            return None
+    found = base()
+    if found is None and fetch and source.get("ref"):
+        # The published commit may be missing locally: objects only, as the published-ref check below.
+        cloud.command(["git", "-c", "core.hooksPath=" + os.devnull, "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                       "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", source["ref"]],
+                      cwd=str(root))
+        found = base()
+    return found in (head, source["commit"])
 
 
 def verify_ownership(body, owner):
@@ -3722,22 +4392,210 @@ def project_run_request(document):
     }
 
 
-def arm_changes(body, unchanged_resources=None):
+def ignored_row_proven(change, proof):
+    """An Ignore row passes only with an exact-instance proof and no change of its own."""
+    return (isinstance(proof, dict) and hash_value(proof.get("body_hash"))
+            and (change.get("after") is None or change.get("before") == change.get("after"))
+            and not change.get("delta") and not change.get("error") and not change.get("unsupportedReason"))
+
+
+def ignored_type(identifier):
+    """The ARM type of an Ignore row's id: a resource group, a nested resource, or None for anything else."""
+    if RG_ID.fullmatch(identifier):
+        return GROUP_TYPE
+    return resource_type_from_id(identifier) if NESTED_ID.fullmatch(identifier) else None
+
+
+def unproven_ignored_refusal(changes, proofs):
+    """The refusal of the first unproven Ignore row, naming all of them: every failed continuation forces a fresh
+    factory (bug #16), so the operator log and the receipt say which rows were unproven (resource ids and types are
+    not secrets; a value outside the safe id shape is counted, never echoed)."""
+    rows = {}
+    for change in changes:
+        identifier = str(change.get("resourceId", "")).lower() if isinstance(change, dict) else ""
+        if (isinstance(change, dict) and change.get("changeType") == "Ignore"
+                and not ignored_row_proven(change, proofs.get(identifier))):
+            rows[identifier] = ignored_type(identifier)
+    named = {key: kind for key, kind in sorted(rows.items())
+             if kind is not None and _safe_resource_identifier(key)}
+    detail = {"unproven_ignored": dict(list(named.items())[:IGNORED_DIAGNOSTIC_ROWS]), "count": len(rows)}
+    print(json.dumps({"event": "ignored-resource-unproven", **detail}, sort_keys=True), file=sys.stderr, flush=True)
+    return Blocked(IGNORED_UNPROVEN_CODE, error_diagnostic=detail)
+
+
+# Rule U (aif68 run 2526, approved 2026-11-24): what-if cannot compute the id of a child whose name needs a value the
+# same deployment creates (a role assignment for a new principal) and lists it as Unsupported with an unevaluated id.
+# Such a row passes only when its id sits strictly under a resource this same preview reports as Create inside the
+# plan's own locked groups: it can only reach what the run itself creates. Every other Unsupported row still blocks.
+UNSUPPORTED_EXTENSION_ID = re.compile(r"\[extensionResourceId\('(/subscriptions/[^'\[\]()]+)',\s*"
+                                      r"'([A-Za-z0-9.]+(?:/[A-Za-z0-9]+)+)',[^\[\]]*\)\]", re.I | re.S)
+UNSUPPORTED_DIAGNOSTIC_ROWS = 32
+
+
+def unsupported_row_base(change):
+    """(the literal id an Unsupported row sits strictly under or at, its type), or (None, None) when unparsed: a
+    plain nested id is itself; `[extensionResourceId('<id>', '<type>', <name>)]` lies under `<id>/providers/<type>`.
+    Any other expression (computed names, wrapped functions, non-literal scopes) is never parsed."""
+    identifier = str(change.get("resourceId", "")) if isinstance(change, dict) else ""
+    match = UNSUPPORTED_EXTENSION_ID.fullmatch(identifier)
+    if match and NESTED_ID.fullmatch(match.group(1)):
+        return match.group(1).lower() + "/providers/" + match.group(2).lower(), match.group(2).lower()
+    if NESTED_ID.fullmatch(identifier):
+        return identifier.lower(), resource_type_from_id(identifier)
+    return None, None
+
+
+def created_parents(changes, own_groups):
+    """The nested resources a preview reports as Create inside the plan's own groups (Rule U parents)."""
+    return {str(row["resourceId"]).lower() for row in changes
+            if isinstance(row, dict) and row.get("changeType") == "Create" and isinstance(row.get("resourceId"), str)
+            and NESTED_ID.fullmatch(row["resourceId"]) and arm_scope(row["resourceId"].lower()) in own_groups}
+
+
+def unsupported_child_accepted(change, created):
+    base, _ = unsupported_row_base(change)
+    return (base is not None and not change.get("error") and not change.get("delta")
+            and any(base.startswith(parent + "/") for parent in created))
+
+
+# Rule R (aif68 run 2526, approved 2026-11-25): what-if cannot compute the guid()-named id of a role assignment (AcrPull
+# on the existing common registry, the Foundry account of the native step, a Cosmos sqlRoleAssignment) and lists it as
+# Unsupported. Such a row only adds access and comes from the reviewed, pinned purple template, so it passes when its
+# own literal id deploys it into one of the plan's own locked groups. Any other type, an error or delta, a group that
+# is unknown, contradicted by the row or outside the plan, and every Delete or Deploy row still block.
+ROLE_ASSIGNMENT_UNSUPPORTED_TYPES = frozenset({"microsoft.authorization/roleassignments",
+                                               "microsoft.documentdb/databaseaccounts/sqlroleassignments"})
+ARM_LITERAL = re.compile(r"\s*'((?:[^']|'')*)'\s*", re.S)
+
+
+def arm_call_arguments(expression, function):
+    """The top-level arguments of `[function(...)]` when that one call is the whole expression, else None. A literal
+    argument is its string value; any other argument is None."""
+    if not (isinstance(expression, str) and expression.startswith("[" + function + "(") and expression.endswith(")]")):
+        return None
+    text, arguments, current, stack, index = expression[len(function) + 2:-1], [], [], ["("], 0
+    while index < len(text):
+        char = text[index]
+        if char == "'":
+            end = index + 1
+            while end < len(text) and not (text[end] == "'" and text[end + 1:end + 2] != "'"):
+                end += 2 if text[end] == "'" else 1
+            if end >= len(text):
+                return None
+            current.append(text[index:end + 1])
+            index = end + 1
+            continue
+        if char in "([":
+            stack.append(char)
+        elif char in ")]":
+            if stack.pop() != "(["[")]".index(char)]:
+                return None
+            if not stack:
+                if index != len(text) - 1:
+                    return None
+                arguments.append("".join(current))
+                return [match.group(1).replace("''", "'") if (match := ARM_LITERAL.fullmatch(argument)) else None
+                        for argument in arguments]
+        elif char == "," and len(stack) == 1:
+            arguments.append("".join(current))
+            current, index = [], index + 1
+            continue
+        current.append(char)
+        index += 1
+    return None
+
+
+def role_assignment_evidence(change):
+    """(type, deploying group) an Unsupported row's own literal id carries, each None without evidence:
+    `[extensionResourceId('<nested id>', '<type>', ...)]` deploys into that id's group, `[resourceId('<subscription>',
+    '<group>', '<type>', ...)]` into that group. `after` must carry the same type, and its id, resourceGroup and
+    subscriptionId must not contradict the id; a separate `after.scope` leaves the group unknown."""
+    after = change.get("after")
+    if not isinstance(after, dict):
+        return None, None
+    identifier = change.get("resourceId")
+    extension = arm_call_arguments(identifier, "extensionResourceId")
+    plain = arm_call_arguments(identifier, "resourceId")
+    kind = group = None
+    if extension and len(extension) >= 3:
+        kind = extension[1]
+        if extension[0] and NESTED_ID.fullmatch(extension[0]) and _safe_resource_identifier(arm_scope(extension[0])):
+            group = arm_scope(extension[0])
+    elif plain and len(plain) >= 4:
+        kind = plain[2]
+        if plain[0] and plain[1] and re.fullmatch(GUID, plain[0]) and re.fullmatch(r"[A-Za-z0-9_.()-]{1,90}", plain[1]):
+            group = ("/subscriptions/" + plain[0] + "/resourcegroups/" + plain[1]).lower()
+    kind = kind.lower() if kind and str(after.get("type", "")).lower() == kind.lower() else None
+    if group is not None:
+        _, subscription, _, name = group.split("/", 4)[1:]
+        if ("scope" in after or ("id" in after and after["id"] != identifier)
+                or ("resourceGroup" in after and str(after["resourceGroup"]).lower() != name)
+                or ("subscriptionId" in after and str(after["subscriptionId"]).lower() != subscription)):
+            group = None
+    return kind, group
+
+
+def role_assignment_refusal(change, own_groups):
+    """None when Rule R accepts the Unsupported row, else why it does not."""
+    kind, group = role_assignment_evidence(change)
+    if change.get("error") or change.get("delta"):
+        return "error-or-delta"
+    if group is None:
+        return "no-deploying-group"
+    if group not in own_groups:
+        return "outside-locked-groups"
+    return None if kind in ROLE_ASSIGNMENT_UNSUPPORTED_TYPES else "not-role-assignment"
+
+
+def unsupported_row_accepted(change, created, own_groups):
+    """The single Unsupported decision: Rule U (child of a created resource) or Rule R (role assignment)."""
+    return unsupported_child_accepted(change, created) or role_assignment_refusal(change, own_groups) is None
+
+
+def unaccepted_unsupported_refusal(changes, created, own_groups):
+    """Names every Unsupported row Rules U and R do not accept (parent, type, group; unsafe values are dropped)."""
+    rows = []
+    for change in changes:
+        if not (isinstance(change, dict) and change.get("changeType") == "Unsupported"
+                and not unsupported_row_accepted(change, created, own_groups)):
+            continue
+        base, kind = unsupported_row_base(change)
+        role_kind, group = role_assignment_evidence(change)
+        under = base.rsplit("/providers/", 1)[0] if base and base.endswith("/providers/" + kind) else base
+        kind = kind or role_kind
+        declared = re.search(r"declared at '([A-Za-z0-9_.\[\]]{1,300})'", str(change.get("unsupportedReason", "")))
+        rows.append({"under": under if _safe_resource_identifier(under) else None,
+                     "type": kind if kind and re.fullmatch(r"[a-z0-9.]+(?:/[a-z0-9]+)+", kind) else None,
+                     "reason": "unparsed-resource-id" if base is None else "no-created-parent",
+                     "group": group if _safe_resource_identifier(group) else None,
+                     "rule_r": role_assignment_refusal(change, own_groups),
+                     "declared": declared.group(1) if declared else None})
+    detail = {"rows": rows[:UNSUPPORTED_DIAGNOSTIC_ROWS], "count": len(rows)}
+    print(json.dumps({"event": "unsupported-resource-unproven", **detail}, sort_keys=True), file=sys.stderr, flush=True)
+    return Blocked("unresolved-or-destructive-arm-what-if")
+
+
+def arm_changes(body, unchanged_resources=None, own_groups=None):
+    """Reviewed rows of one preview. With the plan's `own_groups`, Rule U accepts Unsupported children of resources
+    the same preview creates there and Rule R Unsupported role assignments deployed there; they have no resolvable id
+    or body, so they are not reviewed rows."""
     require(isinstance(body, dict) and body.get("status") in (None, "Succeeded") and not body.get("error"),
             "arm-what-if-failed-or-incomplete")
     properties = body.get("properties", body)
     require(isinstance(properties, dict) and not properties.get("error")
             and isinstance(properties.get("changes"), list), "complete-arm-what-if-required")
-    result = []
+    result, proofs = [], unchanged_resources or {}
+    created = created_parents(properties["changes"], own_groups) if own_groups else set()
     for change in properties["changes"]:
+        if change.get("changeType") == "Unsupported" and own_groups:
+            if not unsupported_row_accepted(change, created, own_groups):
+                raise unaccepted_unsupported_refusal(properties["changes"], created, own_groups)
+            continue
         if change.get("changeType") == "Ignore":
             identifier = change.get("resourceId", "").lower()
-            proof = (unchanged_resources or {}).get(identifier)
-            require(isinstance(proof, dict) and hash_value(proof.get("body_hash"))
-                    and (change.get("after") is None or change.get("before") == change.get("after"))
-                    and not change.get("delta")
-                    and not change.get("error") and not change.get("unsupportedReason"),
-                    "ignored-resource-requires-exact-instance-proof")
+            proof = proofs.get(identifier)
+            if not ignored_row_proven(change, proof):
+                raise unproven_ignored_refusal(properties["changes"], proofs)
             result.append({"resource_id": identifier, "change_type": "NoChange",
                            "before_hash": proof["body_hash"], "after_hash": proof["body_hash"]})
             continue
@@ -3750,6 +4608,140 @@ def arm_changes(body, unchanged_resources=None):
     return sorted(result, key=lambda row: row["resource_id"])
 
 
+def plan_step_groups(document):
+    """The resource groups the plan's own steps deploy into (all of them locked scopes), lowercased."""
+    locked = {scope.lower() for scope in document["locks"]["scopes"]}
+    groups = set()
+    for step in document["deployment"]["steps"]:
+        groups.update(str(scope).lower() for scope in step.get("resource_groups") or [])
+        if step.get("resource_group"):
+            groups.add(str(step["resource_group"]).lower())
+    return groups & locked
+
+
+def ignored_instance_api_versions(cloud, kind, schemas):
+    """The api-versions to read `kind` at: the provider schema's newest stable one (else its newest preview, else its
+    parent type's), then at most API_VERSION_FALLBACKS older stable ones for a region that does not serve it yet."""
+    namespace, relative = kind.split("/", 1)
+    if namespace not in schemas:
+        body = cloud.provider_schema(namespace)
+        require(isinstance(body, dict) and isinstance(body.get("resourceTypes"), list), "incomplete-provider-schema")
+        schemas[namespace] = {str(row.get("resourceType", "")).lower(): row.get("apiVersions") or []
+                              for row in body["resourceTypes"] if isinstance(row, dict)}
+    available = schemas[namespace].get(relative, [])
+    newest = newest_schema_api_version(available)
+    if newest is None and "/" in relative:
+        return ignored_instance_api_versions(cloud, namespace + "/" + relative.rsplit("/", 1)[0], schemas)
+    require(newest is not None, "resource-api-version-not-discoverable")
+    return [newest] + sorted((value for value in available if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
+                              and value < newest), reverse=True)[:API_VERSION_FALLBACKS]
+
+
+def read_ignored_instances(cloud, versions):
+    """({resource id: current body, or None when absent}, {resource id: api-version served}) for
+    {resource id: api-versions to try in order}; only ApiVersionNotServed moves on to the next one.
+
+    Listed-only children (Log Analytics tables, see LISTED_ONLY_CHILDREN) come from one list of their parent
+    collection, as the inventory closure reads them; everything else is its own GET. Both go through
+    Cloud.request, which waits out 429/503 throttling (Retry-After) for reads.
+    """
+    bodies, served, lists = {}, {}, {}
+
+    def first_served(read, candidates):
+        for api in candidates:
+            try:
+                return api, read(api)
+            except ApiVersionNotServed as error:
+                failure = error
+        raise Blocked(failure.code, error_diagnostic=failure.error_diagnostic) from None
+
+    for identifier, candidates in sorted(versions.items()):
+        if resource_type_from_id(identifier) in LISTED_READ_CHILDREN:
+            parent = identifier.rsplit("/", 1)[0]
+            key = (parent, tuple(candidates))
+            if key not in lists:
+                api, (rows, _) = first_served(lambda value: cloud.collection(parent, value), candidates)
+                lists[key] = api, {row["id"].lower(): row for row in rows}
+            api, body = lists[key][0], lists[key][1].get(identifier)
+        else:
+            api, (status, _, body) = first_served(
+                lambda value: cloud.arm("GET", identifier, value, allowed=(200, 404)), candidates)
+            body = body if status == 200 else None
+        served[identifier] = api
+        bodies[identifier] = (copy.deepcopy(body) if isinstance(body, dict)
+                              and str(body.get("id", "")).lower() == identifier else None)
+    return bodies, served
+
+
+def read_observed_bodies(cloud, observations):
+    """{resource id: current body, or None when absent or renamed} for {resource id: {"api_version": ...}}.
+
+    Observations key a resource by its lowercase id, and ARM finds a Log Analytics table by its exact name only
+    (aif-175 run 2567, 2026-11-28: GET .../tables/aacaudit answered 404 while AACAudit existed, so 699 of 700 tables
+    looked deleted). Listed-only children are read from one list of their parent, as the inventory closure reads them.
+    """
+    bodies, _ = read_ignored_instances(cloud, {key: [row["api_version"]] for key, row in observations.items()})
+    return bodies
+
+
+def freeze_ignored_instances(cloud, document, raw_changes, proven):
+    """Prepare: an exact-instance proof for each what-if Ignore row inside the plan's own step resource groups.
+
+    ARM reports the children the platform creates (private DNS SOA/@ and zone-group A records, built-in Log Analytics
+    tables, Key Vault secrets) as Ignore: no step template declares them, and Incremental mode leaves them alone
+    (purple gap #18, aif67 run 2520). It lists the plan's own locked group itself as Ignore too when subscription-scope
+    steps deploy into it without declaring it (purple gap #19, aif68 run 2526: the common group in the project001
+    continuation); that group is proven by its own body at RG_API under `ignored_groups`, never as an instance.
+    Rows already proven otherwise, rows outside the plan's groups and rows that cannot be read get no proof here, so
+    arm_changes still stops them.
+    """
+    groups, schemas, versions, own = plan_step_groups(document), {}, {}, {}
+    for row in raw_changes if isinstance(raw_changes, list) else []:
+        identifier = str(row.get("resourceId", "")).lower() if isinstance(row, dict) else ""
+        if (row.get("changeType") if isinstance(row, dict) else None) != "Ignore" or identifier in proven:
+            continue
+        if RG_ID.fullmatch(identifier):
+            if identifier in groups:
+                own[identifier] = [RG_API]
+            continue
+        if not NESTED_ID.fullmatch(identifier) or arm_scope(identifier) not in groups:
+            continue
+        versions[identifier] = ignored_instance_api_versions(cloud, resource_type_from_id(identifier), schemas)
+    bodies, served = read_ignored_instances(cloud, {**versions, **own})
+    result = {}
+    for key, selected in (("ignored_instances", versions), ("ignored_groups", own)):
+        proofs = {identifier: {"api_version": served[identifier],
+                               "body_hash": resource_digest(bodies[identifier], ignored_type(identifier))}
+                  for identifier in sorted(selected) if bodies[identifier] is not None}
+        if proofs:
+            document["deployment"][key] = proofs
+        else:
+            document["deployment"].pop(key, None)
+        result.update(proofs)
+    return result
+
+
+def verify_ignored_instances(cloud, document):
+    """Execute, before the re-preview: every instance proven at Prepare still has its exact body.
+
+    A hard gate on purpose: the body hash is the only evidence that an Ignore row ARM leaves alone is the instance
+    the reviewer saw, so a changed or deleted instance needs a fresh Prepare (ignored-instance-changed-since-prepare).
+    """
+    proofs = ignored_proofs(document)
+    # The frozen api-version is pinned: it never falls back.
+    bodies, _ = read_ignored_instances(cloud, {key: [value["api_version"]] for key, value in proofs.items()})
+    for identifier, proof in proofs.items():
+        body = bodies[identifier]
+        require(body is not None and resource_digest(body, ignored_type(identifier)) == proof["body_hash"],
+                "ignored-instance-changed-since-prepare")
+
+
+def ignored_proofs(document):
+    """Every frozen Ignore-row proof: nested instances and the plan's own groups."""
+    plan = document.get("deployment", {})
+    return {**plan.get("ignored_instances", {}), **plan.get("ignored_groups", {})}
+
+
 def deployment_endpoint(document, step):
     scope = ("/subscriptions/" + document["target"]["subscription_id"] if step["scope"] == "subscription"
              else step["resource_group"])
@@ -3759,6 +4751,7 @@ def deployment_endpoint(document, step):
 
 
 def _network_preservation_helper(source_root):
+    source_root = clean_path(source_root)
     path = clean_path(source_root / "bootstrap" / "lib" / "common_network_preservation.py")
     require(path.is_relative_to(source_root) and path.is_file(), "published-network-preservation-helper-required")
     module = types.ModuleType("published_common_network_preservation")
@@ -3839,9 +4832,13 @@ def compiled_plan_step(cloud, document, step, source_root):
             "compiled-template-scope-mismatch")
     verify_preserved_network(cloud, document, step, source_root, template=template)
     template = bind_foundry_identity_template(cloud, document, step, source_root, template)
-    return {"location": document["target"]["region"],
-            "properties": {"mode": "Incremental", "template": template,
-                           "parameters": {key: {"value": value} for key, value in step["parameters"].items()}}}
+    payload = {"location": document["target"]["region"],
+               "properties": {"mode": "Incremental", "template": template,
+                              "parameters": {key: {"value": value} for key, value in step["parameters"].items()}}}
+    if document["deployment"].get("parameter_transport") == "arm-keyvault-reference-v1":
+        from pipeline_lifecycle_keyvault import encode_step_payload
+        return encode_step_payload(payload)
+    return payload
 
 
 def resolve_template_parameters(compiled_template, selected_values, parameter_sources):
@@ -3895,8 +4892,8 @@ def tags_only_delta(change):
                     for entry in delta))
 
 
-def evaluate_what_if(cloud, document, step, payload, sleep=time.sleep, unchanged_resources=None,
-                     resource_payloads=None, source_changes=None, phase_receipt=None, tag_updates=None):
+def rest_what_if_response(cloud, document, step, payload, sleep=time.sleep):
+    """One ARM REST what-if of a (combined) payload."""
     endpoint = deployment_endpoint(document, step)
     body = json.loads(canonical(payload))
     body["properties"]["whatIfSettings"] = {"resultFormat": "FullResourcePayloads"}
@@ -3919,6 +4916,19 @@ def evaluate_what_if(cloud, document, step, payload, sleep=time.sleep, unchanged
                 break
         else:
             raise Blocked("arm-what-if-incomplete")
+    return response
+
+
+def evaluate_what_if(cloud, document, step, payload, sleep=time.sleep, unchanged_resources=None,
+                     resource_payloads=None, source_changes=None, phase_receipt=None, tag_updates=None,
+                     response=None, freeze_ignored=False):
+    """Reviewed rows from one preview; a per-step transport hands in its merged `response`.
+
+    Prepare passes `freeze_ignored` to prove the preview's Ignore rows (freeze_ignored_instances); later previews use
+    the frozen `ignored_instances` proofs as they are.
+    """
+    if response is None:
+        response = rest_what_if_response(cloud, document, step, payload, sleep)
     foundation = document.get("deployment", {}).get("bootstrap_foundation", {})
     resources = (foundation["resources"] if foundation.get("contract") == EXACT_BOOTSTRAP_CONTRACT else {})
     if unchanged_resources:
@@ -3932,12 +4942,22 @@ def evaluate_what_if(cloud, document, step, payload, sleep=time.sleep, unchanged
     if identity:
         require(hash_value(identity.get("body_hash")), "native-foundry-identity-proof-invalid")
         resources = {**resources, identity["resource_id"]: {"body_hash": identity["body_hash"]}}
-    changes = arm_changes(response, resources)
+    if freeze_ignored:
+        raw = response.get("properties", response) if isinstance(response, dict) else None
+        freeze_ignored_instances(cloud, document, raw.get("changes") if isinstance(raw, dict) else None, resources)
+    resources = {**ignored_proofs(document), **resources}
+    plan = document.get("deployment", {})
+    changes = arm_changes(response, resources, plan_step_groups(document)
+                          if isinstance(plan.get("steps"), list) and "locks" in document else None)
     raw_changes = response.get("properties", response)["changes"]
     if source_changes is not None:
-        # Preservation-normalized Ignore is not evidence of a source declaration.
+        # Preservation-normalized Ignore is not evidence of a source declaration. An Unsupported row that reached
+        # here was accepted by Rule U or Rule R (arm_changes refuses every other one) and is not a reviewed row, so
+        # it has no provenance: the Foundry phases bind provenance one-to-one to their reviewed rows (aif69 replay of
+        # run 2532, 2026-11-25: native-foundry-phase-source-provenance-required).
         source_changes.clear()
-        source_changes.update({row["resourceId"].lower(): row["changeType"] for row in raw_changes})
+        source_changes.update({row["resourceId"].lower(): row["changeType"] for row in raw_changes
+                               if row.get("changeType") != "Unsupported"})
     if tag_updates is not None:
         # Modify rows whose delta is tags only: {resource id: the tags the deployment writes}.
         tag_updates.clear()
@@ -4008,7 +5028,151 @@ def combined_plan_payload(cloud, document, source_root, step_ids=None):
             nested["resourceGroup"] = RG_ID.fullmatch(step["resource_group"])[2]
         outer["resources"].append(nested)
     require(len(canonical(outer)) <= 4 * 1024 * 1024, "combined-template-too-large-use-reviewed-template-specs")
-    return {"location": target["region"], "properties": {"mode": "Incremental", "template": outer, "parameters": parameters}}
+    payload = {"location": target["region"],
+               "properties": {"mode": "Incremental", "template": outer, "parameters": parameters}}
+    if document["deployment"].get("parameter_transport") == "arm-keyvault-reference-v1":
+        from pipeline_lifecycle_keyvault import lift_combined_payload
+        return lift_combined_payload(payload)
+    return payload
+
+
+def per_step_transport(document):
+    return document.get("deployment", {}).get("deployment_transport") == PER_STEP_TRANSPORT
+
+
+STEP_CHANGE_RANK = {"Ignore": 0, "NoChange": 1, "Modify": 2, "Deploy": 2, "Create": 3}
+
+
+def merge_step_what_if_rows(step_rows):
+    """One preview row per resource across the ordered per-step previews.
+
+    The strongest change wins (Ignore < NoChange < Modify < Create; anything else, such as Delete or
+    Unsupported, outranks them, so the reviewed-row gates still stop it). `before` comes from the first
+    written row (every preview reads the same pre-deployment state), `after` and the rest from the last
+    written row: incremental deployments run in order and the last writer leaves the result.
+    """
+    grouped = {}
+    for rows in step_rows:
+        for row in rows:
+            require(isinstance(row, dict) and isinstance(row.get("resourceId"), str), "invalid-arm-what-if-resource")
+            grouped.setdefault(row["resourceId"].lower(), []).append(row)
+    merged = []
+    for rows in grouped.values():
+        written = [row for row in rows if row.get("changeType") != "Ignore"]
+        if not written:
+            merged.append(copy.deepcopy(rows[-1]))
+            continue
+        strongest = max(written, key=lambda row: STEP_CHANGE_RANK.get(row.get("changeType"), 9))
+        result = copy.deepcopy(written[-1])
+        result["changeType"] = strongest["changeType"]
+        result["before"] = copy.deepcopy(written[0].get("before"))
+        merged.append(result)
+    return merged
+
+
+def step_parameter_file(payload):
+    """ARM parameter file of a compiled step payload: literal values and Key Vault references, no secrets."""
+    return {"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+            "contentVersion": "1.0.0.0", "parameters": payload["properties"]["parameters"]}
+
+
+def step_deployment_argv(document, step, action, template_file, parameter_file):
+    """`az deployment sub|group what-if|create` of one frozen step, named like its reviewed child deployment."""
+    target = document["target"]
+    if step["scope"] == "subscription":
+        argv = ["az", "deployment", "sub", action, "--location", target["region"]]
+    else:
+        match = RG_ID.fullmatch(str(step.get("resource_group", "")))
+        require(match is not None and match[1].lower() == target["subscription_id"].lower(),
+                "per-step-resource-group-outside-target")
+        argv = ["az", "deployment", "group", action, "--resource-group", match[2]]
+    argv += ["--name", deployment_endpoint(document, step).rsplit("/", 1)[-1],
+             "--subscription", target["subscription_id"],
+             "--template-file", str(template_file), "--parameters", "@" + str(parameter_file)]
+    if action == "what-if":
+        return argv + ["--result-format", "FullResourcePayloads", "--no-pretty-print",
+                       "--output", "json", "--only-show-errors"]
+    require(action == "create", "unsupported-per-step-action")
+    return argv + ["--no-wait", "--output", "none", "--only-show-errors"]
+
+
+def run_step_command(cloud, document, step, source_root, payload, action, workdir):
+    """The step's own .bicep (az compiles the reviewed source); a Foundry-bound template goes as its JSON."""
+    source_root = clean_path(source_root)
+    name = "step-" + hashlib.sha256(step["id"].encode("utf-8")).hexdigest()[:16]
+    if document["deployment"].get("foundry_identity_continuation"):
+        template_file = Path(workdir) / (name + ".json")
+        template_file.write_bytes(canonical(payload["properties"]["template"]))
+    else:
+        template_file = clean_path(source_root / Path(step["template"]))
+        require(template_file.is_relative_to(source_root) and template_file.is_file(), "canonical-template-unavailable")
+    parameter_file = Path(workdir) / (name + ".parameters.json")
+    parameter_file.write_bytes(canonical(step_parameter_file(payload)))
+    return cloud.command(step_deployment_argv(document, step, action, template_file, parameter_file),
+                         cwd=str(source_root), timeout=AZ_DEPLOYMENT_COMMAND_TIMEOUT_SECONDS)
+
+
+def per_step_what_if_response(cloud, document, source_root, step_ids=None):
+    """Merged rows of one `az deployment ... what-if` per selected step: no combined template, no 4 MB limit."""
+    rows = []
+    with tempfile.TemporaryDirectory(prefix="aif-what-if-") as workdir:
+        for step in document["deployment"]["steps"]:
+            if step_ids is not None and step["id"] not in step_ids:
+                continue
+            payload = compiled_plan_step(cloud, document, step, source_root)
+            raw = run_step_command(cloud, document, step, source_root, payload, "what-if", workdir)
+            try:
+                result = json.loads(raw)
+            except ValueError:
+                raise Blocked("arm-what-if-failed-or-incomplete") from None
+            result = result.get("properties", result) if isinstance(result, dict) else None
+            require(isinstance(result, dict) and not result.get("error")
+                    and result.get("status") in (None, "Succeeded"), "arm-what-if-failed")
+            require(isinstance(result.get("changes"), list), "arm-what-if-failed-or-incomplete")
+            rows.append(result["changes"])
+    return {"changes": merge_step_what_if_rows(rows)}
+
+
+def plan_what_if(cloud, document, source_root, root_step, step_ids=None, sleep=time.sleep, **options):
+    """Reviewed preview rows of the selected steps through the manifest's deployment transport."""
+    if not per_step_transport(document):
+        return evaluate_what_if(cloud, document, root_step,
+                                combined_plan_payload(cloud, document, source_root, step_ids), sleep, **options)
+    return evaluate_what_if(cloud, document, root_step, None, sleep,
+                            response=per_step_what_if_response(cloud, document, source_root, step_ids), **options)
+
+
+def wait_arm_deployment(cloud, locks, endpoint, sleep):
+    for _ in range(ARM_DEPLOYMENT_POLLS):
+        locks.assert_held()
+        _, _, state = cloud.request("GET", endpoint + "?api-version=2022-09-01", ARM)
+        provisioned = state.get("properties", {}).get("provisioningState")
+        if provisioned in ("Succeeded", "Failed", "Canceled"):
+            require(provisioned == "Succeeded", "arm-deployment-failed")
+            return state
+        require(provisioned in ("Accepted", "Running", "Creating", "Updating"), "arm-deployment-state-unverified")
+        sleep(5)
+    raise Blocked("arm-deployment-completion-unverified")
+
+
+def deploy_steps_per_step(cloud, locks, document, source_root, steps, receipt, persist, sleep, on_deployed=None):
+    """Each frozen step is its own `az deployment ... create`; it must succeed before the next one starts."""
+    with tempfile.TemporaryDirectory(prefix="aif-deploy-") as workdir:
+        for step in steps:
+            payload = compiled_plan_step(cloud, document, step, source_root)
+            endpoint = deployment_endpoint(document, step)
+            locks.assert_held()
+            locks.authorize(document)
+            receipt.update(pending_deployment=endpoint.removeprefix(ARM), mutation_started=True)
+            persist()
+            run_step_command(cloud, document, step, source_root, payload, "create", workdir)
+            result = wait_arm_deployment(cloud, locks, endpoint, sleep)
+            receipt["deployments"].append({"step_id": step["id"], "id": endpoint.removeprefix(ARM),
+                                           "status": "succeeded"})
+            receipt.pop("pending_deployment", None)
+            persist()
+            if on_deployed is not None:
+                on_deployed(step, result)
 
 
 FOUNDRY_TEMPLATE = "environment_setup/aifactory/bicep/esml-genai-1/09-ai-foundry-2025-v4.bicep"
@@ -4040,7 +5204,8 @@ def foundry_identity_preparation(cloud, document, known_ownership):
     """Recover generated run inputs only; complete source/step binding is checked after rebuilding the plan."""
     matches = []
     for identifier, evidence in known_ownership.items():
-        if resource_type_from_id(identifier) != "microsoft.managedidentity/userassignedidentities":
+        if (resource_type_from_id(identifier) != "microsoft.managedidentity/userassignedidentities"
+                or reconciliation_audit_evidence(evidence)):
             continue
         require(isinstance(evidence, dict) and guid(evidence.get("run_id")) and hash_value(evidence.get("receipt_hash")),
                 "native-foundry-identity-producer-receipt-required")
@@ -5045,10 +6210,9 @@ def freeze_foundry_lifecycle(cloud, document, source_root):
     cumulative, preceding, payloads = [], {}, []
     for phase in data["phases"]:
         cumulative.extend(phase["step_ids"])
-        payload = combined_plan_payload(cloud, document, source_root, cumulative)
         captured, source_changes = {}, {}
-        changes = evaluate_what_if(cloud, document, {"id": phase["id"], "scope": "subscription"}, payload,
-                                  resource_payloads=captured, source_changes=source_changes)
+        changes = plan_what_if(cloud, document, source_root, {"id": phase["id"], "scope": "subscription"},
+                               list(cumulative), resource_payloads=captured, source_changes=source_changes)
         payloads.append(captured)
         verify_bootstrap_preservation(document, changes)
         require(all(RG_ID.fullmatch(row["resource_id"]) or NESTED_ID.fullmatch(row["resource_id"])
@@ -5124,10 +6288,11 @@ def verify_foundry_observation_context(cloud, document, receipt, observations):
             and (retained[-1]["resources"] if retained else receipt.get("foundry_initial_observations")) == observations,
             "native-foundry-phase-observation-context-required")
     verify_foundry_observation_history(document, receipt)
+    bodies = read_observed_bodies(cloud, observations)
     for identifier, proof in observations.items():
-        status, _, body = cloud.arm("GET", identifier, proof["api_version"], allowed=(200, 404))
-        require(status == 200 and str(body.get("id", "")).lower() == identifier
-                and digest(body) == proof["body_hash"], "native-foundry-phase-instance-changed")
+        body = bodies[identifier]
+        require(body is not None and observed_digest(identifier, body) == proof["body_hash"],
+                "native-foundry-phase-instance-changed")
 
 
 def verify_foundry_observation_history(document, receipt):
@@ -5139,25 +6304,38 @@ def verify_foundry_observation_history(document, receipt):
     previous, preceding = receipt.get("foundry_initial_observations"), {}
     verify_foundry_observation_rows(document, previous)
     before = {row["resource_id"]: row for row in phases[0]["changes"]}
+    # An observation is a GET body and a reviewed row's before hash ARM's what-if representation of it (apiVersion,
+    # no etag), so the two never compare (aif-176 run 2574, 2026-11-28: 17 declared rows of project001's first phase).
+    # Re-running each reviewed preview before any write proves the what-if side; observations prove the GET side.
     require(all((key not in before or before[key]["change_type"] != "Create")
-                and (key not in before or before[key].get("before_hash") is None
-                     or value["body_hash"] == before[key]["before_hash"])
                 and (key not in initial or value["body_hash"] == initial[key]["body_hash"])
                 for key, value in previous.items()), "native-foundry-initial-instance-changed")
     for index, record in enumerate(retained):
         phase = phases[index]
         readiness = foundry_readiness_observations(document, receipt) if index else {}
         required = {row["resource_id"] for row in phase["changes"]} | set(previous) | set(readiness)
+        side, unread = record.get("side_resources", {}), record.get("unread", [])
         require(record.get("id") == phase["id"] and isinstance(record.get("resources"), dict)
-                and set(record["resources"]) == required and hash_value(record.get("closure_hash"))
+                and foundry_side_record_valid(record["resources"], required, side, unread)
+                and set(record["resources"]) == ((required - set(unread)) | set(side)
+                                                 | azure_created_tables(record["resources"], required))
+                and hash_value(record.get("closure_hash"))
                 and isinstance(record.get("executed_changes"), list),
                 "native-foundry-phase-observations-incomplete")
         verify_foundry_observation_rows(document, record["resources"])
         verify_foundry_phase_changes(record["executed_changes"], phase["changes"], preceding, previous)
         written = {row["resource_id"] for row in record["executed_changes"]
                    if row["change_type"] in ("Create", "Modify")}
-        require(all(key in written or record["resources"].get(key) == value for key, value in previous.items())
-                and all(key in written or value["body_hash"] == previous.get(key, initial[key])["body_hash"]
+        embedded = record.get("embedded_children", {})
+        new = (written | set(side) | azure_created_tables(record["resources"], required)) - set(previous)
+        require(isinstance(embedded, dict) and all(
+            key in record["resources"] and key not in written and key not in side and isinstance(children, list)
+            and children and children == sorted(set(children)) and set(children) <= new - {key}
+            for key, children in embedded.items()), "native-foundry-phase-observations-incomplete")
+        require(all(key in written or key in embedded or record["resources"].get(key) == value
+                    for key, value in previous.items())
+                and all(key in written or key in embedded
+                        or value["body_hash"] == previous.get(key, initial[key])["body_hash"]
                         for key, value in record["resources"].items() if key in initial),
                 "native-foundry-phase-instance-changed")
         require(all(record["resources"][key]["body_hash"] == value["body_hash"]
@@ -5201,9 +6379,249 @@ def foundry_inventory_observations(document, closure, bodies=None):
     if bodies is not None:
         require(set(bodies) == set(observed)
                 and all(str(bodies[key].get("id", "")).lower() == key
-                        and resource_digest(bodies[key]) == row["body_hash"] for key, row in observed.items()),
+                        and observed_digest(key, bodies[key]) == row["body_hash"]
+                        for key, row in observed.items()),
                 "native-foundry-inventory-body-mismatch")
     return observed
+
+# Rule T in the Foundry observations (aif-177 run 2581, 2026-11-28): Key Vault audit logs reached the common workspace
+# while project001's worker ran, and Log Analytics created AzureDiagnostics after the initial observations. Azure
+# creates a workspace's tables, so a new table of an observed workspace is accepted and observed from then on. A
+# recorded resource still has to be there with its recorded body, and a closure hash leaves the tables out (each
+# table's body is compared through the observations).
+WORKSPACE_TABLE_PATH = re.compile(r".+/providers/microsoft\.operationalinsights/workspaces/[^/]+/tables(?:/.*)?")
+# Rule G (aif87, 2026-11-29): the subscription's governance policy (DeployIfNotExists) added the diagnostic setting
+# setByPolicy-MCAPSGovernance to the new Foundry account minutes after the account phase created it, sending its logs
+# to a workspace outside the factory. It was the only one of 1,283 resources the account-phase observation could not
+# explain (native-foundry-phase-observation-incomplete), and it can appear after any later check. Like a table
+# (Rule T), a setByPolicy* diagnostic setting of an observed resource is accepted whenever it appears and observed
+# from then on; a closure hash leaves it out (its row, its references and its parent's diagnostic-settings list).
+GOVERNANCE_DIAGNOSTIC_PATH = re.compile(r"(.+)/providers/microsoft\.insights/diagnosticsettings/setbypolicy[^/]*")
+
+
+def azure_created_tables(current, recorded):
+    """The keys of current that recorded lacks and that Azure creates on its own: Log Analytics tables of a workspace
+    recorded observes (Rule T) and governance diagnostic settings of a resource recorded observes (Rule G)."""
+    def created(key):
+        governed = GOVERNANCE_DIAGNOSTIC_PATH.fullmatch(key)
+        return ((resource_type_from_id(key) == AZURE_CREATED_TABLE_TYPE and key.rsplit("/tables/", 1)[0] in recorded)
+                or (governed is not None and governed.group(1) in recorded))
+    return {key for key in set(current) - set(recorded) if created(key)}
+
+
+def foundry_observations_match(current, recorded):
+    """current holds every recorded observation unchanged and nothing else but tables Azure created (Rule T)."""
+    return (set(recorded) <= set(current)
+            and set(current) - set(recorded) == azure_created_tables(current, recorded)
+            and all(current[key]["body_hash"] == row["body_hash"] for key, row in recorded.items()))
+
+
+# Rule S in the Foundry observations (Joakim, 2026-11-28 ~22:50 UTC: "Accept Azure side resources"). aif82 run 2615:
+# after foundry-prerequisites the live closure held 260 resources the plan never named and lacked 18 planned ids, so
+# the exact-closure check stopped a deployment that had succeeded (native-foundry-phase-observation-incomplete).
+# - A planned id of a type the closure never reads (zone groups, Cosmos SQL databases and containers, blob containers,
+#   file shares) is checked through its nearest observed ancestor, whose body fingerprint covers it.
+# - An extra is accepted only as Azure's side effect of a known resource, or as a resource this phase's own ARM
+#   deployments created (their operations, nested deployments walked; read only when an extra is left over):
+#   a nested child of a resource the phase wrote or accepted (NSG rules, storage services, NIC ipconfigurations), the
+#   managed NIC of a known private endpoint that lists it back, an A/AAAA record set in a known zone whose creator is
+#   a known private endpoint with the same resource guid, App Insights' Failure Anomalies rule on known components, a
+#   VNet's tagged traffic consumer. Anything else still blocks. Accepted resources are observed from then on.
+FOUNDRY_UNREAD_TYPES = frozenset({
+    "microsoft.network/privateendpoints/privatednszonegroups",
+    "microsoft.documentdb/databaseaccounts/sqldatabases",
+    "microsoft.documentdb/databaseaccounts/sqldatabases/containers",
+    "microsoft.storage/storageaccounts/blobservices/containers",
+    "microsoft.storage/storageaccounts/fileservices/shares",
+})
+FOUNDRY_SIDE_REASONS = frozenset({"nested-child", "endpoint-nic", "endpoint-dns-record", "failure-anomalies-rule",
+                                  "tagged-traffic-consumer", "deployment-operation"})
+FOUNDRY_OPERATION_READS = 1000
+
+
+def foundry_observed_ancestor(key, snapshot):
+    """Whether a nested ancestor resource of key (never its resource group) is in snapshot."""
+    scope, _, relative = key.rpartition("/providers/")
+    parts = relative.split("/")
+    while len(parts) > 3:
+        parts = parts[:-2]
+        if scope + "/providers/" + "/".join(parts) in snapshot:
+            return True
+    return False
+
+
+def foundry_unread_planned(identifiers, snapshot):
+    """Planned ids absent from snapshot whose type the closure never reads and whose ancestor it observed (Rule S)."""
+    return {key for key in set(identifiers) - set(snapshot)
+            if resource_type_from_id(key) in FOUNDRY_UNREAD_TYPES and foundry_observed_ancestor(key, snapshot)}
+
+
+def foundry_side_reason(key, bodies, known, anchors):
+    """Why Azure created key as a side effect of a known resource (Rule S), else None."""
+    kind = resource_type_from_id(key)
+    scope, _, relative = key.rpartition("/providers/")
+    parts = relative.split("/")
+    parent = scope + "/providers/" + "/".join(parts[:-2]) if len(parts) > 3 else None
+    properties = (bodies.get(key) or {}).get("properties")
+    properties = properties if isinstance(properties, dict) else {}
+    if parent is not None and parent in anchors:
+        return "nested-child"
+    if kind == "microsoft.network/networkinterfaces" and endpoint_managed_nic_parent(key, bodies) in known:
+        return "endpoint-nic"
+    if kind in ("microsoft.network/privatednszones/a", "microsoft.network/privatednszones/aaaa") and parent in known:
+        owner = private_endpoint_record_owner(bodies.get(key))
+        if owner and any(resource_type_from_id(endpoint) == "microsoft.network/privateendpoints"
+                         and endpoint.rsplit("/", 1)[1] == owner["name"]
+                         and str(((bodies.get(endpoint) or {}).get("properties") or {}).get("resourceGuid", "")).lower()
+                         == owner["resource_guid"] for endpoint in known):
+            return "endpoint-dns-record"
+    detector, scopes = properties.get("detector"), properties.get("scope")
+    if (kind == "microsoft.alertsmanagement/smartdetectoralertrules" and isinstance(detector, dict)
+            and detector.get("id") == "FailureAnomaliesDetector" and isinstance(scopes, list) and scopes
+            and all(isinstance(value, str) and value.lower() in known
+                    and resource_type_from_id(value.lower()) == "microsoft.insights/components" for value in scopes)):
+        return "failure-anomalies-rule"
+    if kind == "microsoft.network/virtualnetworks/taggedtrafficconsumers" and parent in known:
+        return "tagged-traffic-consumer"
+    return None
+
+
+def foundry_deployment_targets(cloud, receipt, phase):
+    """Every resource a Create operation of this phase's own ARM deployments targets, nested deployments walked."""
+    pending = [row["id"] for row in receipt.get("deployments", [])
+               if isinstance(row, dict) and row.get("step_id") in phase["step_ids"] and isinstance(row.get("id"), str)]
+    seen, targets = set(), set()
+    while pending:
+        deployment = pending.pop()
+        if deployment.lower() in seen:
+            continue
+        seen.add(deployment.lower())
+        require(len(seen) <= FOUNDRY_OPERATION_READS, "native-foundry-deployment-operations-incomplete")
+        url, visited = ARM + quote(deployment, safe="/().-_") + "/operations?api-version=2022-09-01", set()
+        while url:
+            require(url not in visited and len(visited) < 100 and url.startswith(ARM + "/subscriptions/"),
+                    "native-foundry-deployment-operations-incomplete")
+            visited.add(url)
+            _, _, page = cloud.request("GET", url, ARM)
+            require(isinstance(page, dict) and isinstance(page.get("value"), list),
+                    "native-foundry-deployment-operations-incomplete")
+            for row in page["value"]:
+                properties = (row.get("properties") if isinstance(row, dict) else None) or {}
+                target = properties.get("targetResource") if isinstance(properties, dict) else None
+                identifier = target.get("id") if isinstance(target, dict) else None
+                if properties.get("provisioningOperation") != "Create" or not isinstance(identifier, str):
+                    continue
+                if resource_type_from_id(identifier.lower()) == "microsoft.resources/deployments":
+                    pending.append(identifier)
+                else:
+                    targets.add(identifier.lower())
+            url = page.get("nextLink")
+    return targets
+
+
+def foundry_side_effects(extras, bodies, known, written, side):
+    """side plus every extra foundry_side_reason explains, parents before their children."""
+    side = dict(side)
+    for key in sorted(set(extras) - set(side), key=lambda value: (len(value), value)):
+        reason = foundry_side_reason(key, bodies, known, set(written) | set(side))
+        if reason:
+            side[key] = reason
+    return side
+
+
+def foundry_side_resources(cloud, receipt, phase, snapshot, bodies, known, written):
+    """{extra id: reason} for the extras of snapshot that Rule S accepts; the caller blocks on any other extra."""
+    extras = set(snapshot) - set(known)
+    side = foundry_side_effects(extras, bodies, known, written, {})
+    if extras - set(side):
+        targets = foundry_deployment_targets(cloud, receipt, phase)
+        side = foundry_side_effects(extras, bodies, known, written,
+                                    {key: "deployment-operation" for key in sorted(extras & targets)})
+    return side
+
+
+# Rule S, embedded children (aif84 run 2629 / worker 2630, 2026-11-29): project001's network step created eight
+# snt-prj001-* subnets as child resources of the common VNet, whose own what-if row stayed NoChange; its GET body
+# embeds every subnet (and a subnet the ipConfigurations of the NICs in it), so the phase observation refused it.
+# Removing exactly those embedded subnets gave back the VNet's initial hash. A known resource the phase did not write
+# passes only when removing the embedded list items that are resources this phase created or accepted restores its
+# expected hash exactly; any other change still blocks. The record names the removed ids per resource.
+def foundry_embedded_children(identifier, body, expected_hash, new):
+    """Sorted ids of the embedded list items (under properties) whose removal restores expected_hash, when every one
+    is in new (resources this phase created or accepted); None when nothing is removed or the body still differs."""
+    if not (isinstance(body, dict) and hash_value(expected_hash)):
+        return None
+    new, removed = {key.lower() for key in new} - {identifier}, set()
+
+    def strip(value):
+        if not isinstance(value, dict):
+            return
+        for field in list(value):
+            item = value[field]
+            if isinstance(item, list):
+                kept = [entry for entry in item if not (isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                                                        and entry["id"].lower() in new)]
+                removed.update(entry["id"].lower() for entry in item if entry not in kept)
+                if len(kept) != len(item):
+                    if kept:
+                        value[field] = kept
+                    else:
+                        del value[field]
+                for entry in kept:
+                    strip(entry)
+            else:
+                strip(item)
+
+    trimmed = copy.deepcopy(body)
+    strip(trimmed.get("properties"))
+    return sorted(removed) if removed and observed_digest(identifier, trimmed) == expected_hash else None
+
+
+def foundry_side_record_valid(resources, required, side, unread):
+    """A phase record's Rule S evidence is well formed: known reasons, no required id re-labelled as a side resource,
+    and every unread id planned, absent and covered by an observed ancestor."""
+    return (isinstance(side, dict) and isinstance(unread, list) and all(isinstance(key, str) for key in unread)
+            and len(set(unread)) == len(unread) and all(reason in FOUNDRY_SIDE_REASONS for reason in side.values())
+            and not set(side) & set(required) and set(unread) <= set(required)
+            and foundry_unread_planned(set(unread), resources) == set(unread))
+
+
+def foundry_closure_hash(closure):
+    """digest(closure) without the Log Analytics tables (Rule T): their rows, references and lists; and without the
+    governance diagnostic settings (Rule G): their rows, references and entries in their parent's list."""
+    def governed(key):
+        return GOVERNANCE_DIAGNOSTIC_PATH.fullmatch(str(key).lower()) is not None
+
+    def listed(row):
+        if not (isinstance(row, dict) and isinstance(row.get("ids"), list) and any(map(governed, row["ids"]))):
+            return row
+        items = [item for item in row.get("items") or []
+                 if not (isinstance(item, dict) and governed(item.get("id", "")))]
+        return {**row, "ids": [key for key in row["ids"] if not governed(key)], "items": items, "body_hash": digest(items)}
+    return digest({**closure,
+                   "resources": {key: row for key, row in closure["resources"].items()
+                                 if resource_type_from_id(key) != AZURE_CREATED_TABLE_TYPE and not governed(key)},
+                   "references": {key: row for key, row in closure.get("references", {}).items()
+                                  if not WORKSPACE_TABLE_PATH.fullmatch(key) and not governed(key)},
+                   "collections": {key: listed(row) for key, row in closure["collections"].items()
+                                   if not WORKSPACE_TABLE_PATH.fullmatch(key)}})
+
+
+# Closure-hash drift warns (aif93 worker 2688, 2026-11-30; standing rule 2026-10-30: hash comparisons warn, a live
+# check of the real resources decides). All three phase observations passed and all 13 steps succeeded, then the final
+# check stopped with native-foundry-final-instance-changed: a read-only replay right after matched every one of the
+# 1,352 per-resource observations exactly (nothing added, removed or changed), and only the closure hash, a digest of
+# the whole closure (lists, references, providers), differed from the project phase's. After the phases, the
+# per-resource observations decide; a closure-hash difference is logged with a digest of every closure section.
+def foundry_closure_drift(closure, recorded, where):
+    """True when closure's hash equals recorded; otherwise log foundry-closure-hash-drift (never blocks)."""
+    current = foundry_closure_hash(closure)
+    if current != recorded:
+        print(json.dumps({"event": "foundry-closure-hash-drift", "where": where, "recorded": recorded,
+                          "current": current, "sections": {key: digest(value) for key, value in sorted(closure.items())}},
+                         sort_keys=True), file=sys.stderr, flush=True)
+    return current == recorded
+
 
 def verify_foundry_live_inventory(cloud, locks, document, observations, *, closure_hash=None):
     locks.assert_held()
@@ -5212,70 +6630,122 @@ def verify_foundry_live_inventory(cloud, locks, document, observations, *, closu
         status, _, body = cloud.arm("GET", scope, RG_API, allowed=(200, 404))
         proof = observations.get(scope.lower())
         require((proof is None and status == 404) or
-                (proof is not None and status == 200 and digest(body) == proof["body_hash"]),
+                (proof is not None and status == 200 and resource_digest(body) == proof["body_hash"]),
                 "native-foundry-phase-instance-changed")
         if proof is not None:
             scopes.append(scope)
-    closure, bodies = collect_resource_closure(cloud, scopes,
-                                               bootstrap_resource_versions(document))
+    closure, bodies = collect_resource_closure(cloud, scopes, foundry_closure_versions(document, observations))
     current = foundry_inventory_observations(document, closure, bodies)
-    require(set(current) == set(observations)
-            and all(current[key]["body_hash"] == row["body_hash"] for key, row in observations.items())
-            and (closure_hash is None or digest(closure) == closure_hash),
-            "native-foundry-phase-instance-changed")
+    require(foundry_observations_match(current, observations), "native-foundry-phase-instance-changed")
+    if closure_hash is not None:
+        foundry_closure_drift(closure, closure_hash, "live-inventory")
     if set(closure["groups"]) == {scope.lower() for scope in document["locks"]["scopes"]}:
         verify_bootstrap_final_closure(document, closure, bodies)
     return closure, bodies
 
-def observe_foundry_phase(cloud, document, phase, execution, previous, receipt):
+# Settling (aif91 worker 2674, 2026-11-30): every step of the project phase succeeded by 12:40 UTC, but Azure was still
+# finishing asynchronous updates of the Foundry project and of an endpoint NIC at 12:42-12:43 while the phase took its
+# inventory, and the worker stopped with native-foundry-phase-observation-incomplete; the same check passed on the live
+# closure an hour later. An incomplete inventory is read again (a failure backoff, not an idle wait) up to
+# FOUNDRY_OBSERVATION_ATTEMPTS times, every gap is logged by id, and the last attempt still blocks.
+FOUNDRY_OBSERVATION_ATTEMPTS = 3
+FOUNDRY_OBSERVATION_RETRY_SECONDS = 30
+FOUNDRY_OBSERVATION_LOGGED_IDS = 50
+
+
+def observe_foundry_phase(cloud, document, phase, execution, previous, receipt, sleep=time.sleep):
     readiness = foundry_readiness_observations(document, receipt)
     identifiers = {row["resource_id"] for row in phase["changes"]} | set(previous) | set(readiness)
-    closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
-                                               bootstrap_resource_versions(document))
-    snapshot = foundry_inventory_observations(document, closure, bodies)
-    require(identifiers == set(snapshot), "native-foundry-phase-observation-incomplete")
-    verify_bootstrap_final_closure(document, closure, bodies)
     written = {row["resource_id"] for row in execution if row["change_type"] in ("Create", "Modify")}
+    # Rule S, children of an earlier phase's resource (aif92 worker 2681, 2026-11-30): the account phase created the
+    # Foundry account, whose project-phase what-if row is NoChange, so it is not in this phase's written set. Azure then
+    # added account-level connections (mirrors of the project connections) and private endpoint connections under it,
+    # and all three observation attempts refused exactly those eight ids. A resource an earlier phase of this run
+    # created (Create in its executed changes) anchors nested children like one this phase wrote; the hash check
+    # below still holds the anchor itself to its previous observation.
+    anchors = written | {row["resource_id"] for record in receipt.get("foundry_phase_observations", [])
+                         for row in record.get("executed_changes", []) if row.get("change_type") == "Create"}
+    for attempt in range(1, FOUNDRY_OBSERVATION_ATTEMPTS + 1):
+        closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
+                                                   foundry_closure_versions(document, previous, readiness))
+        snapshot = foundry_inventory_observations(document, closure, bodies)
+        created = azure_created_tables(snapshot, identifiers)
+        unread = foundry_unread_planned(identifiers, snapshot)
+        side = foundry_side_resources(cloud, receipt, phase, snapshot, bodies, identifiers | created, anchors)
+        explained = (identifiers - unread) | created | set(side)
+        if explained == set(snapshot):
+            break
+        unreadable = sorted(key for key, row in closure["collections"].items()
+                            if str(row.get("unsupported") or "").startswith("unreadable-"))
+        print(json.dumps({"event": "foundry-phase-observation-unsettled", "phase": phase["id"], "attempt": attempt,
+                          "missing": sorted(explained - set(snapshot))[:FOUNDRY_OBSERVATION_LOGGED_IDS],
+                          "unexplained": sorted(set(snapshot) - explained)[:FOUNDRY_OBSERVATION_LOGGED_IDS],
+                          "unreadable_lists": unreadable[:FOUNDRY_OBSERVATION_LOGGED_IDS]}, sort_keys=True),
+              file=sys.stderr, flush=True)
+        require(attempt < FOUNDRY_OBSERVATION_ATTEMPTS, "native-foundry-phase-observation-incomplete")
+        sleep(FOUNDRY_OBSERVATION_RETRY_SECONDS)
+    verify_bootstrap_final_closure(document, closure, bodies)
     initial = document["deployment"].get("bootstrap_foundation", {}).get("resources", {})
     unchanged = {row["resource_id"]: {"body_hash": row.get("before_hash") or row.get("after_hash")}
                  for row in execution if row["change_type"] == "NoChange"}
     expected = {**unchanged, **initial, **readiness, **previous}
-    observed = {}
-    for identifier in sorted(identifiers):
-        current_hash = resource_digest(bodies[identifier])
+    observed, embedded, new = {}, {}, (written | created | set(side)) - set(previous)
+    for identifier in sorted(snapshot):
+        current_hash = observed_digest(identifier, bodies[identifier])
         # Cumulative preview membership never permits rebasing a resource this phase did not write.
-        require(identifier in written or current_hash == expected.get(identifier, {}).get("body_hash"),
-                "native-foundry-phase-instance-changed")
+        expected_hash = expected.get(identifier, {}).get("body_hash")
+        if not (identifier in written or identifier in created or identifier in side or current_hash == expected_hash):
+            children = foundry_embedded_children(identifier, bodies[identifier], expected_hash, new)
+            if children is None:
+                print(json.dumps({"event": "foundry-phase-instance-changed", "phase": phase["id"],
+                                  "resource_id": identifier, "expected": expected_hash, "current": current_hash},
+                                 sort_keys=True), file=sys.stderr, flush=True)
+            require(children is not None, "native-foundry-phase-instance-changed")
+            embedded[identifier] = children
         require(identifier not in readiness or current_hash == readiness[identifier]["body_hash"],
                 "native-foundry-readiness-instance-changed")
         observed[identifier] = {
             "body_hash": current_hash,
             "api_version": RG_API if identifier in closure["groups"] else closure["resources"][identifier]["api_version"],
         }
+    print(json.dumps({"event": "foundry-closure-sections", "phase": phase["id"], "closure_hash": foundry_closure_hash(closure),
+                      "sections": {key: digest(value) for key, value in sorted(closure.items())}}, sort_keys=True),
+          file=sys.stderr, flush=True)
     return {"id": phase["id"], "resources": observed, "executed_changes": copy.deepcopy(execution),
-            "closure_hash": digest(closure)}
+            "closure_hash": foundry_closure_hash(closure), "side_resources": side, "unread": sorted(unread),
+            "embedded_children": embedded}
 
 
 def verify_foundry_phase_changes(current, expected, preceding, observations=None):
     observations = observations or {}
     wanted = {row["resource_id"]: row for row in expected}
     observed = {row["resource_id"]: row for row in current}
-    require(len(observed) == len(current) and set(observed) <= set(wanted), "foundry-phase-what-if-changed")
+    # A resource an earlier phase created and its observation accepted (Rule S side resources such as private endpoint
+    # NICs, Rule T tables) is in no reviewed preview: it did not exist at Prepare (aif86 worker 2639, 2026-11-29). A
+    # later phase's what-if returns it as an Ignore row that arm_changes proved against that observation; it passes
+    # only as exactly that proof (NoChange, before = after = the observed body hash). Every other row must be reviewed.
+    proofs = {identifier for identifier, row in observed.items() if identifier not in wanted
+              and row["change_type"] == "NoChange" and hash_value((observations.get(identifier) or {}).get("body_hash"))
+              and row.get("before_hash") == row.get("after_hash") == observations[identifier]["body_hash"]}
+    require(len(observed) == len(current) and set(observed) - proofs <= set(wanted), "foundry-phase-what-if-changed")
     for identifier, row in observed.items():
+        if identifier in proofs:
+            continue
         before = preceding.get(identifier)
         target = wanted[identifier]
+        # A what-if row fingerprints ARM's what-if representation (apiVersion, no etag), an observation a GET body, so
+        # the two never compare (aif-176 run 2574, 2026-11-28). An observed resource's what-if row is held to the
+        # reviewed rows; observe_foundry_phase holds its GET body to the observations.
+        known = identifier in observations
         if before is None:
             require(row == target, "foundry-phase-what-if-changed")
-        elif row["change_type"] == "NoChange" and identifier in observations:
-            observed_hash = observations[identifier]["body_hash"]
-            require(target.get("after_hash") == before.get("after_hash")
-                    and row.get("before_hash") in (None, observed_hash)
-                    and row.get("after_hash") in (None, observed_hash), "foundry-phase-what-if-changed")
+        elif row["change_type"] == "NoChange" and known:
+            require(target.get("after_hash") == before.get("after_hash"), "foundry-phase-what-if-changed")
         else:
             require(row["change_type"] in ("Modify", "NoChange")
                     and (row["change_type"] != "Modify" or target["change_type"] != "NoChange")
-                    and hash_value(observations.get(identifier, {}).get("body_hash", before.get("after_hash")))
-                    and row.get("before_hash") == observations.get(identifier, {}).get("body_hash", before["after_hash"])
+                    and hash_value(observations[identifier]["body_hash"] if known else before.get("after_hash"))
+                    and (known or row.get("before_hash") == before["after_hash"])
                     and row.get("after_hash") == target.get("after_hash"),
                     "foundry-phase-what-if-changed")
     required = {identifier for identifier, row in wanted.items()
@@ -5382,8 +6852,8 @@ def foundry_agent_readiness(cloud, locks, document, receipt, persist, observatio
                 or str(network.get("location", "")).lower() == document["target"]["region"].lower(),
                 "native-foundry-agent-network-region-mismatch")
         expected_hash = observations.get(scope, {}).get("body_hash")
-        require(not expected_hash or digest(network) == expected_hash, "native-foundry-agent-network-instance-changed")
-        proof["network_resources"].append({"id": scope, "body_hash": digest(network), "api_version": api,
+        require(not expected_hash or resource_digest(network) == expected_hash, "native-foundry-agent-network-instance-changed")
+        proof["network_resources"].append({"id": scope, "body_hash": resource_digest(network), "api_version": api,
                                            "provisioning_state": "Succeeded"})
     for candidate in agent["candidate_grants"]:
         expected_principal = candidate["intent"].get("properties", {}).get("principalId")
@@ -5450,19 +6920,25 @@ def verify_foundry_agent_receipt(document, receipt):
                     for row in network), "native-foundry-agent-network-receipt-incomplete")
 
 
-def verify_foundry_agent_current(cloud, locks, document, receipt, sleep):
+def read_foundry_evidence(cloud, locks, document, identifier, api_version, sleep, observe=None):
+    if observe is not None:
+        require(locks is None and callable(observe), "native-foundry-read-only-observer-required")
+        return observe(identifier, api_version)
+    return wait_foundry_resource(cloud, locks, identifier, lambda body: True, sleep,
+                                api_version=api_version, attempts=1, document=document)
+
+
+def verify_foundry_agent_current(cloud, locks, document, receipt, sleep, *, observe=None):
     verify_foundry_agent_receipt(document, receipt)
     if not document["deployment"]["foundry_lifecycle"]["agent_identity_binding"]:
         return
     proof = receipt["foundry_agent_readiness"]
-    identity = wait_foundry_resource(cloud, locks, proof["resource_id"], lambda body: True, sleep,
-                                    api_version=FOUNDRY_MI_API, attempts=1, document=document)
+    identity = read_foundry_evidence(cloud, locks, document, proof["resource_id"], FOUNDRY_MI_API, sleep, observe)
     metadata = foundry_uami_metadata(document, identity)
     require(all(metadata[key] == proof[key] for key in ("principal_id", "client_id", "tenant_id"))
             and digest(identity) == proof["identity_body_hash"], "native-foundry-agent-identity-changed")
     for grant in proof["grants"]:
-        body = wait_foundry_resource(cloud, locks, grant["id"], lambda body: True, sleep,
-                                    api_version="2022-04-01", attempts=1, document=document)
+        body = read_foundry_evidence(cloud, locks, document, grant["id"], "2022-04-01", sleep, observe)
         require(digest(body) == grant["body_hash"], "native-foundry-agent-grant-instance-changed")
 
 
@@ -5513,7 +6989,7 @@ def foundry_readiness(cloud, locks, document, receipt, persist, account_result, 
     verify_foundry_account_agent(document, account, receipt)
     principal = account["identity"]["principalId"].lower()
     proof = {"contract": FOUNDRY_CONTRACT, "account_resource_id": identifier,
-             "principal_id": principal, "account_body_hash": digest(account),
+             "principal_id": principal, "account_body_hash": observed_digest(identifier, account),
              "principal_binding_hash": digest(data["principal_binding"]),
              "completed_gates": ["account-identity"]}
     receipt["foundry_readiness"] = proof
@@ -5545,21 +7021,38 @@ def foundry_readiness(cloud, locks, document, receipt, persist, account_result, 
     persist()
 
 
-def verify_foundry_live_readiness(cloud, locks, document, receipt, sleep):
+def verify_foundry_live_readiness(cloud, locks, document, receipt, sleep, *, observe=None):
     verify_foundry_readiness_receipt(document, receipt)
-    verify_foundry_agent_current(cloud, locks, document, receipt, sleep)
+    verify_foundry_agent_current(cloud, locks, document, receipt, sleep, observe=observe)
     proof = receipt["foundry_readiness"]
-    account = wait_foundry_resource(cloud, locks, proof["account_resource_id"],
-        lambda body: body.get("properties", {}).get("provisioningState") == "Succeeded",
-        sleep, attempts=1, document=document)
-    require(digest(account) == proof["account_body_hash"], "native-foundry-account-instance-changed")
+    account = read_foundry_evidence(cloud, locks, document, proof["account_resource_id"], FOUNDRY_API, sleep, observe)
+    require(account.get("properties", {}).get("provisioningState") == "Succeeded"
+            and observed_digest(proof["account_resource_id"], account) == proof["account_body_hash"],
+            "native-foundry-account-instance-changed")
     verify_foundry_account_agent(document, account, receipt)
     if "capability_host" in proof:
         host = proof["capability_host"]
-        body = wait_foundry_resource(cloud, locks, host["id"],
-            lambda value: value.get("properties", {}).get("provisioningState") == "Succeeded",
-            sleep, attempts=1, document=document)
-        require(digest(body) == host["body_hash"], "native-foundry-capability-host-changed")
+        body = read_foundry_evidence(cloud, locks, document, host["id"], FOUNDRY_API, sleep, observe)
+        require(body.get("properties", {}).get("provisioningState") == "Succeeded"
+                and digest(body) == host["body_hash"], "native-foundry-capability-host-changed")
+
+
+def log_foundry_preview_drift(phase, observed, attempt, limit=20):
+    """Name the preview rows that differ from the review: ids, change types and hash prefixes, never bodies."""
+    def keyed(rows):
+        return {str(row.get("resource_id", "")).lower(): row for row in rows if isinstance(row, dict)} \
+            if isinstance(rows, list) else {}
+
+    def short(row):
+        return {key: (str(value)[:12] if key.endswith("_hash") and value else value) for key, value in (row or {}).items()
+                if key in ("change_type", "before_hash", "after_hash")}
+    reviewed, live = keyed(phase["changes"]), keyed(observed)
+    rows = [{"resource_id": (reviewed.get(key) or live.get(key))["resource_id"], "reviewed": short(reviewed.get(key)),
+             "live": short(live.get(key))} for key in sorted(set(reviewed) | set(live)) if reviewed.get(key) != live.get(key)]
+    print(json.dumps({"event": "foundry-preview-changed", "phase": phase["id"], "attempt": attempt,
+                      "differing_rows": len(rows), "rows": rows[:limit],
+                      "order_only": not rows and observed != phase["changes"]}, sort_keys=True),
+          file=sys.stderr, flush=True)
 
 
 def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sleep):
@@ -5571,14 +7064,21 @@ def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sl
     verify_foundry_identity_current(cloud, locks, document)
     if "foundry_identity_continuation" in document["deployment"]:
         receipt["foundry_identity_continuation"] = copy.deepcopy(document["deployment"]["foundry_identity_continuation"])
-    # Before any mutation, every cumulative preview must still equal its reviewed bytes.
+    # Before any mutation, every cumulative preview must still equal its reviewed bytes. A differing preview is taken
+    # again after a backoff (aif-158 run 2764, 2026-12-03: it differed at 09:29-09:56 UTC and a read-only replay at
+    # 10:05-10:50 UTC equalled the review row for row); a difference that stays still blocks.
     for phase in data["phases"]:
         cumulative.extend(phase["step_ids"])
-        locks.assert_held()
-        captured, source_changes = {}, {}
-        observed = evaluate_what_if(cloud, document, {"id": phase["id"], "scope": "subscription"},
-            combined_plan_payload(cloud, document, source_root, cumulative), sleep,
-            resource_payloads=captured, source_changes=source_changes)
+        for attempt in range(1, FOUNDRY_PREVIEW_ATTEMPTS + 1):
+            locks.assert_held()
+            captured, source_changes = {}, {}
+            observed = plan_what_if(cloud, document, source_root, {"id": phase["id"], "scope": "subscription"},
+                list(cumulative), sleep, resource_payloads=captured, source_changes=source_changes)
+            if observed == phase["changes"]:
+                break
+            log_foundry_preview_drift(phase, observed, attempt)
+            if attempt < FOUNDRY_PREVIEW_ATTEMPTS:
+                sleep(FOUNDRY_PREVIEW_RETRY_SECONDS)
         require(observed == phase["changes"], "native-foundry-preview-changed")
         verify_bootstrap_preservation(document, observed)
         payloads.append(captured)
@@ -5599,15 +7099,18 @@ def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sl
             verify_foundry_provider_readiness_receipt(document, receipt)
             verify_foundry_agent_current(cloud, locks, document, receipt, sleep)
         root_step = {"id": phase["id"], "scope": "subscription"}
-        payload = combined_plan_payload(cloud, document, source_root, phase["step_ids"])
+        phase_steps = [step for step in document["deployment"]["steps"] if step["id"] in phase["step_ids"]]
+        payload = (None if per_step_transport(document)
+                   else combined_plan_payload(cloud, document, source_root, phase["step_ids"]))
+        bodies = read_observed_bodies(cloud, observations)
         for identifier, proof in observations.items():
-            status, _, body = cloud.arm("GET", identifier, proof["api_version"], allowed=(200, 404))
-            require(status == 200 and digest(body) == proof["body_hash"],
+            require(bodies[identifier] is not None and observed_digest(identifier, bodies[identifier]) == proof["body_hash"],
                     "native-foundry-phase-instance-changed")
         source_changes = {}
-        current = evaluate_what_if(cloud, document, root_step, payload, sleep,
-                                   unchanged_resources=observations, source_changes=source_changes,
-                                   phase_receipt=receipt)
+        what_if = {"unchanged_resources": observations, "source_changes": source_changes, "phase_receipt": receipt}
+        if payload is None:
+            what_if["response"] = per_step_what_if_response(cloud, document, source_root, phase["step_ids"])
+        current = evaluate_what_if(cloud, document, root_step, payload, sleep, **what_if)
         verify_bootstrap_preservation(document, current)
         verify_foundry_phase_changes(current, phase["changes"], preceding, observations)
         if phase["id"] == "foundry-prerequisites":
@@ -5627,7 +7130,7 @@ def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sl
             require(status == 404, "native-foundry-first-run-account-already-exists")
         locks.assert_held()
         locks.authorize(document)
-        endpoint = deployment_endpoint(document, root_step)
+        endpoint = deployment_endpoint(document, root_step if payload is not None else phase_steps[0])
         receipt.update(pending_deployment=endpoint.removeprefix(ARM), mutation_started=True)
         persist()
         verify_foundry_identity_current(cloud, locks, document)
@@ -5639,23 +7142,30 @@ def run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sl
             verify_foundry_live_readiness(cloud, locks, document, receipt, sleep)
         verify_foundry_live_inventory(cloud, locks, document, observations)
         locks.authorize(document)
-        cloud.request("PUT", endpoint + "?api-version=2022-09-01", ARM, data=payload, allowed=(200, 201, 202))
-        wait_foundry_resource(cloud, locks, endpoint.removeprefix(ARM),
-            lambda body: body.get("properties", {}).get("provisioningState") == "Succeeded",
-            sleep, attempts=ARM_DEPLOYMENT_POLLS, read=lambda: cloud.request("GET", endpoint + "?api-version=2022-09-01", ARM),
-            document=document)
-        for step in document["deployment"]["steps"]:
-            if step["id"] not in phase["step_ids"]:
-                continue
-            child = deployment_endpoint(document, step).removeprefix(ARM)
-            result = wait_foundry_resource(cloud, locks, child,
+        if payload is None:
+            def account_readiness(step, result):
+                if step["id"] == data["account_step"]:
+                    foundry_readiness(cloud, locks, document, receipt, persist, result, sleep)
+            deploy_steps_per_step(cloud, locks, document, source_root, phase_steps, receipt, persist, sleep,
+                                  on_deployed=account_readiness)
+        else:
+            cloud.request("PUT", endpoint + "?api-version=2022-09-01", ARM, data=payload, allowed=(200, 201, 202))
+            wait_foundry_resource(cloud, locks, endpoint.removeprefix(ARM),
                 lambda body: body.get("properties", {}).get("provisioningState") == "Succeeded",
-                sleep, attempts=1, read=lambda: cloud.request(
-                    "GET", ARM + child + "?api-version=2022-09-01", ARM), document=document)
-            receipt["deployments"].append({"step_id": step["id"], "id": child, "status": "succeeded"})
-            if step["id"] == data["account_step"]:
-                foundry_readiness(cloud, locks, document, receipt, persist, result, sleep)
-        observation = observe_foundry_phase(cloud, document, phase, current, observations, receipt)
+                sleep, attempts=ARM_DEPLOYMENT_POLLS, read=lambda: cloud.request("GET", endpoint + "?api-version=2022-09-01", ARM),
+                document=document)
+            for step in document["deployment"]["steps"]:
+                if step["id"] not in phase["step_ids"]:
+                    continue
+                child = deployment_endpoint(document, step).removeprefix(ARM)
+                result = wait_foundry_resource(cloud, locks, child,
+                    lambda body: body.get("properties", {}).get("provisioningState") == "Succeeded",
+                    sleep, attempts=1, read=lambda: cloud.request(
+                        "GET", ARM + child + "?api-version=2022-09-01", ARM), document=document)
+                receipt["deployments"].append({"step_id": step["id"], "id": child, "status": "succeeded"})
+                if step["id"] == data["account_step"]:
+                    foundry_readiness(cloud, locks, document, receipt, persist, result, sleep)
+        observation = observe_foundry_phase(cloud, document, phase, current, observations, receipt, sleep)
         receipt["foundry_phases"].append({"id": phase["id"], "status": "succeeded",
                                          "changes_hash": digest(phase["changes"])})
         observations = observation["resources"]
@@ -5708,8 +7218,9 @@ def verify_foundry_receipt(document, receipt):
     closure = receipt.get("foundry_final_closure")
     observed = foundry_inventory_observations(document, closure)
     last = receipt["foundry_phase_observations"][-1]
-    require(digest(closure) == last["closure_hash"] == receipt.get("inventory_closure_hash")
-            and observed == last["resources"], "native-foundry-final-instance-evidence-changed")
+    require(digest(closure) == receipt.get("inventory_closure_hash")
+            and foundry_observations_match(observed, last["resources"]), "native-foundry-final-instance-evidence-changed")
+    foundry_closure_drift(closure, last["closure_hash"], "receipt")
     verify_bootstrap_final_closure(document, closure)
     foundation = document["deployment"].get("bootstrap_foundation", {})
     preserved = {key for key, row in foundation.get("resources", {}).items() if row.get("disposition") == "preserve"}
@@ -6247,6 +7758,19 @@ def bootstrap_resource_versions(document):
             if proof.get("contract") == EXACT_BOOTSTRAP_CONTRACT}
 
 
+# Bug D (aif87 worker 2646, 2026-11-29): the readiness proof read the new Foundry account at FOUNDRY_API
+# (2025-04-01-preview), while the account phase's closure read it at the provider schema's newest version
+# (2026-11-01), whose body adds a365LoggingEnabled and a365Status, so the unchanged account failed
+# native-foundry-readiness-instance-changed. A resource the run has already observed is read again at the api-version
+# of that observation, so two fingerprints of one resource always compare the same read.
+def foundry_closure_versions(document, *observations):
+    """bootstrap_resource_versions plus each observed resource (not its groups) at its observed api-version."""
+    versions = bootstrap_resource_versions(document)
+    for rows in observations:
+        versions.update({key: row["api_version"] for key, row in rows.items() if not RG_ID.fullmatch(key)})
+    return versions
+
+
 def exact_bootstrap_snapshot(cloud, document):
     proof = validate_exact_bootstrap(document)
     closure, bodies = collect_resource_closure(cloud, sorted(proof["groups"]),
@@ -6351,7 +7875,7 @@ def verify_bootstrap_final_closure(document, closure, bodies=None):
     for key in protected:
         require(all(resources[key].get(field) == proof["resources"][key].get(field)
                     for field in ("type", "api_version", "body_hash", "etag"))
-                and (bodies is None or resource_digest(bodies[key]) == resources[key]["body_hash"]),
+                and (bodies is None or observed_digest(key, bodies[key]) == resources[key]["body_hash"]),
                 "bootstrap-preserved-resource-changed-during-deployment")
     return preserved
 
@@ -6414,8 +7938,8 @@ def _freeze_deployment_contents(cloud, document, source_root):
     if freeze_foundry_identity_stage(cloud, draft, source_root):
         result["configuration_hash"] = digest(document["config"])
         return result
-    payload = combined_plan_payload(cloud, draft, source_root)
-    result["changes"] = evaluate_what_if(cloud, draft, {"id": "factory", "scope": "subscription"}, payload)
+    result["changes"] = plan_what_if(cloud, draft, source_root, {"id": "factory", "scope": "subscription"},
+                                     freeze_ignored=True)
     verify_bootstrap_preservation(draft, result["changes"])
     freeze_foundry_lifecycle(cloud, draft, source_root)
     result["configuration_hash"] = digest(document["config"])
@@ -6499,6 +8023,7 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
                         if row["change_type"] != "NoChange"}
         preserved_ids = {key for key, row in bootstrap_owners.items() if row.get("preserve") is True}
         verify_bootstrap_preservation(document, document["deployment"]["changes"])
+        pre_write_observed_at = utc_now()
         existing_scopes = []
         for scope in document["locks"]["scopes"] + document["locks"]["common_dependencies"]:
             status, _, group = cloud.arm("GET", scope, RG_API, allowed=(200, 404))
@@ -6519,6 +8044,7 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
                 verify_group_ownership(current_bodies[scope.lower()],
                                        {key: document["target"][key] for key in ("factory_id", "scaleset_id")}, current_bodies)
             before_ids.update(closure["resources"])
+            receipt_drift = []
             for key, metadata in closure["resources"].items():
                 if key in preserved_ids:
                     require(metadata["body_hash"] == bootstrap_owners[key]["body_hash"],
@@ -6537,21 +8063,35 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
                             key, body_hash=bootstrap_owners[key]["body_hash"] == metadata["body_hash"])
                         previous_owners[key] = bootstrap_owners[key]["owner"]
                     else:
-                        previous_owners[key] = verified_receipt_owner(locks, evidence, key, metadata["body_hash"], previous_receipts)
+                        previous_owners[key] = existing_receipt_owner(locks, document["deployment"].get("known_ownership", {}), key,
+                                                                      closure["resources"], previous_receipts,
+                                                                      bodies=current_bodies, drift=receipt_drift)
                 require(all(previous_owners[key].get(field) == document["target"][field]
                             for field in ("factory_id", "scaleset_id")), "existing-resource-owner-mismatch")
                 require(key not in modified_ids or not previous_owners[key].get("project_id")
                         or previous_owners[key]["project_id"] in document["target"]["project_ids"],
                         "existing-other-project-resource-write-forbidden")
+            if receipt_drift:
+                # Standing rule (2026-10-30): hash drift warns; the receipt row for exactly this id and its owner decide.
+                # aif90 worker 2667: Azure updated a Microsoft-owned Log Analytics table's schema after COMMON's receipt.
+                print(json.dumps({"event": "existing-resource-receipt-drift", "resource_ids": sorted(receipt_drift),
+                                  "action": "continued; receipt owner verified"}, sort_keys=True),
+                      file=sys.stderr, flush=True)
+        # Rule R: ids only, persisted together with the first write (mutation_started) and kept on failure.
+        receipt["pre_write_inventory"] = {"observed_at": pre_write_observed_at, "resource_ids": sorted(before_ids)}
         locks.assert_held()
         cloud.verify_identity(require_default=True)
         verify_foundry_identity_current(cloud, locks, document)
-        payload = combined_plan_payload(cloud, document, source_root)
+        verify_ignored_instances(cloud, document)
         root_step = {"id": "factory", "scope": "subscription"}
+        payload = None if per_step_transport(document) else combined_plan_payload(cloud, document, source_root)
         reviewed = sorted(({**row, "resource_id": row["resource_id"].lower()}
                            for row in document["deployment"]["changes"]), key=lambda row: row["resource_id"])
-        require(evaluate_what_if(cloud, document, root_step, payload, sleep) == reviewed,
-                "arm-what-if-changed-since-prepare")
+        # Every per-step preview is re-run before the first write, against the same unchanged state.
+        current = (evaluate_what_if(cloud, document, root_step, payload, sleep) if payload is not None else
+                   evaluate_what_if(cloud, document, root_step, None, sleep,
+                                    response=per_step_what_if_response(cloud, document, source_root)))
+        require(current == reviewed, "arm-what-if-changed-since-prepare")
         locks.assert_held()
         locks.authorize(document)
         require(bootstrap_ownership_snapshot(cloud, document) == bootstrap_owners,
@@ -6561,6 +8101,9 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
         if "foundry_lifecycle" in document["deployment"]:
             run_foundry_phases(cloud, locks, document, source_root, receipt, persist, sleep)
             verify_foundry_phase_receipts(document, receipt)
+        elif payload is None:
+            deploy_steps_per_step(cloud, locks, document, source_root, document["deployment"]["steps"],
+                                  receipt, persist, sleep)
         else:
             endpoint = deployment_endpoint(document, root_step)
             receipt["pending_deployment"] = endpoint.removeprefix(ARM)
@@ -6590,13 +8133,16 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
         receipt["persona_access"] = persona_worker(document, source_root, execute=True)
         locks.assert_held()
         persist()
+        observed = ([receipt["foundry_phase_observations"][-1]["resources"]]
+                    if "foundry_lifecycle" in document["deployment"] else [])
         closure, bodies = collect_resource_closure(cloud, document["locks"]["scopes"],
-                                                   bootstrap_resource_versions(document))
+                                                   foundry_closure_versions(document, *observed))
         verify_bootstrap_final_closure(document, closure, bodies)
         if "foundry_lifecycle" in document["deployment"]:
             last = receipt["foundry_phase_observations"][-1]
-            require(foundry_inventory_observations(document, closure, bodies) == last["resources"]
-                    and digest(closure) == last["closure_hash"], "native-foundry-final-instance-changed")
+            require(foundry_observations_match(foundry_inventory_observations(document, closure, bodies), last["resources"]),
+                    "native-foundry-final-instance-changed")
+            foundry_closure_drift(closure, last["closure_hash"], "final")
             receipt["foundry_final_closure"] = copy.deepcopy(closure)
             account_id = document["deployment"]["foundry_lifecycle"]["account_resource_id"]
             require(str(bodies.get(account_id, {}).get("identity", {}).get("principalId", "")).lower()
@@ -6631,7 +8177,7 @@ def run_deployment_worker(envelope, source_root, expected_run, expected_hash, cl
             require(owner.get("factory_id") == document["target"]["factory_id"]
                     and owner.get("scaleset_id") == document["target"]["scaleset_id"],
                     "post-deployment-resource-ownership-unverified")
-            require((body.get("properties") or {}).get("provisioningState") in (None, "Succeeded"),
+            require(resource_provisioned(body),
                     "post-deployment-resource-not-ready")
             receipt["ownership"].append({"resource_id": resource_id, "owner": owner,
                                          **closure["resources"][resource_id]})
@@ -6733,13 +8279,24 @@ def protected_worker_envelope(document, locks):
     return raw
 
 
-def github_envelope_chunks(document, locks):
-    """The protected worker envelope as GitHub environment secrets: compressed, base64, at most 16 secrets of 32,000
-    characters (the consumer's scoped workflow reads 16)."""
+def protected_envelope_chunks(document, locks):
+    """The protected worker envelope compressed, base64, in at most 16 chunks of 32,000 characters (the consumer's
+    scoped GitHub workflow and ADO pipeline read 16). A GitHub environment secret holds 48 KB, and Linux caps one
+    environment string at 128 KiB (MAX_ARG_STRLEN): aif-173 run 2552 (2026-11-27) sent an 824 KB project envelope
+    as one ADO secret variable and the agent could not start git ("Argument list too long")."""
     envelope = base64.b64encode(zlib.compress(protected_worker_envelope(document, locks))).decode("ascii")
     chunks = [envelope[index:index + 32000] for index in range(0, len(envelope), 32000)]
-    require(len(chunks) <= 16, "github-protected-manifest-too-large")
+    require(len(chunks) <= 16, "protected-manifest-too-large")
     return chunks
+
+
+def ado_envelope_variables(document, locks):
+    """The queue-time variables of the scoped ADO worker run: the chunk count, then one secret per chunk."""
+    chunks = protected_envelope_chunks(document, locks)
+    variables = {"AIFACTORY_ENVELOPE_CHUNKS": {"isSecret": False, "value": str(len(chunks))}}
+    variables.update({"AIFACTORY_ENVELOPE_%d" % index: {"isSecret": True, "value": chunk}
+                      for index, chunk in enumerate(chunks)})
+    return variables
 
 
 def failed_worker_diagnostic(locks, document):
@@ -6769,16 +8326,17 @@ def failed_worker_diagnostic(locks, document):
 
 def github_scoped(cloud, locks, document, source_root, receipt, persist, sleep=time.sleep):
     route = document["route"]
-    repository = urlsplit(route["repository"]).path.strip("/").removesuffix(".git")
+    github_repository = github_route_repository(route["repository"])
+    repository = github_repository.path
 
     def github(method, endpoint, body=None):
-        argv = ["gh", "api", "--method", method, "repos/" + repository + endpoint, "--hostname", "github.com"]
+        argv = ["gh", "api", "--method", method, "repos/" + repository + endpoint, "--hostname", github_repository.host]
         if body is not None:
             argv += ["--input", "-"]
         raw = cloud.command(argv, data=canonical(body).decode("utf-8") if body is not None else None)
         return json.loads(raw) if raw else {}
 
-    actor = json.loads(cloud.command(["gh", "api", "user", "--hostname", "github.com"]))
+    actor = json.loads(cloud.command(["gh", "api", "user", "--hostname", github_repository.host]))
     require(type(route.get("github_user_id")) is int and actor.get("id") == route["github_user_id"],
             "github-authenticated-identity-mismatch")
     item = github("GET", "/contents/" + SCOPED_GHA + "?ref=" + route["commit"])
@@ -6791,7 +8349,7 @@ def github_scoped(cloud, locks, document, source_root, receipt, persist, sleep=t
     require(any(row.get("path") == "azure-enterprise-scale-ml" and row.get("mode") == "160000"
                 and row.get("sha") == document["source"]["commit"] for row in tree.get("tree", [])),
             "consumer-version-source-mismatch")
-    chunks = github_envelope_chunks(document, locks)
+    chunks = protected_envelope_chunks(document, locks)
     secret = "AIF_LIFECYCLE_" + document["run_id"].replace("-", "").upper()
     tag = "aifactory-runs/" + document["run_id"]
     locks.assert_held()
@@ -6803,7 +8361,7 @@ def github_scoped(cloud, locks, document, source_root, receipt, persist, sleep=t
     persist()
     github("POST", "/git/refs", {"ref": "refs/tags/" + tag, "sha": route["commit"]})
     for index, chunk in enumerate(chunks):
-        cloud.command(["gh", "secret", "set", secret + "_" + str(index), "--repo", "github.com/" + repository,
+        cloud.command(["gh", "secret", "set", secret + "_" + str(index), "--repo", github_repository.gh_repo,
                        "--env", route["auth_namespace"]], data=chunk)
     github("POST", "/actions/workflows/factory-lifecycle.yml/dispatches", {"ref": tag, "inputs": {
         "run_id": document["run_id"], "manifest_hash": document["manifest_hash"], "expected_commit": route["commit"],
@@ -6844,7 +8402,7 @@ def github_scoped(cloud, locks, document, source_root, receipt, persist, sleep=t
     else:
         raise Blocked("scoped-github-completion-unverified")
     for index in range(len(chunks)):
-        cloud.command(["gh", "secret", "delete", secret + "_" + str(index), "--repo", "github.com/" + repository,
+        cloud.command(["gh", "secret", "delete", secret + "_" + str(index), "--repo", github_repository.gh_repo,
                        "--env", route["auth_namespace"]])
     ref = github("GET", "/git/ref/tags/" + tag)
     require(ref.get("object", {}).get("sha") == route["commit"], "run-tag-changed-reconciliation-required")
@@ -6880,7 +8438,11 @@ def ado_scoped(cloud, locks, document, source_root, receipt, persist, sleep=time
     content = item.get("content", "")
     expected = cloud.command(["git", "show", document["source"]["commit"] + ":" + scoped_template(document)],
                              cwd=str(source_root))
-    require(content.strip() == expected and SCOPED_CONTRACT in content, "scoped-ado-template-mismatch")
+    # Line endings are not content: aif-180 run 2599 (2026-11-28) refused a consumer copy committed with CRLF, the
+    # template's own line endings, because git show (text mode) answers LF.
+    content = content.replace("\r\n", "\n").strip()
+    require(content == expected.replace("\r\n", "\n").strip() and SCOPED_CONTRACT in content,
+            "scoped-ado-template-mismatch")
     _, headers, definitions = cloud.request("GET", api + "/build/definitions?includeAllProperties=true&%24top=1000&api-version=7.1",
                                             audience)
     require(not any(key.lower() == "x-ms-continuationtoken" and value for key, value in headers.items())
@@ -6891,15 +8453,16 @@ def ado_scoped(cloud, locks, document, source_root, receipt, persist, sleep=time
     require(len(matches) == 1 and type(matches[0].get("id")) is int, "exact-scoped-ado-pipeline-required")
     pipeline = matches[0]["id"]
     payload = {"resources": {"repositories": {"self": {"refName": route["ref"], "version": route["commit"]}}},
-               "templateParameters": {"runId": document["run_id"], "manifestHash": document["manifest_hash"],
-                                      "expectedCommit": route["commit"], "sourceCommit": document["source"]["commit"],
-                                      "serviceConnection": route["auth_namespace"],
-                                      "runnerKind": route["runner"]["kind"],
-                                      "vmImage": route["runner"].get("image", ""),
-                                      "agentPool": route["runner"].get("pool", ""),
-                                      "agentName": route["runner"].get("agent_name", "")},
-               "variables": {"AIFACTORY_ENVELOPE_JSON": {
-                   "isSecret": True, "value": protected_worker_envelope(document, locks).decode("utf-8")}}}
+               # ADO rejects "" for a string parameter (400 "not a valid String"); omitted ones take the '' default.
+               "templateParameters": {key: value for key, value in {
+                   "runId": document["run_id"], "manifestHash": document["manifest_hash"],
+                   "expectedCommit": route["commit"], "sourceCommit": document["source"]["commit"],
+                   "serviceConnection": route["auth_namespace"],
+                   "runnerKind": route["runner"]["kind"],
+                   "vmImage": route["runner"].get("image", ""),
+                   "agentPool": route["runner"].get("pool", ""),
+                   "agentName": route["runner"].get("agent_name", "")}.items() if value != ""},
+               "variables": ado_envelope_variables(document, locks)}
     locks.assert_held()
     cloud.assert_no_active_runs(locks.enrollment)
     locks.authorize(document)
@@ -6963,6 +8526,10 @@ class _RepositoryDeletionMember(RepositoryCoordination):
     def assert_held(self):
         self.cohort.assert_held()
 
+    def abort(self, receipt):
+        # The cohort owns the claim; it aborts all members together.
+        raise Blocked("single-writer-claim-retained-reconciliation-required")
+
     def claim_run(self):
         self.cohort.claim_runs()
         self.authorize(self.document)
@@ -6970,6 +8537,10 @@ class _RepositoryDeletionMember(RepositoryCoordination):
 
 class _RepositoryDeletionWorker(RepositoryCoordination):
     """A scoped deletion worker writes only inside its parent's single-writer deletion cohort."""
+
+    def abort(self, receipt):
+        # A worker never owns the parent's claim.
+        raise Blocked("single-writer-claim-retained-reconciliation-required")
 
     def _active(self, value):
         active = value["active"]
@@ -7557,10 +9128,12 @@ def execute(document, source_root, execution_root, receipt_path, cloud=None, loc
         receipt.update(failure_fields(error, "unexpected-runtime-failure"))
         if not receipt["mutation_started"]:
             try:
-                locks.release()
-            except Blocked:
-                receipt["error_code"] = "lock-release-reconciliation-required"
-                receipt.pop("error_diagnostic", None)
+                # A single-writer claim is released only when the receipt proves no effect started.
+                abort = getattr(locks, "abort", None)
+                abort(receipt) if callable(abort) else locks.release()
+            except Blocked as release:
+                # Keep the cause; the retained claim is reported beside it, never instead of it.
+                receipt["release_error_code"] = release.code
         receipt["locks_retained"] = sorted(locks.held)
         try:
             persist()

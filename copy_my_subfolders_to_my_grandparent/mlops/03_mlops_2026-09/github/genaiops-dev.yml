@@ -1,0 +1,106 @@
+name: GenAIOps Dev - agent retrains and scores
+# The agent use case (usecase_code/40-agent-factory/49-agent-training-ml-churn-prediction) on the model that
+# MLOps Dev trained: a Foundry agent retrains air-passengers through the same ESML rollout, tells whether the new
+# model replaced the champion, and batch-scores. Everything it needs comes from the MLOps installation
+# (mlops/scripts/agent_config.py). Every Azure write is bound to a plan; the run prints the plan's SHA-256 and
+# approves exactly that plan (starting this workflow is the human go-ahead).
+'on':
+  workflow_dispatch:
+    inputs:
+      route:
+        description: agent = the Foundry agent calls the tools; direct = the same tools without the model
+        type: choice
+        options: [agent, direct]
+        default: agent
+permissions:
+  contents: read
+concurrency:
+  group: genaiops-dev
+  cancel-in-progress: false
+env:
+  SCENARIO: air-passengers
+  ESML_REF: ${{ vars.MLOPS_ESML_REF || 'main' }}
+  UC: .agent/usecase_code/40-agent-factory/49-agent-training-ml-churn-prediction
+jobs:
+  agent:
+    name: Agent retrains, compares and scores
+    runs-on: ${{ fromJSON(vars.MLOPS_RUNNER_DEV || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ vars.MLOPS_ENVIRONMENT_DEV || 'Dev' }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Check out the agent use case (sparse)
+        uses: actions/checkout@v4
+        with:
+          repository: jostrm/azure-enterprise-scale-ml
+          ref: ${{ env.ESML_REF }}
+          path: .agent
+          sparse-checkout: |
+            usecase_code/40-agent-factory/agent_factory
+            usecase_code/40-agent-factory/49-agent-training-ml-churn-prediction
+      - name: Install the agent's client libraries
+        if: inputs.route == 'agent'
+        run: python -m pip install --quiet -r .agent/usecase_code/40-agent-factory/requirements.txt
+      - name: Prepare the agent from the MLOps configuration
+        run: |
+          set -euo pipefail
+          # The same folder on every run: the agent stores the fingerprint of its configuration, paths included,
+          # so a folder named after the run would make every second run fail its ownership check.
+          WORK="$RUNNER_TEMP/genaiops"
+          rm -rf "$WORK"
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+          esml mlops-leader --config mlops/config/esml-rollout.dev.json --scenarios mlops/scenarios \
+            --scenario "$SCENARIO" --output receipts > leader.json
+          python mlops/scripts/agent_config.py --consumer . --work "$WORK" --scenario "$SCENARIO" \
+            --leader leader.json --model-deployment "${{ vars.GENAIOPS_MODEL_DEPLOYMENT || '' }}" | tee prepared.json
+          mapfile -t ARGS < <(jq -r '.init_config[]' prepared.json)
+          python "$UC/main.py" "${ARGS[@]}"
+      - name: Plan every name, path, run and write
+        run: |
+          set -euo pipefail
+          python "$UC/main.py" plan --config "$WORK/config.json" | tee plan.json
+          echo "PLAN=$(jq -r .plan plan.json)" >> "$GITHUB_ENV"
+          echo "PLAN_SHA=$(jq -r .plan_sha256 plan.json)" >> "$GITHUB_ENV"
+          {
+            echo "### Agent plan"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Champion | \`$(jq -r .champion prepared.json)\` |"
+            echo "| Foundry project | \`$(jq -r .foundry.project prepared.json)\` (\`$(jq -r .foundry.deployment prepared.json)\`) |"
+            echo "| Training run | \`$(jq -r --arg s "$SCENARIO" '.usecases[$s].train_run_id' plan.json)\` |"
+            echo "| Plan SHA-256 | \`$(jq -r .plan_sha256 plan.json)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: The agent retrains the model and scores
+        if: inputs.route == 'agent'
+        run: |
+          set -euo pipefail
+          APPROVED=(--config "$WORK/config.json" --approved-plan "$PLAN" --plan-sha256 "$PLAN_SHA" --apply --allow-paid)
+          python "$UC/main.py" deploy "${APPROVED[@]}" | tee deploy.json
+          python "$UC/main.py" ask --demo uc2 "${APPROVED[@]}" | tee answer.json
+          # ask ends green even when a tool call was refused; a refused tool fails the job here.
+          jq -e '[.. | objects | select(.ok? == false)] | length == 0' answer.json > /dev/null
+      - name: Retrain and score with the same tools, without the model
+        if: inputs.route == 'direct'
+        run: |
+          set -euo pipefail
+          APPROVED=(--config "$WORK/config.json" --approved-plan "$PLAN" --plan-sha256 "$PLAN_SHA" --apply --allow-paid)
+          python "$UC/main.py" retrain --usecase "$SCENARIO" "${APPROVED[@]}" | tee retrain.json
+          python "$UC/main.py" infer --usecase "$SCENARIO" "${APPROVED[@]}" | tee infer.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-receipts
+          path: |
+            *.json
+            ${{ env.WORK }}/state/**
+            ${{ env.WORK }}/aifactory-usecase-code/50-ml-model-factory/ml-environment/outputs/**/*.json
+          if-no-files-found: ignore

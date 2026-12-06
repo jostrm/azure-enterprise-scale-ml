@@ -21,6 +21,19 @@ sources:
   - environment_setup/aifactory/bicep/copy_to_local_settings/github-actions/03a-GH-create-or-update-github-variables.sh
   - environment_setup/aifactory/variables.json
   - documentation/v2/20-29/29-factory-AI-Gateways.md
+  - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai_gateway_finops.py
+  - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/foundry_billing.py
+  - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/gateway_telemetry.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/aifactory_agent/model_usage.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/aifactory_agent/config.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/deploy.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/infra/refresh.bicep
+  - usecase_code/40-agent-factory/40-aifactory-agent/infra/bootstrap.sh
+  - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai-gateway-finops.kql
+  - environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/ai-gateway-finops.workbook.json
+  - environment_setup/aifactory/bicep/scripts/deploy-aifactory-dashboard.py
+  - environment_setup/aifactory/bicep/scripts/deploy-dashboards-only.py
+  - environment_setup/aigateway/readme.md
 tests:
   - environment_setup/unit-tests/test-bicep/unit/test_apim_gateway_deployment.py
   - environment_setup/unit-tests/test-bicep/unit/test_apim_gateway_workflows.py
@@ -29,13 +42,20 @@ tests:
   - environment_setup/unit-tests/test-bicep/unit/test_bicep_matrix.py
   - environment_setup/unit-tests/test-bicep/unit/test_pipeline_feature_contracts.py
   - environment_setup/unit-tests/test-bicep/unit/test_mcp_ai_gateway_flags.py
+  - environment_setup/unit-tests/test-bicep/test_ai_gateway_finops.py
+  - environment_setup/unit-tests/test-bicep/test_foundry_billing.py
+  - environment_setup/unit-tests/test-bicep/test_gateway_telemetry.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_model_usage.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_workload_usage_identity.py
+  - environment_setup/unit-tests/test-bicep/test_aifactory_dashboard.py
+  - environment_setup/unit-tests/test-bicep/test_dashboard_only.py
 graph_symbols:
   - environment_setup/aifactory/bicep/scripts/apim-gateway-deployment.py::class:Deployment
   - environment_setup/aifactory/bicep/scripts/apim-gateway-deployment.py::function:Deployment.execute
   - environment_setup/aifactory/bicep/scripts/apim-gateway-deployment.py::function:review_plan
   - environment_setup/aifactory/bicep/scripts/apim_gateway_config.py::function:validate_config
   - environment_setup/aifactory/bicep/scripts/apim_gateway_config.py::function:load_config
-reviewed_source: '1f76c0a0 + managed APIM provisioning working tree; observed 2026-10-21'
+reviewed_source: 'fd844870 + refresh binding persistence working tree; observed 2026-12-02'
 ---
 # AI gateway: reviewed APIM runner and managed provisioning
 
@@ -93,3 +113,145 @@ APIM remain operator responsibilities.
 All evidence is offline: unit tests with a fake Azure CLI, compiled Bicep and parsed pipelines. No
 what-if or deployment of the runner has run against Azure (status `observed` describes source).
 User guide: `documentation/v2/20-29/29-factory-AI-Gateways.md`.
+
+## Gateway FinOps reporting (source addition, 2026-11-25)
+
+The reusable report lives under
+`environment_setup/aifactory/bicep/copy_to_local_settings/automation/coreteam/finops`.
+Its Python builder renders the Azure Monitor workbook from the canonical KQL and
+validated configuration. The generated JSON is also importable without deployment tooling.
+The existing common-dashboard reconciler and dashboard-only pipeline save one workbook
+in the DEV common resource group and publish its launch tile on the common dashboard.
+The workbook uses existing, viewer-authorized Log Analytics workspaces; dashboard refresh
+does not enable diagnostics, provision a gateway, grant roles, or ingest telemetry.
+
+Native APIM LLM logs supply token usage and are correlated with gateway logs for the
+APIM subscription. An APIM subscription is not an Azure subscription, and the APIM
+developer user is not an authenticated application end user. Per-user estimates require
+the documented metadata-only producer and an explicitly trusted telemetry source.
+Missing identity, cache details, rates, or complete usage remain visibly unattributed
+or unpriced. Estimated token charges are not invoice amounts; provisioned capacity and
+other meters require separate billing reconciliation.
+
+Consumer configuration is optional and repository-relative through
+`dev.aiGatewayFinopsConfigFile`. Without an explicit replacement, refreshed workbooks
+preserve validated saved settings. The dashboard-only plan remains read-only and its
+workbook writes are constrained to the deterministic common workbook resource.
+See `environment_setup/aigateway/readme.md` for prerequisites, producer usage,
+configuration, and plan/deploy commands.
+
+This addition describes source and offline evidence only. No live workspace query,
+portal workbook execution, APIM configuration change, or Azure deployment is established
+by this note. Earlier provisioning observations above retain their original scope.
+
+### Thirty-day billing and requester drilldowns
+
+The workbook now composes `foundry_billing.py` live Azure Resource Manager
+Cost Management queries with the separate log-based requester estimates.
+The billing path filters actual resource IDs and the `deployment` billing tag,
+retaining daily raw meters (including cache read/write and non-token charges)
+and separate currencies. Its POST results expose pagination and column-schema
+status instead of claiming an incomplete page is the entire bill.
+
+Subscription-overview ARM paths use `{BillingSubscription}` directly. The portal
+resolves the type-6 picker to an ARM subscription ID; adding `/subscriptions/`
+to that value duplicates the path segment and
+fails with `InvalidSubscriptionId`. Both the overview and its status query share
+the resolved scope, independent of the telemetry GroupBy selector.
+
+Requester estimates support explicit validated Entra tenant/object/kind identity
+across gateways and direct Foundry calls. Direct calls require a validated
+Foundry target and exact reviewed direct-scope rates. Scope-local pseudonyms
+remain supported but are not an organization-wide identity. Parent/child
+requester, Foundry, deployment and day nodes aggregate leaves only once.
+
+Observed live on Spider on 2026-11-25: the workbook was saved and opened through
+its common-dashboard tile, with existing tiles retained; deployment selection
+returned daily billed input, output, cache-read and cache-write rows and a chart.
+Read-only synthetic KQL fixtures exercised requester aggregation without
+ingesting test events. Existing Spider telemetry did not contain trusted
+requester usage, so real historical requester costs remain unavailable.
+No gateway, diagnostics, networking or RBAC changes were made by this rollout.
+
+The workbook API rejects `If-None-Match` on creation and sometimes returns a
+code-less exact-resource HTTP 404. The adapter recognizes only that exact
+absence response, rechecks before create, and uses an unconditional create
+under a single-writer assumption. This does not claim atomic create-only
+protection. Existing-workbook updates use the saved ETag in header and body,
+which was accepted by the live service; failed/uncertain writes are not retried.
+
+### Compact reports and billing request reuse
+
+The Report selector isolates billed costs from requester estimates and grouped
+usage. Query-derived source parameters can refresh when shared dependencies change
+even when another report is selected; visibility is not a caching guarantee. Hidden text
+parameters retain the dynamic Cost Management response until JSON formatting,
+then local JSON-provider views reuse it for rows, pagination and charts.
+The source parameter has no saved response value; renderer preservation remains
+an allowlist of viewer settings, never fetched billing data. A failed refresh
+clears dependent results instead of presenting stale costs as current.
+
+Billing requests identify one stable `ClientType` (`ESAF-FinOps-Workbook`).
+This corrects the observed shared anonymous-client quota contention; it does not
+bypass entity, tenant or QPU quotas or authorize a different caller. Optional
+details remain on demand and compact grids retain their underlying result sets.
+Missing caller telemetry remains visibly unavailable; no collection or identity
+mapping is enabled by changing report layout.
+
+### Explicit identity-linked collection
+
+The separate `gateway_telemetry.py` plan/apply runner configures an existing
+APIM service's exact selected APIs, native Azure Monitor logger and Log Analytics
+destination. It retains subscription-key requirements, adds Entra tenant/audience
+and verified caller-claim validation, and emits allowlisted identity metadata into
+native request traces. Diagnostics use 100% sampling, no captured HTTP headers or
+bodies, no client IP and no LLM prompt/completion messages. API diagnostic metadata
+uses the explicitly versioned LLM logging API; other APIM operations remain on
+their stable API. The overlay must follow API publication so redeployment cannot
+remove collection. Operation-level policy inheritance is a separate boundary.
+
+Native identity joins require optional reviewed `gatewayApis` scopes and an exact
+gateway/correlation match. Identity traces are not token-usage events. Native
+gateway failures without LLM usage remain audited and unpriced. Tuple-valued
+observations are serialized before Kusto `make_set` aggregation, preventing array
+flattening from turning one observation into a false conflict. The authoritative
+client join header is `x-aifactory-request-id`; backend `apim-request-id` differs.
+
+The Agent's opt-in direct-call adapter records immutable Blob starts before
+physical model attempts and terminal records containing replayable usage events.
+It forwards actual validated caller identity, scopes concurrent contexts, exposes
+retries, initializes telemetry for serving/CLI ingestion/operator queries, and
+flushes before process exit. The canonical producer is copied into deployed
+bundles and resolved from the configured repository for source-side ingestion.
+Exporter delivery is not acknowledged by a logger call; no automatic Blob replay
+is implied. Unmatched starts and unsupported voice/tool meter coverage remain gaps.
+
+Observed live on Spider on 2026-12-01: key-only, malformed-token, wrong-audience
+and missing-key model-gateway requests were rejected, while an authenticated
+request succeeded. Native logs recorded every acceptance-test attempt with no
+body/header payloads and an identity trace on the accepted request. Authenticated
+Agent calls produced identity-linked embedding and Responses events with token
+usage and cached-input details. These observations establish those tested paths,
+not universal coverage of callers bypassing both the gateway and instrumented app.
+
+### Refresh-job workload binding persistence
+
+The standard Agent deployer discloses refresh identity binding in its plan and
+passes `usage_tracking.enabled` to `refresh.bicep` as `bindWorkloadIdentity`.
+That template parameter defaults to `false` for direct callers. When enabled,
+the job environment includes `AIFACTORY_WORKLOAD_PRINCIPAL` as JSON with
+`tenant_id`, `object_id` and `client_id` read from the same ARM managed identity
+attached to the refresh job and selected by `AZURE_CLIENT_ID`. No app principal
+or caller-supplied identity metadata is copied into that binding.
+
+Every standard deployment re-materializes this job-specific binding, so a later
+deployment with usage tracking still enabled does not erase it. An explicit
+opt-out omits the environment variable. The existing bootstrap then clears the
+app's packaged binding rather than misattributing refresh work to the app.
+With a binding present, the existing configuration validator requires the
+deployment tenant and effective managed-identity client ID to match. Invalid
+metadata fails before rewriting runtime configuration.
+
+This is a source-only persistence correction, not a rollout or proof of a
+scheduled execution. It changes no role assignments, authentication grants,
+FinOps producer files or foreground caller-attribution behavior.

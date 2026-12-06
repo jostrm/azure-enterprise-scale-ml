@@ -115,6 +115,8 @@ param network_env string = ''
 // Private DNS configuration
 param privDnsSubscription_param string = ''
 param privDnsResourceGroup_param string = ''
+@description('Own access hub, added scale set: ARM id (/subscriptions/<sub>/resourceGroups/<rg>) of the resource group holding the bootstrap-managed private DNS zones. Empty for the bootstrap scale set and every other topology.')
+param own_hub_private_dns_resource_group_id string = ''
 
 // Resource group configuration
 param commonResourceGroup_param string = ''
@@ -132,6 +134,7 @@ param vmSKU array = [
   'standard_D2as_v5'
 ]
 param adminUsername string ='aifactoryadmin'
+@secure()
 param adminPassword string
 param hybridBenefit bool = false
 
@@ -202,8 +205,12 @@ var vnetNameFull = !empty(vnetNameFull_param) ? replace(vnetNameFull_param, '<ne
 var vnetResourceGroupName = !empty(vnetResourceGroup_param)? replace(vnetResourceGroup_param, '<network_env>', network_env) : commonResourceGroup
 
 // Private DNS calculations
-var privDnsResourceGroupName = (!empty(privDnsResourceGroup_param) && centralDnsZoneByPolicyInHub) ? replace(privDnsResourceGroup_param, '<network_env>', network_env) : vnetResourceGroupName
-var privDnsSubscription = (!empty(privDnsSubscription_param) && centralDnsZoneByPolicyInHub) ? privDnsSubscription_param : subscriptionIdDevTestProd
+// Own access hub, added scale set: zones live in the bootstrap's DNS resource group, not in this scale set's.
+// A literal '$(own_hub_private_dns_resource_group_id)' (ADO, variable not defined) is not an id and is ignored.
+var ownHubPrivateDns = !centralDnsZoneByPolicyInHub && startsWith(toLower(own_hub_private_dns_resource_group_id), '/subscriptions/')
+var ownHubPrivateDnsParts = split('${own_hub_private_dns_resource_group_id}////', '/')
+var privDnsResourceGroupName = ownHubPrivateDns ? ownHubPrivateDnsParts[4] : ((!empty(privDnsResourceGroup_param) && centralDnsZoneByPolicyInHub) ? replace(privDnsResourceGroup_param, '<network_env>', network_env) : vnetResourceGroupName)
+var privDnsSubscription = ownHubPrivateDns ? ownHubPrivateDnsParts[2] : ((!empty(privDnsSubscription_param) && centralDnsZoneByPolicyInHub) ? privDnsSubscription_param : subscriptionIdDevTestProd)
 var deploymentProjSpecificUniqueSuffix = '${projectNumber}${env}${targetResourceGroup}'
 var commonSubnetName = !empty(subnetCommon)?replace(subnetCommon, '<network_env>', network_env) : common_subnet_name
 
@@ -653,6 +660,10 @@ var canApplyAcrCmk = effectiveAcrCmk && !empty(cmkIdentityIdString) && !empty(cm
 // If the user explicitly asked for CMK but inputs are incomplete, fail fast with a clear message.
 var _acrCmkGuard = cmk && !canApplyAcrCmk ? fail('DEPLOYMENT FAILED: ACR CMK was requested (cmk=true) but required CMK inputs are missing. Ensure the CMK identity exists and that cmkKeyVaultUri + cmkKeyName can be resolved (and that the deployment identity can read the existing ACR CMK settings when preserving).') : null
 
+// A project never stamps its project id on the common registry and its endpoint (aif84 run 2629, 2026-11-29: the
+// lifecycle then owned them by project001 and refused project002's update). The owner tags stay as COMMON set them.
+var tagsCommonAcr = toObject(filter(items(tagsProject), tag => tag.key != 'aifactory.project_id'), tag => tag.key, tag => tag.value)
+
 // Update since: "ACR sku cannot be retrieved because of internal error." when creating private endpoint.
 // pend-acr-cmnsdc-containerreg-to-vnt-mlcmn
 module acrCommonUpdate '../modules/containerRegistry.bicep' = if (useCommonACR && updateCommonACR) {
@@ -665,7 +676,7 @@ module acrCommonUpdate '../modules/containerRegistry.bicep' = if (useCommonACR &
     vnetResourceGroupName: vnetResourceGroupName
     subnetName: commonSubnetName // dynamic common subnet name
     privateEndpointName: 'pend-acr-${commonResourceShortName}${locationSuffix}-containerreg-to-${vnetNameBase}' // dynamic based on vnet name
-    tags: tagsProject
+    tags: tagsCommonAcr
     location: location
     enablePublicAccessWithPerimeter: enablePublicAccessWithPerimeter
     allowPublicAccessWhenBehindVnet: allowPublicAccessWhenBehindVnet

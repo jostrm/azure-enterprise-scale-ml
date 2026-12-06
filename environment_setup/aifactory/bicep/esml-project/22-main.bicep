@@ -1733,6 +1733,7 @@ module cmnRbacACR '../modules/commonRGRbac.bicep' = if(useCommonACR) {
   name: 'rbacUsersToCmnACR${deploymentProjSpecificUniqueSuffix}'
   params: {
     commonRGId: resourceId(subscriptionIdDevTestProd, 'Microsoft.Resources/resourceGroups', commonResourceGroup)
+    acrName: acrCommonNameSafe
     servicePrincipleAndMIArray:spAndMiArray
     userObjectIds: p011_genai_team_lead_array
     useAdGroups: useAdGroups

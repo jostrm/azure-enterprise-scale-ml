@@ -13,10 +13,11 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ml_agent.configuration import external, load_config, make_config, paths, read_json, write_json  # noqa: E402
+from ml_agent.configuration import (champion_from_receipts, external, load_config, make_config, paths,  # noqa: E402
+                                    read_json, write_json)
 from ml_agent.usecases import AIR, CHURN  # noqa: E402
 
-LIVE = {"create-usecase", "train", "retrain", "infer", "deploy", "ask"}
+LIVE = {"create-usecase", "publish-shared", "train", "retrain", "infer", "deploy", "ask"}
 DEMOS = {
     "uc1": (f"Create the telco churn prediction use case {CHURN} from scratch as model M49 in project001 using "
             "synthetic data, train it with the custom pipeline, then score the new synthetic customers and "
@@ -30,7 +31,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     result.add_argument("command", choices=[
         "init-config", "plan", "prepare-local", "offline", "status", "preflight",
-        "create-usecase", "train", "retrain", "infer", "deploy", "ask",
+        "create-usecase", "publish-shared", "train", "retrain", "infer", "deploy", "ask",
         "hosted-package", "hosted-seed", "hosted-deploy",
     ])
     result.add_argument("--config", type=Path)
@@ -43,8 +44,12 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--project-endpoint")
     result.add_argument("--model-deployment")
     result.add_argument("--state-root", type=Path)
+    result.add_argument("--agent-version", default="v1",
+                        help="init-config: version in the agent name; one per configuration (a new champion needs a new one)")
     result.add_argument("--usecase", choices=[CHURN, AIR])
     result.add_argument("--fresh", action="store_true", help="Plan the next synthetic data version.")
+    result.add_argument("--publish-shared", action="store_true",
+                        help="Plan only: opt in to privileged ingestion publication at exact shared/project paths.")
     result.add_argument("--work", type=Path, help="New or empty folder for the offline reproduction.")
     result.add_argument("--approved-plan", type=Path)
     result.add_argument("--plan-sha256")
@@ -110,6 +115,8 @@ def _hosted(args, config: dict, location) -> dict:
 
 
 def run(args) -> dict:
+    if args.publish_shared and args.command != "plan":
+        raise ValueError("--publish-shared is only for the separate ingestion-operator `plan`.")
     if args.command == "init-config":
         from agent_factory.cli import load_selection
 
@@ -125,7 +132,9 @@ def run(args) -> dict:
         config = make_config(factory, factory_config=args.factory_config, target=args.target,
                              orange_root=args.orange_root, reviewed_rollout=args.reviewed_rollout,
                              project_endpoint=args.project_endpoint, model_deployment=args.model_deployment,
-                             state_root=external(args.state_root), champion_receipts=args.champion_receipts)
+                             state_root=external(args.state_root), champion_receipts=args.champion_receipts,
+                             champion_model_id=champion_from_receipts(args.champion_receipts),
+                             version=args.agent_version)
         write_json(destination, config)
         return {"config": str(destination), "owner": config["owner"], "cloud_mutations": False}
     if not args.config:
@@ -135,7 +144,7 @@ def run(args) -> dict:
     if args.command == "plan":
         from ml_agent.plan import build_plan, save_plan
 
-        plan = build_plan(config, fresh=args.fresh)
+        plan = build_plan(config, fresh=args.fresh, publish_shared=args.publish_shared)
         path, digest = save_plan(config, plan)
         return {"plan": str(path), "plan_sha256": digest, "azure_writes": plan["azure_writes"],
                 "usecases": {name: {key: entry[key] for key in ("model_name", "data_version", "train_run_id",
@@ -171,9 +180,11 @@ def run(args) -> dict:
     if args.command == "status":
         names = [args.usecase] if args.usecase else [CHURN, AIR]
         return {name: runtime.status(name) for name in names}
-    if args.command in {"create-usecase", "train", "retrain", "infer"}:
+    if args.command in {"create-usecase", "publish-shared", "train", "retrain", "infer"}:
         if not args.usecase:
             raise ValueError(f"{args.command} requires --usecase.")
+        if args.command == "publish-shared":
+            return runtime.publish_shared(args.usecase, publish_shared=True)
         method = {"create-usecase": runtime.create_usecase, "train": runtime.train,
                   "retrain": runtime.retrain, "infer": runtime.infer}[args.command]
         return method(args.usecase)

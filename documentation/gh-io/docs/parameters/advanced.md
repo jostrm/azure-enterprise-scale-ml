@@ -1,13 +1,11 @@
 # Parameters - complete reference
 
-Use [Standard parameters](standard.md) for the initial checklist. This reference
-covers the **public configuration surface**, not every Bash local or internal
-Bicep/ARM module parameter.
+Start with the [required inputs](standard.md). This reference lists every setting you can change, with its
+default and its name in each format. For one explained list, see
+[Every variable in variables.json](variables.md).
 
-This page follows the shared templates on **published development `main`**.
-It calls the settings "Parameters"; their exact JSON/YAML/environment names stay
-unchanged. Start with the [tool-specific guide](../factory-tools/18-cli-and-api-and-usage.md)
-for a registered factory, rather than manually editing generated files.
+The page is built from the templates on the `main` branch. To change a setting, use a
+[tool](../factory-tools/18-cli-and-api-and-usage.md) rather than editing the files.
 
 Jump to [current feature choices](#mcp-and-ai-gateway-parameters),
 [all JSON/YAML parameters](#yaml-and-variablesjson-reference), or
@@ -15,8 +13,8 @@ Jump to [current feature choices](#mcp-and-ai-gateway-parameters),
 
 ## MCP and AI Gateway parameters
 
-These are opt-in **project001 Dev** features in matching ADO/GHA project
-pipelines, not a universal gateway selection switch.
+These settings switch on optional steps of the **project001 Dev** pipeline, in Azure DevOps and in GitHub
+Actions.
 
 | JSON/YAML | GitHub name | Effect / requirements |
 | --- | --- | --- |
@@ -24,7 +22,8 @@ pipelines, not a universal gateway selection switch.
 | `enableAIGatewaySKU` | `ENABLE_AI_GATEWAY_SKU` | Create or adopt the dedicated AI Gateway with the selected Foundry account. |
 | `addAIFactoryMCP2AIGatewaySKU` | `ADD_AI_FACTORY_MCP_2_AI_GATEWAY_SKU` | Register the MCP tool server; both components and suitable private outbound networking are required. |
 
-All three default to false. **False skips the step; it does not delete resources.**
+All three default to false. **False skips the step; it does not delete resources.** To delete a switched-off
+service that exists, see `enableDeleteForDisabledResources` in [the variables list](variables.md).
 `aifactoryMcpImage`, `aifactoryMcpApiImage` and `aifactoryMcpEntraAppId` are required
 for MCP hosting. `aiGatewaySkuResourceId` selects an existing gateway to adopt;
 `aiGatewaySkuOutboundSubnetId` provides the new gateway's outbound subnet when
@@ -34,17 +33,16 @@ call the MCP; the APIMs are only read and an administrator assigns `AiFactory.Mc
 to each identity. The exact environment names and defaults are in the
 generated tables below.
 
-Regular APIM pools (`ENABLE_APIM`), the optional Kong edge (`ENABLE_KONG`) and
-network Application Gateway are **different routes**. A configuration field
-does not make every route available in an installed API.
+The AI gateway for model calls has its own pipeline and settings: API Management with a pool of model
+backends (`ENABLE_APIM`), or Kong as the alternative (`ENABLE_KONG`). Application Gateway is for web traffic
+and has its own settings.
 See [component prerequisites](https://github.com/jostrm/azure-enterprise-scale-ml/blob/main/usecase_code/40-agent-factory/45-aifactory-mcp-gateway/readme.md).
 
 ## Safe editing
 
-Use [registered settings/parameter preparation](index.md) for API-managed
-configuration. Inspect defaults and dependencies; change only intended values.
-Deleting an override is not resource deletion. Secret-name references are not
-places to store secret values.
+Change settings with a [tool](index.md). Read the default of a setting and what it depends on, and change
+only the values you mean to. Removing a value you set returns the setting to its default; it deletes nothing
+in Azure. A setting that ends in a secret name holds the name of a Key Vault secret, never the secret itself.
 
 <details markdown="1">
 <summary>More info</summary>
@@ -64,9 +62,8 @@ helper's CLI options, from `bootstrap/lib/create-new-aifactory-scaleset.sh`,
 `bootstrap/lib/aifactory_scaleset_config.py`. Public Bash command switches are
 documented below. Internal resume flags, generated state, shell implementation
 locals, external service API schemas, and module-internal ARM inputs are excluded.
-There is no separate checked-in bootstrap `.env` template in these sources:
-bootstrap reads process environment inputs, then writes the selected route's files.
-Do not confuse that input environment with the generated GitHub `.env`.
+The launcher scripts read their inputs from environment variables and then write the files of the chosen
+orchestrator. Those inputs are a different list from the GitHub `.env` file that the scripts write.
 
 !!! note "Two distinct JSON contracts"
     The raw checked-in consumer template `environment_setup/aifactory/variables.json`
@@ -86,13 +83,13 @@ Do not confuse that input environment with the generated GitHub `.env`.
 ### Reading defaults and requirements
 
 - **M — mandatory in the source template's deployment context.** A supplied
-  default can satisfy the input; it does not mean you must edit every M row.
+  default can satisfy the input, so you only edit the M rows whose default doesn't fit.
 - **C — conditionally required.** Applies only to the selected environment,
   identity route, service or networking mode. For example, Stage service
   connections are not prerequisites for a Dev-only run.
-- **O — optional override or feature switch.** O does not mean safe to enable
-  without its dependencies. Optional switches remain O even if a preset fixes
-  them on; the required private-agent service bundle is C for that architecture.
+- **O — optional override or feature switch.** A switch can still need other services: read its
+  description. A switch stays O when a preset turns it on. The services that private Foundry agents need
+  together are marked C.
 - Values are **actual assignments**, not the sometimes stale `<default>` text
   in comments. Empty strings and `<todo>` / `<optional>` placeholders are shown
   literally and are not usable credentials or resource IDs.
@@ -112,8 +109,8 @@ The shared template default is `shared-subscriptions` with
 `common_vnet_cidr=172.16.XX.0/18` and network-aligned Dev/Stage/Prod selectors
 **`0` / `64` / `128`**. Own-subscription `/20` planning uses **`0` / `16` / `32`**.
 `XX` replaces the third octet in the VNet and subnet templates. Environments,
-VPN client pools and existing networks must not overlap. Address intent does
-not create peering or resize existing networks.
+VPN client pools and existing networks must not overlap. ESAF plans inside the range you give. It doesn't
+resize a network that already exists.
 
 | `centralDnsZoneByPolicyInHub` | `enableAIFactoryHub` | Meaning |
 |---|---|---|
@@ -121,18 +118,16 @@ not create peering or resize existing networks.
 | `false` | `true` | Own AI Factory hub intent |
 | `true` | Either | External central-DNS hub takes precedence; supply its subscription/resource group |
 
-The hub flag alone is configuration intent, not a deployment operation. JSON
-stores these flags as booleans while YAML/GHA templates use string values.
-The three public-access flags govern service access, not repository visibility
-and not every telemetry endpoint. `enableAMPLS=false` does not provide
-private-only Application Insights/Log Analytics ingestion.
+JSON stores these flags as booleans, while the YAML and GitHub templates use strings.
+The three public-access flags control access to the Azure services. Monitoring has its own switch: set
+`enableAMPLS` to `true` for private-only ingestion to Application Insights and Log Analytics.
 
 ### Models, SKUs and aliases
 
 `modelGPTXSku` / `MODEL_GPTX_SKU` and
 `default_model_sku` / `DEFAULT_MODEL_SKU` default to **`DataZoneStandard`**.
-Model availability, version support, capacity and quota must be checked for
-the selected region/subscription; a template value is not a capacity reservation.
+Check that the region of your Factory offers the model and version, and that your subscription has the
+quota for the capacity you ask for.
 Dev and Stage/Prod service SKUs remain separate fields.
 
 AI Search has a particularly important fallback:
@@ -161,8 +156,8 @@ Successful attempts export the effective SKU (and PostgreSQL tier) for later ste
 The existing JSON-array names `skuAISearchDevArray` and
 `skuAISearchStageProdArray` remain supported alongside the comma-separated
 `skuArrayAISearchDev` / `skuArrayAISearchStageProd` names. A customized spelling
-takes precedence over the unchanged default; differing custom values fail
-validation rather than silently discarding either configuration.
+takes precedence over the unchanged default. When both spellings have different custom values, validation
+fails and names them.
 Container Apps detected before the run retain their existing application images
 and configuration. Retry reconciliation uses the original existence flags, so
 only resources absent at the start are reapplied unless explicitly opted in.
@@ -192,9 +187,8 @@ first with selected-first SKUs, then each fallback in list order. Up to five
 fallbacks plus the primary and three SKUs allow **18 creation attempts**, with the
 unchanged **240-second delay** before each retry. Explicit `[]` or blank disables
 regional fallback; missing runtime fields and undefined GHA variables retain `[]`
-for historical inputs. Denmark East is intentionally retained because the portal
-allows it despite its omission from Microsoft's AI Search region list; Germany
-remains last with its known capacity warning. Availability is not guaranteed.
+for historical inputs. Denmark East is in the list because the portal allows it, although it is missing from
+Microsoft's AI Search region list. Germany is last because of its known capacity shortage.
 
 This is **provisioning-only recovery**, not runtime failover, replication or index
 migration. Existing Search keeps its actual region and requested SKU changes;
@@ -207,8 +201,8 @@ and cost before provisioning with these defaults.
 Attempts honor the infra phase, deletion and service/debug switches, retaining
 the cognitive/database capability-host debug override used by ADO. AI Search
 also runs when private Foundry requires it (`enableAIFoundry=true` and
-`enablePublicGenAIAccess!=true`), even if `enableAISearch=false`. Preflight quota
-headroom checks are **not a capacity guarantee**. Container Apps fallback from
+`enablePublicGenAIAccess!=true`), even if `enableAISearch=false`. The preflight step checks your quota. A
+region can still be out of capacity when the deployment runs, which is what the retries are for. Container Apps fallback from
 `Consumption` to `D4` or `D8` changes to **dedicated workload-profile pricing**;
 review costs before enabling these candidates.
 
@@ -226,10 +220,9 @@ service-principal secret-name fields empty. A seeding-vault shell may still be
 required. Existing-SP and PAT routes require secrets only when selected; keep
 them out of committed files, logs and command history.
 
-Deletion and debug switches are public template inputs and therefore included.
-Their presence is not a recommendation to enable them. Review the exact target,
-backups, policy/RBAC permissions, network reachability and the deployment plan.
-A complete configuration reference is not a guarantee of deployment success.
+The delete and debug switches are listed with the other settings. Leave them `false` for normal runs. Before
+you set a delete switch to `true`, read which project and environment the run targets and back up what you
+need.
 
 </details>
 
@@ -258,20 +251,17 @@ They use the existing deployment engine and route configuration.
 
 Legacy create defaults to `124`. Update inherits the saved version unless an
 explicit version selector is provided. Choose `main` explicitly for development;
-project-only is not an upgrade operation. Current create validation
+`--project-only` keeps the templates as they are. Current create validation
 accepts `AIF_NETWORK_MODE=priv` (default), `h` (hybrid) or `pub` (public). Private
 networking needs a hub (external, or the own hub with `AIF_SETUP_HUB_ACCESS=true`)
 unless `AIFACTORY_PRIVATE_NETWORK_REQUIRES_HUB=false`; a Standalone AI Factory without a
 hub uses `h` or `pub`. Its general region prompt defaults to **`swedencentral`**, whereas
 the shared configuration templates default to **`eastus2`**.
-Initial legacy bootstrap deploys Dev only and seeds Stage/Prod subscription
-values from Dev; that is not a reviewed multi-environment network plan.
+The first run of a launcher deploys Dev only and copies the Dev subscription to the Stage and Prod settings.
+Change those before you deploy Stage or Prod.
 
-Register-managed targets are a distinct contract: these legacy launchers do
-not initialize or modify `azurefactory/register.json`. Use the corresponding
-lifecycle CLI/API with an explicit, reviewed target manifest instead.
-Legacy create explicitly rejects `AIF_CREATE_PROJECTS` and `AIF_PROJECT_MODE`;
-they are not supported substitutes for a scoped lifecycle manifest.
+The launcher scripts don't read or write `azurefactory/register.json`. For a Factory that the Factory API
+manages, use the CLI, the SDK or REST. The create script rejects `AIF_CREATE_PROJECTS` and `AIF_PROJECT_MODE`.
 
 ## Simple-mode technical contract
 
@@ -304,8 +294,8 @@ all three dependencies; its capability host cannot be selected without Foundry.
 The UI clears those three when Foundry is unchecked, after which Search and Cosmos DB
 can be selected independently. Explicit `AIF_SIMPLE_PROJECT_RESOURCES_JSON=[]`
 deploys only the baseline project foundation. Omitting the selection preserves the
-default Foundry bundle. Explicit incomplete dependencies are rejected before Azure
-mutations, not silently re-enabled; valid selections are ordered by the catalog.
+default Foundry bundle. A selection that lacks a required service is rejected before anything changes in
+Azure. Valid selections are ordered by the catalog.
 
 Additional optional IDs are `azure-machine-learning`, `aks-for-azure-ml`, `aks`,
 `databricks`, `datafactory`, `event-hubs`, `postgresql` and `container-apps`.
@@ -325,7 +315,7 @@ and ML phases still run.
 The additive literal `projectResourceSelection` manifest contract has version 1
 and strict dependency validation. Publish the matching source before using it.
 All model deployment toggles remain off and model SKU defaults stay
-`DataZoneStandard`. This is not a preloaded-model or runnable-agent guarantee.
+`DataZoneStandard`. Switch on a model deployment before you run an agent.
 
 Deploying a **new Application Gateway is optional**, not a prerequisite for private
 Foundry agents. New UI selections default off. Set
@@ -340,8 +330,8 @@ When false, gateway hostname/backend/certificate inputs may be blank and all
 gateway-specific feature/certificate checks, subnet reservation, NSG, identity,
 certificate role grant/private endpoint, frontend DNS, deployment and backend
 health checks are skipped. VPN, DNS Private Resolver, required private DNS zones
-and the selected project workloads remain enabled. No environment, including Prod,
-universally requires a new Application Gateway.
+and the selected project workloads remain enabled. A new Application Gateway is optional in every
+environment, Prod included.
 
 This is an additive v2 capability (`AIF_SIMPLE_OPTIONAL_GATEWAY_CONTRACT=1`), not
 a replacement for v2. The manifest's literal `appGatewayDeployment` advertises
@@ -375,9 +365,8 @@ automatic paid-SKU fallback, and does not create an admin VM.
 `GITHUB_REPOSITORY_VISIBILITY=private|public` defaults to **private** for this
 contract, unlike the generic `.env.template` repository default. An existing
 repository must be empty and match the requested visibility. Review generated
-code and non-secret metadata before publication. Ignore rules for `.env`,
-populated configuration, certificates and VPN files are not a general-purpose
-secret sanitizer.
+code and non-secret metadata before publication. The ignore rules cover `.env`, filled-in settings,
+certificates and VPN files. Check for other secrets yourself before you publish a repository.
 
 ## Maintaining the reference
 
@@ -391,8 +380,8 @@ python documentation/gh-io/tools/generate_parameters.py --check
 
 The check compares the exact source-qualified union with generated row markers,
 rejects duplicate JSON keys/reference rows and detects stale defaults,
-descriptions, aliases and inventory counts. Repeated source assignments are
-reported, not silently represented as multiple settings.
+descriptions, aliases and inventory counts. A setting that is assigned twice in a template is reported once,
+with both lines.
 
 Targeted regression tests:
 
@@ -408,22 +397,22 @@ python -m unittest discover -s environment_setup/unit-tests/test-bicep/unit -p t
 
 | Source | Unique public keys |
 |---|---:|
-| `yaml` | 403 |
-| `env` | 401 |
+| `yaml` | 419 |
+| `env` | 411 |
 | `bootstrap` | 93 |
 | `helper` | 17 |
 | `state` | 47 |
-| `json.dev` | 408 |
+| `json.dev` | 427 |
 
 Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).
 
-- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 157, 426; one reference row.
-- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 158, 427; one reference row.
-- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 428, 452; one reference row.
+- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 159, 437; one reference row.
+- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 160, 438; one reference row.
+- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 439, 463; one reference row.
 
 ## YAML and variables.json reference
 
-Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** = YAML assignment; **J.section** = JSON value. JSON quoting and scalar types are preserved. A missing source is explicitly marked. GHA names include workflow bindings/fallbacks and explicitly reviewed template counterparts; they are not automatically interchangeable and inclusion does not guarantee every workflow consumes them.
+Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** = YAML assignment; **J.section** = JSON value. JSON quoting and scalar types are preserved. A missing source is explicitly marked. GHA names include workflow bindings, fallbacks and reviewed template counterparts. A GHA name can be a fallback rather than an equal of the YAML key, so read the workflow before you swap one for the other.
 
 ### Services and feature switches
 
@@ -443,19 +432,19 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:addAzureMachineLearning --><!-- parameter json.dev:addAzureMachineLearning -->`addAzureMachineLearning` | `ADD_AZURE_MACHINE_LEARNING` | O | Y: `"false"`<br>J.dev: `"false"` | Add new Azure ML workspace |
 | <!-- parameter yaml:addBastionHost --><!-- parameter json.dev:addBastionHost -->`addBastionHost` | `ADD_BASTION_HOST` | O | Y: `"false"`<br>J.dev: `"false"` | Add Bastion Host in common RG |
 | <!-- parameter yaml:apimGatewayAggregateTpm --><!-- parameter json.dev:apimGatewayAggregateTpm -->`apimGatewayAggregateTpm` | `APIM_GATEWAY_AGGREGATE_TPM` | C | Y: `""`<br>J.dev: `""` | 80-90% of the summed TPM across all GPT-5.5 backends. Required by the separate AI gateway workflow when APIM is enabled. |
-| <!-- parameter yaml:apimGatewayApiId --><!-- parameter json.dev:apimGatewayApiId -->`apimGatewayApiId` | `APIM_GATEWAY_API_ID` | O | Y: `"azure-openai-gpt55"`<br>J.dev: `"azure-openai-gpt55"` | Apim gateway api id. |
-| <!-- parameter yaml:apimGatewayApiPath --><!-- parameter json.dev:apimGatewayApiPath -->`apimGatewayApiPath` | `APIM_GATEWAY_API_PATH` | O | Y: `"openai"`<br>J.dev: `"openai"` | Apim gateway api path. |
+| <!-- parameter yaml:apimGatewayApiId --><!-- parameter json.dev:apimGatewayApiId -->`apimGatewayApiId` | `APIM_GATEWAY_API_ID` | O | Y: `"azure-openai-gpt55"`<br>J.dev: `"azure-openai-gpt55"` | Names the APIM API that the AI gateway pipeline creates for the pooled Azure OpenAI endpoint. Used only when ENABLE_APIM is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
+| <!-- parameter yaml:apimGatewayApiPath --><!-- parameter json.dev:apimGatewayApiPath -->`apimGatewayApiPath` | `APIM_GATEWAY_API_PATH` | O | Y: `"openai"`<br>J.dev: `"openai"` | Sets the URL path of the AI gateway API in APIM; clients call that path. Letters, digits, underscore and hyphen, with a slash between segments. Used only when ENABLE_APIM is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:apimGatewayAssignOpenAIUserRole --><!-- parameter json.dev:apimGatewayAssignOpenAIUserRole -->`apimGatewayAssignOpenAIUserRole` | `APIM_GATEWAY_ASSIGN_OPENAI_USER_ROLE` | O | Y: `"false"`<br>J.dev: `"false"` | Requires roleAssignments/write in every backend subscription. |
-| <!-- parameter yaml:apimGatewayBackendPoolName --><!-- parameter json.dev:apimGatewayBackendPoolName -->`apimGatewayBackendPoolName` | `APIM_GATEWAY_BACKEND_POOL_NAME` | O | Y: `"aoai-gpt55-pool"`<br>J.dev: `"aoai-gpt55-pool"` | Apim gateway backend pool name. |
+| <!-- parameter yaml:apimGatewayBackendPoolName --><!-- parameter json.dev:apimGatewayBackendPoolName -->`apimGatewayBackendPoolName` | `APIM_GATEWAY_BACKEND_POOL_NAME` | O | Y: `"aoai-gpt55-pool"`<br>J.dev: `"aoai-gpt55-pool"` | Names the APIM backend pool that groups the Azure OpenAI backends listed in apimGatewayBackendsJson. Used only when ENABLE_APIM is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:apimGatewayBackendsJson --><!-- parameter json.dev:apimGatewayBackendsJson -->`apimGatewayBackendsJson` | `APIM_GATEWAY_BACKENDS_JSON` | C | Y: `"[]"`<br>J.dev: `"[]"` | JSON array; see esml-common/ai-gateway/apim/README.md. Required by the separate AI gateway workflow when APIM is enabled. |
 | <!-- parameter yaml:apimGatewayCallerTpm --><!-- parameter json.dev:apimGatewayCallerTpm -->`apimGatewayCallerTpm` | `APIM_GATEWAY_CALLER_TPM` | O | Y: `"10000"`<br>J.dev: `"10000"` | Fair-use TPM allocation per APIM subscription. |
 | <!-- parameter yaml:apimGatewayConfigFile --><!-- parameter json.dev:apimGatewayConfigFile -->`apimGatewayConfigFile` | `APIM_GATEWAY_CONFIG_FILE` | O | Y: `""`<br>J.dev: `""` | Consumer-relative APIM JSON for the reviewed runner (apimGatewayManagedProvisioning:'true') keep-as-is: Empty builds an existing-APIM configuration from the apimGateway* variables. Examples: copy_to_local_settings/ai-gateway/apim.*.example.json. |
 | <!-- parameter yaml:apimGatewayManagedProvisioning --><!-- parameter json.dev:apimGatewayManagedProvisioning -->`apimGatewayManagedProvisioning` | `APIM_GATEWAY_MANAGED_PROVISIONING` | O | Y: `"false"`<br>J.dev: `"false"` | Run APIM through the reviewed plan -&gt; what-if -&gt; apply runner, which can also provision a private StandardV2 APIM keep-as-is: false keeps the classic deploy step. See esml-common/ai-gateway/apim/README.md. |
 | <!-- parameter yaml:apimGatewayResourceGroup --><!-- parameter json.dev:apimGatewayResourceGroup -->`apimGatewayResourceGroup` | `APIM_GATEWAY_RESOURCE_GROUP` | C | Y: `""`<br>J.dev: `""` | Resource group containing the existing APIM service. Required by the separate AI gateway workflow when APIM is enabled. |
-| <!-- parameter yaml:apimGatewayRetryCount --><!-- parameter json.dev:apimGatewayRetryCount -->`apimGatewayRetryCount` | `APIM_GATEWAY_RETRY_COUNT` | O | Y: `"2"`<br>J.dev: `"2"` | Apim gateway retry count. |
+| <!-- parameter yaml:apimGatewayRetryCount --><!-- parameter json.dev:apimGatewayRetryCount -->`apimGatewayRetryCount` | `APIM_GATEWAY_RETRY_COUNT` | O | Y: `"2"`<br>J.dev: `"2"` | Sets how many times APIM retries after a backend answers 429 (throttled), from 1 to 50. Used only when ENABLE_APIM is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:apimGatewayServiceName --><!-- parameter json.dev:apimGatewayServiceName -->`apimGatewayServiceName` | `APIM_GATEWAY_SERVICE_NAME` | C | Y: `""`<br>J.dev: `""` | Existing APIM service with system-assigned managed identity enabled. Required by the separate AI gateway workflow when APIM is enabled. |
 | <!-- parameter yaml:apimGatewaySku --><!-- parameter json.dev:apimGatewaySku -->`apimGatewaySku` | `APIM_GATEWAY_SKU` | O | Y: `"StandardV2"`<br>J.dev: `"StandardV2"` | SKU for the regular APIM pool/policy route, distinct from the dedicated AIGateway component. Check current Azure SKU, network and circuit-breaker support before deployment; this route does not support Consumption circuit breakers. |
-| <!-- parameter yaml:apimGatewaySkuCapacity --><!-- parameter json.dev:apimGatewaySkuCapacity -->`apimGatewaySkuCapacity` | `APIM_GATEWAY_SKU_CAPACITY` | O | Y: `1`<br>J.dev: `1` | Requested capacity for the selected regular APIM SKU. Validate current SKU limits and measured needs; the template value is not a capacity reservation. |
+| <!-- parameter yaml:apimGatewaySkuCapacity --><!-- parameter json.dev:apimGatewaySkuCapacity -->`apimGatewaySkuCapacity` | `APIM_GATEWAY_SKU_CAPACITY` | O | Y: `1`<br>J.dev: `1` | Number of units of the API Management SKU. Check the limits of the SKU and size it from the load you measure. |
 | <!-- parameter yaml:apimGatewaySubscriptionId --><!-- parameter json.dev:apimGatewaySubscriptionId -->`apimGatewaySubscriptionId` | `APIM_GATEWAY_SUBSCRIPTION_ID` | O | Y: `""`<br>J.dev: `""` | Subscription containing APIM. Empty uses the environment subscription. |
 | <!-- parameter yaml:cleanFoundryCaphost --><!-- parameter json.dev:cleanFoundryCaphost -->`cleanFoundryCaphost` | `CLEAN_FOUNDRY_CAPHOST` | O | Y: `"false"`<br>J.dev: `"false"` | Clean up capability host on deletion otherwise: false, leaves capability host and its resources (such as VMs) in place when deleting the Foundry project. |
 | <!-- parameter yaml:databricksOID --><!-- parameter json.dev:databricksOID -->`databricksOID` | `DATABRICKS_OID` | C | Y: `"<optional>_ObjectID"`<br>J.dev: `"<optional>_ObjectID"` | Databricks object ID mandatory: if enableDatabricks:'true' ensure: find Databricks object ID in Entra ID. |
@@ -468,16 +457,16 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:elasticLastName --><!-- parameter json.dev:elasticLastName -->`elasticLastName` | `ELASTIC_LAST_NAME` | C | Y: `"Factory"`<br>J.dev: `"Factory"` | Elastic Cloud contact last name mandatory: if enableElasticsearch:'true' |
 | <!-- parameter yaml:elasticSku --><!-- parameter json.dev:elasticSku -->`elasticSku` | `ELASTIC_SKU` | O | Y: `"ess-consumption-2024_Monthly"`<br>J.dev: `"ess-consumption-2024_Monthly"` | Elastic Cloud SKU |
 | <!-- parameter yaml:elasticType --><!-- parameter json.dev:elasticType -->`elasticType` | `ELASTIC_TYPE` | O | Y: `"ElasticCloud"`<br>J.dev: `"ElasticCloud"` | Elasticsearch deployment type otherwise: "SelfManagedOnAKS" (future support). |
-| <!-- parameter yaml:enableAFoundryCaphost --><!-- parameter json.dev:enableAFoundryCaphost -->`enableAFoundryCaphost` | `ENABLE_FOUNDRY_CAPHOST` | C | Y: `"true"`<br>J.dev: `"true"` | Enable the capability host for the selected standard private-agent architecture with its required Storage, Search and Cosmos DB dependencies. Other Foundry paths can have different requirements. |
+| <!-- parameter yaml:enableAFoundryCaphost --><!-- parameter json.dev:enableAFoundryCaphost -->`enableAFoundryCaphost` | `ENABLE_FOUNDRY_CAPHOST` | C | Y: `"true"`<br>J.dev: `"true"` | Lets private Foundry agents keep their threads, files and vectors in your own Storage, AI Search and Cosmos DB. Needs those three services and enableAIFoundry. |
 | <!-- parameter yaml:enableAIDocIntelligence --><!-- parameter json.dev:enableAIDocIntelligence -->`enableAIDocIntelligence` | `ENABLE_AI_DOC_INTELLIGENCE` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure AI Document Intelligence |
 | <!-- parameter yaml:enableAIFactoryAgentLiveVoice --><!-- parameter json.dev:enableAIFactoryAgentLiveVoice -->`enableAIFactoryAgentLiveVoice` | `ENABLE_AI_FACTORY_AGENT_LIVE_VOICE` | O | Y: `"false"`<br>J.dev: `"false"` | Opt-in project001 Dev live voice for the AI Factory Agent chat: deploys the private chat application with Azure Voice Live on the project Foundry account and a pulsing voice orb. Requires enableFactoryChatAgent (voice alone fails the step), Container Apps, Foundry and AI Search, an Entra single-page-app registration and read-only reader object IDs. False skips the step; it does not delete resources or remove roles. |
 | <!-- parameter yaml:enableAIFactoryCreatedDefaultProjectForAIFv2 --><!-- parameter json.dev:enableAIFactoryCreatedDefaultProjectForAIFv2 -->`enableAIFactoryCreatedDefaultProjectForAIFv2` | `ENABLE_AIFACTORY_CREATED_DEFAULT_PROJECT_FOR_AIFV2` | O | Y: `"true"`<br>J.dev: `"true"` | AI Factory default project for AIFv2 otherwise: false, Azure creates a default project with additional CosmosDB, Storage, AI Search, and connections. |
 | <!-- parameter yaml:enableAIFactoryHub --><!-- parameter json.dev:enableAIFactoryHub -->`enableAIFactoryHub` | `ENABLE_AI_FACTORY_HUB` | O | Y: `"false"`<br>J.dev: `false` | Own AI Factory Hub intent |
 | <!-- parameter yaml:enableAIFactoryMCP --><!-- parameter json.dev:enableAIFactoryMCP -->`enableAIFactoryMCP` | `ENABLE_AI_FACTORY_MCP` | O | Y: `"false"`<br>J.dev: `"false"` | Opt-in project001 Dev Factory MCP hosting through the matching project pipeline. Requires Foundry, Container Apps, approved image digests and an Entra application. False skips the step; it does not delete existing resources. |
-| <!-- parameter yaml:enableAIFoundry --><!-- parameter json.dev:enableAIFoundry -->`enableAIFoundry` | `ENABLE_AI_FOUNDRY` | C | Y: `"true"`<br>J.dev: `"true"` | Enable the current Foundry account/project path for the selected architecture. Check private-agent dependencies, model availability and the installed runtime; this setting is not a blanket GA or deployment-readiness claim. |
+| <!-- parameter yaml:enableAIFoundry --><!-- parameter json.dev:enableAIFoundry -->`enableAIFoundry` | `ENABLE_AI_FOUNDRY` | C | Y: `"true"`<br>J.dev: `"true"` | Deploys the Microsoft Foundry account and project. Private agents also need enableAFoundryCaphost, AI Search, Cosmos DB and Storage. Check that your region offers the models you want. |
 | <!-- parameter yaml:enableAIFoundryHub --><!-- parameter json.dev:enableAIFoundryHub -->`enableAIFoundryHub` | `ENABLE_AI_FOUNDRY_HUB` | O | Y: `"false"`<br>J.dev: `"false"` | DEPRECATED. AI Foundry Hub (V1) service. Do not enable. Use enableAIFoundry instead. keep-as-is: DEPRECATED. AI Foundry Hub (V1) service. Do not enable. Use enableAIFoundry instead. |
 | <!-- parameter yaml:enableAIGatewaySKU --><!-- parameter json.dev:enableAIGatewaySKU -->`enableAIGatewaySKU` | `ENABLE_AI_GATEWAY_SKU` | O | Y: `"false"`<br>J.dev: `"false"` | Opt-in project001 Dev dedicated AI Gateway create/adopt integration. Requires Foundry and the component prerequisites. Not the regular APIM/Kong route. False skips the step; it does not delete existing resources. |
-| <!-- parameter yaml:enableAISearch --><!-- parameter json.dev:enableAISearch -->`enableAISearch` | `ENABLE_AI_SEARCH` | C | Y: `"true"`<br>J.dev: `"true"` | Required capability-host vector store for private Foundry standard agents. mandatory: Required capability-host vector store for private Foundry standard agents. Required together for the standard private-agent capability-host architecture; not universal across all deployment paths. |
+| <!-- parameter yaml:enableAISearch --><!-- parameter json.dev:enableAISearch -->`enableAISearch` | `ENABLE_AI_SEARCH` | C | Y: `"true"`<br>J.dev: `"true"` | Required capability-host vector store for private Foundry standard agents. mandatory: Required capability-host vector store for private Foundry standard agents. Required together for private Foundry agents that keep their data in your own resources. |
 | <!-- parameter yaml:enableAISearchSharedPrivateLink --><!-- parameter json.dev:enableAISearchSharedPrivateLink -->`enableAISearchSharedPrivateLink` | `ENABLE_AI_SEARCH_SHARED_PRIVATE_LINK` | O | Y: `"true"`<br>J.dev: `"true"` | AI Search shared private link otherwise: false, creates a private endpoint in the project vNet. |
 | <!-- parameter yaml:enableAIServices --><!-- parameter json.dev:enableAIServices -->`enableAIServices` | `ENABLE_AI_SERVICES` | O | Y: `"false"`<br>J.dev: `"false"` | DEPRECATED. Standalone AI Services account with Azure OpenAI endpoint. Do not enable. Use enableAIFoundry instead. keep-as-is: DEPRECATED. Standalone AI Services account with Azure OpenAI endpoint. Do not enable. Use enableAIFoundry instead. |
 | <!-- parameter yaml:enableAKS --><!-- parameter json.dev:enableAKS -->`enableAKS` | `ENABLE_AKS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy standalone AKS cluster in project RG |
@@ -496,13 +485,13 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:enableBotService --><!-- parameter json.dev:enableBotService -->`enableBotService` | `ENABLE_BOT_SERVICE` | O | Y: `"true"`<br>J.dev: `"true"` | Deploy Azure Bot Service keep-as-is: Required for Microsoft Foundry agent scenarios. |
 | <!-- parameter yaml:enableContainerApps --><!-- parameter json.dev:enableContainerApps -->`enableContainerApps` | `ENABLE_CONTAINER_APPS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Container Apps |
 | <!-- parameter yaml:enableContentSafety --><!-- parameter json.dev:enableContentSafety -->`enableContentSafety` | `ENABLE_CONTENT_SAFETY` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure AI Content Safety |
-| <!-- parameter yaml:enableCosmosDB --><!-- parameter json.dev:enableCosmosDB -->`enableCosmosDB` | `ENABLE_COSMOS_DB` | C | Y: `"true"`<br>J.dev: `"true"` | Required capability-host thread and agent-history store for private Foundry standard agents. mandatory: Required capability-host thread and agent-history store for private Foundry standard agents. Required together for the standard private-agent capability-host architecture; not universal across all deployment paths. |
+| <!-- parameter yaml:enableCosmosDB --><!-- parameter json.dev:enableCosmosDB -->`enableCosmosDB` | `ENABLE_COSMOS_DB` | C | Y: `"true"`<br>J.dev: `"true"` | Required capability-host thread and agent-history store for private Foundry standard agents. mandatory: Required capability-host thread and agent-history store for private Foundry standard agents. Required together for private Foundry agents that keep their data in your own resources. |
 | <!-- parameter yaml:enableDatabricks --><!-- parameter json.dev:enableDatabricks -->`enableDatabricks` | `ENABLE_DATABRICKS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Databricks workspace |
 | <!-- parameter yaml:enableDatafactory --><!-- parameter json.dev:enableDatafactory -->`enableDatafactory` | `ENABLE_DATAFACTORY` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Data Factory in project RG |
 | <!-- parameter yaml:enableDatafactoryCommon --><!-- parameter json.dev:enableDatafactoryCommon -->`enableDatafactoryCommon` | `ENABLE_DATAFACTORY_COMMON` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Data Factory in common RG |
 | <!-- parameter yaml:enableDefenderforAIResourceLevel --><!-- parameter json.dev:enableDefenderforAIResourceLevel -->`enableDefenderforAIResourceLevel` | `ENABLE_DEFENDER_FOR_AI_RESOURCE_LEVEL` | O | Y: `"false"`<br>J.dev: `"false"` | Defender for AI at resource level otherwise: true, enable Microsoft Defender for AI at per-resource level. |
 | <!-- parameter yaml:enableDefenderforAISubLevel --><!-- parameter json.dev:enableDefenderforAISubLevel -->`enableDefenderforAISubLevel` | `ENABLE_DEFENDER_FOR_AI_SUB_LEVEL` | O | Y: `"false"`<br>J.dev: `"false"` | Defender for AI at subscription level otherwise: true, enable Microsoft Defender for AI at subscription level. |
-| <!-- parameter yaml:enableDeleteForDisabledResources --><!-- parameter json.dev:enableDeleteForDisabledResources -->`enableDeleteForDisabledResources` | `ENABLE_DELETE_FOR_DISABLED_RESOURCES` | O | Y: `"false"`<br>J.dev: `"false"` | Destructive cleanup switch for supported pipeline paths. Require an explicit target and reviewed deletion plan; a normal settings save or disabled feature alone is not deletion approval. |
+| <!-- parameter yaml:enableDeleteForDisabledResources --><!-- parameter json.dev:enableDeleteForDisabledResources -->`enableDeleteForDisabledResources` | `ENABLE_DELETE_FOR_DISABLED_RESOURCES` | O | Y: `"false"`<br>J.dev: `"false"` | Decides what happens to a service that is switched off but exists in Azure. false, the default: the pipeline leaves it alone. true: the next run of the project pipeline deletes, in the project resource group, the resources that have the AI Factory name of a switched-off service, before it deploys the rest. It keeps Key Vault, storage accounts, Application Insights, dashboards and managed identities, and never touches the common resource group. Databases go with their data, and it purges deleted Foundry, AI Services, Azure OpenAI and Azure Machine Learning resources, which cannot be undone. Review the switched-off services before you set it to true. |
 | <!-- parameter yaml:enableElasticsearch --><!-- parameter json.dev:enableElasticsearch -->`enableElasticsearch` | `ENABLE_ELASTICSEARCH` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Elasticsearch keep-as-is: Elastic Cloud managed service. |
 | <!-- parameter yaml:enableEncryptionAtHost --><!-- parameter json.dev:enableEncryptionAtHost -->`enableEncryptionAtHost` | `ENABLE_ENCRYPTION_AT_HOST` | O | Y: `"true"`<br>J.dev: `"true"` | Defender for Cloud encryption at host on new VMs and AKS node pools keep-as-is: Needs the subscription feature Microsoft.Compute/EncryptionAtHost (the bootstrap registers it). Existing VMs are never changed; false opts out. |
 | <!-- parameter yaml:enableEventHubs --><!-- parameter json.dev:enableEventHubs -->`enableEventHubs` | `ENABLE_EVENT_HUBS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Event Hubs |
@@ -511,8 +500,10 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:enableLogicApps --><!-- parameter json.dev:enableLogicApps -->`enableLogicApps` | `ENABLE_LOGIC_APPS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Logic Apps |
 | <!-- parameter yaml:enablePersonas --><!-- parameter json.dev:enablePersonas -->`enablePersonas` | No verified binding | O | Y: `false`<br>J.dev: `false` | True selects groups-v1; false preserves configured legacy human/group grants. |
 | <!-- parameter yaml:enablePostgreSQL --><!-- parameter json.dev:enablePostgreSQL -->`enablePostgreSQL` | `ENABLE_POSTGRESQL` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure PostgreSQL |
-| <!-- parameter yaml:enableProjectVM --><!-- parameter json.dev:enableProjectVM -->`enableProjectVM` | `ENABLE_PROJECT_VM` | O | Y: `false`<br>J.dev: `false` | Enable project vm. |
+| <!-- parameter yaml:enableProjectVM --><!-- parameter json.dev:enableProjectVM -->`enableProjectVM` | `ENABLE_PROJECT_VM` | O | Y: `false`<br>J.dev: `false` | Turns on a private virtual machine in the project resource group, on the default subnet. An existing VM is not redeployed. |
+| <!-- parameter yaml:enablePushOnACR --><!-- parameter json.dev:enablePushOnACR -->`enablePushOnACR` | No verified binding | O | Y: `"false"`<br>J.dev: `"false"` | ADO project pipeline extra access repair from full variables.json otherwise: true reapplies push/pull, Reader and human credential-list access; false does not revoke existing grants. |
 | <!-- parameter yaml:enableRedisCache --><!-- parameter json.dev:enableRedisCache -->`enableRedisCache` | `ENABLE_REDIS_CACHE` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Cache for Redis |
+| <!-- parameter yaml:enableRedisManaged --><!-- parameter json.dev:enableRedisManaged -->`enableRedisManaged` | `ENABLE_REDIS_MANAGED` | O | Y: `"false"`<br>J.dev: `false` | Independent private, Entra-only Azure Managed Redis. |
 | <!-- parameter yaml:enableRetries --><!-- parameter json.dev:enableRetries -->`enableRetries` | `ENABLE_RETRIES` | O | Y: `"false"`<br>J.dev: `"false"` | Enable automatic job retries otherwise: true, enable automatic retries on failure for GenAI services deployment. |
 | <!-- parameter yaml:enableSQLDatabase --><!-- parameter json.dev:enableSQLDatabase -->`enableSQLDatabase` | `ENABLE_SQL_DATABASE` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure SQL Database |
 | <!-- parameter yaml:enableVmBackup --><!-- parameter json.dev:enableVmBackup -->`enableVmBackup` | `ENABLE_VM_BACKUP` | O | Y: `"false"`<br>J.dev: `"false"` | Azure Backup for the admin and project VMs otherwise: true, creates or reuses a Recovery Services vault with a daily Enhanced policy and protects the VM. |
@@ -520,9 +511,9 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:foundryApiManagementResourceId --><!-- parameter json.dev:foundryApiManagementResourceId -->`foundryApiManagementResourceId` | `FOUNDRY_API_MANAGEMENT_RESOURCE_ID` | O | Y: `""`<br>J.dev: `""` | APIM resource ID for Foundry integration otherwise: provide existing API Management resource ID to integrate with Microsoft Foundry. |
 | <!-- parameter yaml:foundryDeploymentType --><!-- parameter json.dev:foundryDeploymentType -->`foundryDeploymentType` | `FOUNDRY_DEPLOYMENT_TYPE` | O | Y: `"2"`<br>J.dev: `"2"` | &lt;deprecated&gt;Retained for configuration compatibility. AI Foundry now always uses the second-option account deployment. |
 | <!-- parameter yaml:kongGatewayApimHost --><!-- parameter json.dev:kongGatewayApimHost -->`kongGatewayApimHost` | `KONG_GATEWAY_APIM_HOST` | C | Y: `""`<br>J.dev: `""` | APIM gateway hostname without protocol/path. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
-| <!-- parameter yaml:kongGatewayCpu --><!-- parameter json.dev:kongGatewayCpu -->`kongGatewayCpu` | `KONG_GATEWAY_CPU` | O | Y: `2`<br>J.dev: `2` | Kong gateway cpu. |
-| <!-- parameter yaml:kongGatewayImage --><!-- parameter json.dev:kongGatewayImage -->`kongGatewayImage` | `KONG_GATEWAY_IMAGE` | O | Y: `"kong/kong-gateway:3.9"`<br>J.dev: `"kong/kong-gateway:3.9"` | Kong gateway image. |
-| <!-- parameter yaml:kongGatewayMemoryGb --><!-- parameter json.dev:kongGatewayMemoryGb -->`kongGatewayMemoryGb` | `KONG_GATEWAY_MEMORY_GB` | O | Y: `4`<br>J.dev: `4` | Kong gateway memory gb. |
+| <!-- parameter yaml:kongGatewayCpu --><!-- parameter json.dev:kongGatewayCpu -->`kongGatewayCpu` | `KONG_GATEWAY_CPU` | O | Y: `2`<br>J.dev: `2` | Sets the CPU cores of the Kong gateway container, as a whole number. Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
+| <!-- parameter yaml:kongGatewayImage --><!-- parameter json.dev:kongGatewayImage -->`kongGatewayImage` | `KONG_GATEWAY_IMAGE` | O | Y: `"kong/kong-gateway:3.9"`<br>J.dev: `"kong/kong-gateway:3.9"` | Sets the container image of the Kong gateway. Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
+| <!-- parameter yaml:kongGatewayMemoryGb --><!-- parameter json.dev:kongGatewayMemoryGb -->`kongGatewayMemoryGb` | `KONG_GATEWAY_MEMORY_GB` | O | Y: `4`<br>J.dev: `4` | Sets the memory of the Kong gateway container in GB, as a whole number. Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:serviceSettingDeployProjectVM --><!-- parameter json.dev:serviceSettingDeployProjectVM -->`serviceSettingDeployProjectVM` | `SERVICE_SETTING_DEPLOY_PROJECT_VM` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy VM in project resource group otherwise: true, deploy a jumpbox VM for use with Azure Bastion. |
 | <!-- parameter yaml:updateAIFoundry --><!-- parameter json.dev:updateAIFoundry -->`updateAIFoundry` | `UPDATE_AI_FOUNDRY` | O | Y: `"false"`<br>J.dev: `"false"` | Update AI Foundry properties otherwise: true, re-run to update AI Foundry properties and RBAC. |
 | <!-- parameter yaml:updateCommonACR --><!-- parameter json.dev:updateCommonACR -->`updateCommonACR` | `UPDATE_COMMON_ACR` | O | Y: `"true"`<br>J.dev: `"true"` | Redeploy shared ACR settings and private endpoint otherwise: false reuses the existing registry without rewriting it; project access assignments remain enabled. |
@@ -549,7 +540,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:admin_location --><!-- parameter json.dev:admin_location -->`admin_location` | `AIFACTORY_LOCATION` | M | Y: `"eastus2"`<br>J.dev: `"eastus2"` | Azure region mandatory: Azure region |
 | <!-- parameter yaml:admin_locationSuffix --><!-- parameter json.dev:admin_locationSuffix -->`admin_locationSuffix` | `AIFACTORY_LOCATION_SHORT` | M | Y: `"eus2"`<br>J.dev: `"eus2"` | Region short name mandatory: Region short name |
 | <!-- parameter yaml:admin_prjResourceSuffix --><!-- parameter json.dev:admin_prjResourceSuffix -->`admin_prjResourceSuffix` | `ADMIN_PRJ_RESOURCE_SUFFIX` | O | Y: `"-001"`<br>J.dev: `"-001"` | Project resources suffix otherwise: change to reprovision new services in the same project RG while keeping old ones. |
-| <!-- parameter yaml:admin_projectType --><!-- parameter json.dev:admin_projectType -->`admin_projectType` | `ADMIN_PROJECT_TYPE`, `PROJECT_TYPE` | M | Y: `"all"`<br>J.dev: `"all"` |  |
+| <!-- parameter yaml:admin_projectType --><!-- parameter json.dev:admin_projectType -->`admin_projectType` | `ADMIN_PROJECT_TYPE`, `PROJECT_TYPE` | M | Y: `"all"`<br>J.dev: `"all"` | Selects the project type that sizes the project subnets: all (every subnet), genai-1 or esml. Any other value fails the networking step. Keep all. |
 | <!-- parameter yaml:admin_semanticSearchTier --><!-- parameter json.dev:admin_semanticSearchTier -->`admin_semanticSearchTier` | `ADMIN_SEMANTIC_SEARCH_TIER`, `AISEARCH_SEMANTIC_TIER` | M | Y: `"free"`<br>J.dev: `"free"` | Semantic search tier mandatory: Semantic search tier |
 | <!-- parameter yaml:aiGatewaySkuResourceId --><!-- parameter json.dev:aiGatewaySkuResourceId -->`aiGatewaySkuResourceId` | `AI_GATEWAY_SKU_RESOURCE_ID` | O | Y: `""`<br>J.dev: `""` | Resource ID of an existing AI Gateway SKU to adopt (never modified) keep-as-is: Empty creates an owned gateway in the project resource group. |
 | <!-- parameter yaml:aiSearchFallbackLocationArrayDev --><!-- parameter json.dev:aiSearchFallbackLocationArrayDev -->`aiSearchFallbackLocationArrayDev` | `AI_SEARCH_FALLBACK_LOCATION_ARRAY_DEV` | O | Y: `"[\"francecentral\",\"denmarkeast\",\"italynorth\",\"norwayeast\",\"germanywestcentral\"]"`<br>J.dev: `["francecentral","denmarkeast","italynorth","norwayeast","germanywestcentral"]` | Up to five Search fallback regions in order, Germany last; [] or blank disables regional fallback independently of SKU retries. |
@@ -559,7 +550,9 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:aifactoryAgentConfigFile --><!-- parameter json.dev:aifactoryAgentConfigFile -->`aifactoryAgentConfigFile` | `AIFACTORY_AGENT_CONFIG_FILE` | O | Y: `""`<br>J.dev: `""` | Your own AI Factory Agent configuration (JSON, relative to the repository root, e.g. aifactory/agent/project001-dev.json) merged over the generated one keep-as-is: Tunes voice (realtime mode, languages), grants, costs and limits; never scopes, azure, location or the Entra client. Required to let the pipeline manage an app first deployed with 40-aifactory-agent/deploy.py. Only read when enableAIFactoryAgentLiveVoice:'true'. |
 | <!-- parameter yaml:aifactoryAgentContainerAppsEnvironment --><!-- parameter json.dev:aifactoryAgentContainerAppsEnvironment -->`aifactoryAgentContainerAppsEnvironment` | `AIFACTORY_AGENT_CONTAINER_APPS_ENVIRONMENT` | O | Y: `""`<br>J.dev: `""` | Name of the internal project Container Apps environment hosting the agent chat keep-as-is: Empty selects the single environment in the project resource group. |
 | <!-- parameter yaml:aifactoryAgentEntraAppId --><!-- parameter json.dev:aifactoryAgentEntraAppId -->`aifactoryAgentEntraAppId` | `AIFACTORY_AGENT_ENTRA_APP_ID` | C | Y: `""`<br>J.dev: `""` | Client ID (GUID) of the dedicated Entra single-page-app registration used for sign-in to the agent chat mandatory: if enableAIFactoryAgentLiveVoice:'true'. Created once by an Entra admin with python -m aifactory_agent.browser_auth (SPA redirect URI = the application's HTTPS root, delegated scope access_as_user). Pipelines never write Microsoft Graph. |
+| <!-- parameter yaml:aifactoryAgentFactoryId --><!-- parameter json.dev:aifactoryAgentFactoryId -->`aifactoryAgentFactoryId` | `AIFACTORY_AGENT_FACTORY_ID` | O | Y: `""`<br>J.dev: `""` | Registered AI Factory catalog factory id stamped on the agent chat usage events (aifactory.chat) for My Project Usage & outcomes keep-as-is: Set together with aifactoryAgentScaleSetId (azurefactory catalog). Empty sends no usage events: dimensions are never guessed. Only read when enableAIFactoryAgentLiveVoice:'true'. |
 | <!-- parameter yaml:aifactoryAgentReaderObjectIds --><!-- parameter json.dev:aifactoryAgentReaderObjectIds -->`aifactoryAgentReaderObjectIds` | `AIFACTORY_AGENT_READER_OBJECT_IDS` | C | Y: `""`<br>J.dev: `""` | Comma-separated Entra object IDs (GUIDs) granted read-only chat access (knowledge.read, factory.read) in this project's Dev mandatory: if enableAIFactoryAgentLiveVoice:'true'. Write, delete and cost permissions are never granted by the pipeline. |
+| <!-- parameter yaml:aifactoryAgentScaleSetId --><!-- parameter json.dev:aifactoryAgentScaleSetId -->`aifactoryAgentScaleSetId` | `AIFACTORY_AGENT_SCALE_SET_ID` | O | Y: `""`<br>J.dev: `""` | Registered AI Factory catalog scale set id stamped on the agent chat usage events (aifactory.chat) for My Project Usage & outcomes keep-as-is: Set together with aifactoryAgentFactoryId. Empty sends no usage events. Only read when enableAIFactoryAgentLiveVoice:'true'. |
 | <!-- parameter yaml:aifactoryAgentVoiceLanguages --><!-- parameter json.dev:aifactoryAgentVoiceLanguages -->`aifactoryAgentVoiceLanguages` | `AIFACTORY_AGENT_VOICE_LANGUAGES` | O | Y: `""`<br>J.dev: `""` | Comma-separated speech input languages (BCP-47) for live voice keep-as-is: Empty uses en-US. Swedish needs an explicit entry such as sv-SE,en-US. Only read when enableAIFactoryAgentLiveVoice:'true'. |
 | <!-- parameter yaml:aifactoryAgentVoiceName --><!-- parameter json.dev:aifactoryAgentVoiceName -->`aifactoryAgentVoiceName` | `AIFACTORY_AGENT_VOICE_NAME` | O | Y: `""`<br>J.dev: `""` | Azure Speech voice used for spoken answers keep-as-is: Empty uses en-US-Ava:DragonHDLatestNeural. Only read when enableAIFactoryAgentLiveVoice:'true'. |
 | <!-- parameter yaml:aifactoryMcpApiImage --><!-- parameter json.dev:aifactoryMcpApiImage -->`aifactoryMcpApiImage` | `AIFACTORY_MCP_API_IMAGE` | C | Y: `""`<br>J.dev: `""` | Digest-pinned Factory API sidecar image mandatory: if enableAIFactoryMCP:'true'. Same format as aifactoryMcpImage. |
@@ -581,6 +574,10 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:bastion_custom_name --><!-- parameter json.dev:bastion_custom_name -->`bastion_custom_name` | `BASTION_CUSTOM_NAME` | O | Y: `""`<br>J.dev: `""` | Bastion name override for common RG RBAC keep-as-is: Empty uses the standard Bastion naming convention. |
 | <!-- parameter yaml:bastion_subscription_resource_group --><!-- parameter json.dev:bastion_subscription_resource_group -->`bastion_subscription_resource_group` | `BASTION_SUBSCRIPTION_RESOURCE_GROUP` | O | Y: `""`<br>J.dev: `""` | Bastion resource group override for common RG RBAC keep-as-is: Empty uses the common resource group. |
 | <!-- parameter yaml:bingCustomSearchSku --><!-- parameter json.dev:bingCustomSearchSku -->`bingCustomSearchSku` | `BING_CUSTOM_SEARCH_SKU` | O | Y: `"G2"`<br>J.dev: `"G2"` | Bing Custom Search SKU keep-as-is: ['G2'] G2 is custom search with grounding. |
+| <!-- parameter json.dev:botEnableM365PublicEndpoint -->`botEnableM365PublicEndpoint` | No verified binding | O | Y: absent<br>J.dev: `"false"` | Turns on only the Microsoft-filtered M365 Activity route of the chosen agent on a private Foundry account when publishing is prepared. Account network settings stay unchanged. Needs botFoundryAgentName. Outside Dev it resets to false. |
+| <!-- parameter json.dev:botFoundryAgentName -->`botFoundryAgentName` | No verified binding | O | Y: absent<br>J.dev: `""` | Names an existing Foundry agent (its exact name, not a version ID) to prepare for M365 and Teams publishing. When set, no standalone Bot is created. Empty skips the step. Needs enableBotService. |
+| <!-- parameter json.dev:botFoundryProjectResourceId -->`botFoundryProjectResourceId` | No verified binding | O | Y: absent<br>J.dev: `""` | Sets the full ARM ID of the Foundry project that holds the agent to prepare for publishing. Empty skips the step. Needs enableBotService. |
+| <!-- parameter yaml:clusteringPolicyRedisManaged --><!-- parameter json.dev:clusteringPolicyRedisManaged -->`clusteringPolicyRedisManaged` | `CLUSTERING_POLICY_REDIS_MANAGED` | O | Y: `"OSSCluster"`<br>J.dev: `"OSSCluster"` | OSSCluster&#124;EnterpriseCluster&#124;NoCluster |
 | <!-- parameter yaml:commonLakeNamePrefixMax8chars --><!-- parameter json.dev:commonLakeNamePrefixMax8chars -->`commonLakeNamePrefixMax8chars` | `COMMON_LAKE_NAME_PREFIX_MAX8CHARS` (not in .env template), `LAKE_PREFIX` | O | Y: `"mrvel"`<br>J.dev: `"mrvel"` | Data lake storage name prefix keep-as-is: Max 8 characters. |
 | <!-- parameter yaml:commonResourceGroup_param --><!-- parameter json.dev:commonResourceGroup_param -->`commonResourceGroup_param` | `COMMON_RESOURCE_GROUP_PARAM` | O | Y: `""`<br>J.dev: `""` | BYO common resource group name otherwise: provide a custom name for the common resource group. |
 | <!-- parameter yaml:containerAppsRetryCapacityArray --><!-- parameter json.dev:containerAppsRetryCapacityArray -->`containerAppsRetryCapacityArray` | `CONTAINER_APPS_RETRY_CAPACITY_ARRAY` | O | Y: `"true"`<br>J.dev: `"true"` | Retry only Container Apps capacity failures, with 240 seconds before attempts 2 and 3. |
@@ -590,8 +587,11 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:dev_admin_bicep_kv_fw --><!-- parameter json.dev:dev_admin_bicep_kv_fw -->`dev_admin_bicep_kv_fw` | `AIFACTORY_SEEDING_KEYVAULT_NAME` | M | Y: `"<todo>_Name_Dev"`<br>J.dev: `"<todo>_Name_Dev"` | DEV seeding KV name mandatory: DEV seeding KV name ensure: Key Vault name storing secrets mapped to PROJECT_SERVICE_PRINCIPAL_KV_S_NAME_APPID. |
 | <!-- parameter yaml:dev_admin_bicep_kv_fw_rg --><!-- parameter json.dev:dev_admin_bicep_kv_fw_rg -->`dev_admin_bicep_kv_fw_rg` | `AIFACTORY_SEEDING_KEYVAULT_RG` | M | Y: `"<todo>_ResourceGroup_DEV"`<br>J.dev: `"<todo>_ResourceGroup_DEV"` | DEV seeding KV resource group mandatory: DEV seeding KV resource group ensure: resource group where the DEV seeding Key Vault resides. |
 | <!-- parameter yaml:dev_sub_id --><!-- parameter json.dev:dev_sub_id -->`dev_sub_id` | `DEV_SUBSCRIPTION_ID` | M | Y: `"<todo>_SubID"`<br>J.dev: `"<todo>_SubID"` | DEV subscription ID mandatory: DEV subscription ID |
+| <!-- parameter yaml:evictionPolicyRedisManaged --><!-- parameter json.dev:evictionPolicyRedisManaged -->`evictionPolicyRedisManaged` | `EVICTION_POLICY_REDIS_MANAGED` | O | Y: `"NoEviction"`<br>J.dev: `"NoEviction"` | Sets the Azure Managed Redis eviction policy: NoEviction (rejects writes when memory is full), AllKeysLFU, AllKeysLRU, AllKeysRandom, VolatileLFU, VolatileLRU, VolatileRandom or VolatileTTL. Used only when enableRedisManaged is true. |
 | <!-- parameter yaml:functionRuntime --><!-- parameter json.dev:functionRuntime -->`functionRuntime` | `FUNCTION_RUNTIME` | O | Y: `"dotnet"`<br>J.dev: `"dotnet"` | Azure Function runtime otherwise: "python", "node", "java", "powershell". |
 | <!-- parameter yaml:functionVersion --><!-- parameter json.dev:functionVersion -->`functionVersion` | `FUNCTION_VERSION` | O | Y: `"v7.0"`<br>J.dev: `"v7.0"` | Azure Function runtime version |
+| <!-- parameter yaml:highAvailabilityRedisManaged --><!-- parameter json.dev:highAvailabilityRedisManaged -->`highAvailabilityRedisManaged` | `HIGH_AVAILABILITY_REDIS_MANAGED` | O | Y: `"Enabled"`<br>J.dev: `"Enabled"` | Enabled&#124;Disabled; Enabled -&gt; Disabled is unsupported. |
+| <!-- parameter yaml:iac --><!-- parameter json.dev:iac -->`iac` | No verified binding | O | Y: `"bicep"`<br>J.dev: `"bicep"` | Infrastructure as code for the common foundation keep-as-is: terraform needs accelerator release/v1.26+ and GitHub Actions (infra-common-terraform.yml). |
 | <!-- parameter yaml:kvNameFromCOMMON_param --><!-- parameter json.dev:kvNameFromCOMMON_param -->`kvNameFromCOMMON_param` | `KV_NAME_FROM_COMMON_PARAM` | O | Y: `""`<br>J.dev: `""` | BYO common Key Vault name otherwise: provide a custom Key Vault name. |
 | <!-- parameter yaml:lakeContainerName --><!-- parameter json.dev:lakeContainerName -->`lakeContainerName` | `LAKE_CONTAINER_NAME` | O | Y: `"lake3"`<br>J.dev: `"lake3"` | Data lake container name |
 | <!-- parameter yaml:logicAppType --><!-- parameter json.dev:logicAppType -->`logicAppType` | `LOGIC_APP_TYPE` | O | Y: `"Standard"`<br>J.dev: `"Standard"` | Logic Apps hosting type |
@@ -609,13 +609,13 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:projectPrefix --><!-- parameter json.dev:projectPrefix -->`projectPrefix` | `PROJECT_PREFIX` | O | Y: `"esml-"`<br>J.dev: `"esml-"` | Project resource group prefix |
 | <!-- parameter yaml:projectSuffix --><!-- parameter json.dev:projectSuffix -->`projectSuffix` | `PROJECT_SUFFIX` | O | Y: `"-rg"`<br>J.dev: `"-rg"` | Project resource group suffix |
 | <!-- parameter yaml:project_number_000 --><!-- parameter json.dev:project_number_000 -->`project_number_000` | `PROJECT_NUMBER` | M | Y: `"001"`<br>J.dev: `"001"` | Project number mandatory: Project number keep-as-is: For 1st project. otherwise: increment to '002', '003', etc. |
-| <!-- parameter yaml:skipDiagAISearch --><!-- parameter json.dev:skipDiagAISearch -->`skipDiagAISearch` | `SKIP_DIAG_AI_SEARCH` | O | Y: `false`<br>J.dev: `false` | Skip diag aisearch. |
-| <!-- parameter yaml:skipDiagAIServices --><!-- parameter json.dev:skipDiagAIServices -->`skipDiagAIServices` | `SKIP_DIAG_AI_SERVICES` | O | Y: `false`<br>J.dev: `false` | Skip diag aiservices. |
-| <!-- parameter yaml:skipDiagAOAI --><!-- parameter json.dev:skipDiagAOAI -->`skipDiagAOAI` | `SKIP_DIAG_AOAI` | O | Y: `true`<br>J.dev: `true` | Skip diag aoai. |
-| <!-- parameter yaml:skipDiagContentSafety --><!-- parameter json.dev:skipDiagContentSafety -->`skipDiagContentSafety` | `SKIP_DIAG_CONTENT_SAFETY` | O | Y: `true`<br>J.dev: `true` | Skip diag content safety. |
-| <!-- parameter yaml:skipDiagDocIntelligence --><!-- parameter json.dev:skipDiagDocIntelligence -->`skipDiagDocIntelligence` | `SKIP_DIAG_DOC_INTELLIGENCE` | O | Y: `true`<br>J.dev: `true` | Skip diag doc intelligence. |
-| <!-- parameter yaml:skipDiagSpeech --><!-- parameter json.dev:skipDiagSpeech -->`skipDiagSpeech` | `SKIP_DIAG_SPEECH` | O | Y: `true`<br>J.dev: `true` | Skip diag speech. |
-| <!-- parameter yaml:skipDiagVision --><!-- parameter json.dev:skipDiagVision -->`skipDiagVision` | `SKIP_DIAG_VISION` | O | Y: `true`<br>J.dev: `true` | Skip diag vision. |
+| <!-- parameter yaml:skipDiagAISearch --><!-- parameter json.dev:skipDiagAISearch -->`skipDiagAISearch` | `SKIP_DIAG_AI_SEARCH` | O | Y: `false`<br>J.dev: `false` | Skips creating the AI Search diagnostic setting; by default its logs go to Log Analytics. Set true when an Azure Policy already sends the same logs to the same workspace, which otherwise fails with a 409 conflict. |
+| <!-- parameter yaml:skipDiagAIServices --><!-- parameter json.dev:skipDiagAIServices -->`skipDiagAIServices` | `SKIP_DIAG_AI_SERVICES` | O | Y: `false`<br>J.dev: `false` | Skips creating the AI Services diagnostic setting for a new account when enableAIServices is true. Set true when an Azure Policy already sends the same logs to the same workspace. |
+| <!-- parameter yaml:skipDiagAOAI --><!-- parameter json.dev:skipDiagAOAI -->`skipDiagAOAI` | `SKIP_DIAG_AOAI` | O | Y: `true`<br>J.dev: `true` | Skips the Azure OpenAI diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureOpenAI is true. |
+| <!-- parameter yaml:skipDiagContentSafety --><!-- parameter json.dev:skipDiagContentSafety -->`skipDiagContentSafety` | `SKIP_DIAG_CONTENT_SAFETY` | O | Y: `true`<br>J.dev: `true` | Skips the Content Safety diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableContentSafety is true. |
+| <!-- parameter yaml:skipDiagDocIntelligence --><!-- parameter json.dev:skipDiagDocIntelligence -->`skipDiagDocIntelligence` | `SKIP_DIAG_DOC_INTELLIGENCE` | O | Y: `true`<br>J.dev: `true` | Skips the Document Intelligence diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAIDocIntelligence is true. |
+| <!-- parameter yaml:skipDiagSpeech --><!-- parameter json.dev:skipDiagSpeech -->`skipDiagSpeech` | `SKIP_DIAG_SPEECH` | O | Y: `true`<br>J.dev: `true` | Skips the Speech diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureSpeech is true. |
+| <!-- parameter yaml:skipDiagVision --><!-- parameter json.dev:skipDiagVision -->`skipDiagVision` | `SKIP_DIAG_VISION` | O | Y: `true`<br>J.dev: `true` | Skips the Vision diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureAIVision is true. |
 | <!-- parameter yaml:tag_costcenter --><!-- parameter json.dev:tag_costcenter -->`tag_costcenter` | `CostCenter` (not in .env template), `TAG_COSTCENTER` | O | Y: `"1234"`<br>J.dev: `"1234"` | Project cost center tag keep-as-is: Metadata for per-project cost tracking on resource group level. |
 | <!-- parameter yaml:tag_costceter_common --><!-- parameter json.dev:tag_costceter_common -->`tag_costceter_common` | `TAG_COSTCETER_COMMON` | O | Y: `"9999"`<br>J.dev: `"9999"` | Common cost center tag keep-as-is: Metadata for Resource group cost tracking. |
 | <!-- parameter yaml:tag_repository --><!-- parameter json.dev:tag_repository -->`tag_repository` | `TAG_REPOSITORY` | O | Y: `"aifactory"`<br>J.dev: `"aifactory"` | Repository name tag |
@@ -626,6 +626,10 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:test_admin_bicep_kv_fw --><!-- parameter json.dev:test_admin_bicep_kv_fw -->`test_admin_bicep_kv_fw` | `AIFACTORY_SEEDING_KEYVAULT_NAME` | C | Y: `"<todo>_Name_Test"`<br>J.dev: `"<todo>_Name_Test"` | STAGE seeding KV name mandatory: STAGE seeding KV name ensure: Key Vault name storing secrets mapped to PROJECT_SERVICE_PRINCIPAL_KV_S_NAME_APPID. Required when deploying that environment. |
 | <!-- parameter yaml:test_admin_bicep_kv_fw_rg --><!-- parameter json.dev:test_admin_bicep_kv_fw_rg -->`test_admin_bicep_kv_fw_rg` | `AIFACTORY_SEEDING_KEYVAULT_RG` | C | Y: `"<todo>_ResourceGroup_Test"`<br>J.dev: `"<todo>_ResourceGroup_Test"` | STAGE seeding KV resource group mandatory: STAGE seeding KV resource group ensure: resource group where the STAGE seeding Key Vault resides. Required when deploying that environment. |
 | <!-- parameter yaml:test_sub_id --><!-- parameter json.dev:test_sub_id -->`test_sub_id` | `STAGE_SUBSCRIPTION_ID` | C | Y: `"<todo>_SubID"`<br>J.dev: `"<todo>_SubID"` | STAGE subscription ID recommended: separate subscription from DEV. otherwise: can reuse dev_sub_id. Required when deploying that environment. |
+| <!-- parameter yaml:tfstateContainer --><!-- parameter json.dev:tfstateContainer -->`tfstateContainer` | No verified binding | O | Y: `"tfstate"`<br>J.dev: `"tfstate"` | Terraform state container |
+| <!-- parameter yaml:tfstateResourceGroup --><!-- parameter json.dev:tfstateResourceGroup -->`tfstateResourceGroup` | No verified binding | O | Y: `""`<br>J.dev: `""` | Terraform state resource group (iac=terraform) |
+| <!-- parameter yaml:tfstateStorageAccount --><!-- parameter json.dev:tfstateStorageAccount -->`tfstateStorageAccount` | No verified binding | O | Y: `""`<br>J.dev: `""` | Terraform state storage account (iac=terraform) |
+| <!-- parameter yaml:tfstateSubscriptionId --><!-- parameter json.dev:tfstateSubscriptionId -->`tfstateSubscriptionId` | No verified binding | O | Y: `""`<br>J.dev: `""` | Terraform state subscription keep-as-is: Empty uses the target subscription. |
 | <!-- parameter yaml:useCommonACR --><!-- parameter json.dev:useCommonACR -->`useCommonACR` | `USE_COMMON_ACR_FOR_PROJECTS` | O | Y: `"true"`<br>J.dev: `"true"` | Use shared ACR across projects otherwise: false, each project gets its own ACR (higher cost). |
 | <!-- parameter yaml:useCommonACR_override --><!-- parameter json.dev:useCommonACR_override -->`useCommonACR_override` | `USE_COMMON_ACR_FOR_PROJECTS`, `USE_COMMON_ACR_OVERRIDE` | O | Y: `"true"`<br>J.dev: `"true"` | Use shared ACR override otherwise: false, each project gets its own ACR (higher cost). |
 | <!-- parameter yaml:webAppRuntime --><!-- parameter json.dev:webAppRuntime -->`webAppRuntime` | `WEBAPP_RUNTIME` | O | Y: `"python"`<br>J.dev: `"python"` | Azure Web App runtime otherwise: "dotnet", "node", "java". |
@@ -658,12 +662,14 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:enablePublicAccessWithPerimeter --><!-- parameter json.dev:enablePublicAccessWithPerimeter -->`enablePublicAccessWithPerimeter` | `ENABLE_PUBLIC_ACCESS_WITH_PERIMETER` | O | Y: `"true"`<br>J.dev: `"true"` | Public access with network perimeter recommended: false to enable fully private networking. |
 | <!-- parameter yaml:enablePublicGenAIAccess --><!-- parameter json.dev:enablePublicGenAIAccess -->`enablePublicGenAIAccess` | `ENABLE_PUBLIC_GENAI_ACCESS` | O | Y: `"true"`<br>J.dev: `"true"` | Public GenAI access (control plane) recommended: false to enable fully private networking. |
 | <!-- parameter yaml:kongGatewaySubnetCidr --><!-- parameter json.dev:kongGatewaySubnetCidr -->`kongGatewaySubnetCidr` | `KONG_GATEWAY_SUBNET_CIDR` | C | Y: `""`<br>J.dev: `""` | Dedicated, unused /28 or larger subnet. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
-| <!-- parameter yaml:kongGatewaySubnetName --><!-- parameter json.dev:kongGatewaySubnetName -->`kongGatewaySubnetName` | `KONG_GATEWAY_SUBNET_NAME` | O | Y: `"snet-kong-001"`<br>J.dev: `"snet-kong-001"` | Kong gateway subnet name. |
-| <!-- parameter yaml:kongGatewayVnetName --><!-- parameter json.dev:kongGatewayVnetName -->`kongGatewayVnetName` | `KONG_GATEWAY_VNET_NAME` | C | Y: `""`<br>J.dev: `""` | Kong gateway vnet name. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
-| <!-- parameter yaml:kongGatewayVnetResourceGroup --><!-- parameter json.dev:kongGatewayVnetResourceGroup -->`kongGatewayVnetResourceGroup` | `KONG_GATEWAY_VNET_RESOURCE_GROUP` | C | Y: `""`<br>J.dev: `""` | Kong gateway vnet resource group. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
+| <!-- parameter yaml:kongGatewaySubnetName --><!-- parameter json.dev:kongGatewaySubnetName -->`kongGatewaySubnetName` | `KONG_GATEWAY_SUBNET_NAME` | O | Y: `"snet-kong-001"`<br>J.dev: `"snet-kong-001"` | Names the subnet that the pipeline creates for Kong in the existing VNet. Its range comes from kongGatewaySubnetCidr (/28 or larger). Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
+| <!-- parameter yaml:kongGatewayVnetName --><!-- parameter json.dev:kongGatewayVnetName -->`kongGatewayVnetName` | `KONG_GATEWAY_VNET_NAME` | C | Y: `""`<br>J.dev: `""` | Names the existing VNet where the Kong subnet is created. Required when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
+| <!-- parameter yaml:kongGatewayVnetResourceGroup --><!-- parameter json.dev:kongGatewayVnetResourceGroup -->`kongGatewayVnetResourceGroup` | `KONG_GATEWAY_VNET_RESOURCE_GROUP` | C | Y: `""`<br>J.dev: `""` | Names the resource group of the existing VNet that holds the Kong subnet. Required when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:network_env_dev --><!-- parameter json.dev:network_env_dev -->`network_env_dev` | `DEV_NETWORK_ENV` | O | Y: `"dev-"`<br>J.dev: `"dev-"` | DEV environment prefix for BYO subnets otherwise: set to empty string if not using environment-prefixed naming. |
 | <!-- parameter yaml:network_env_prod --><!-- parameter json.dev:network_env_prod -->`network_env_prod` | `PROD_NETWORK_ENV` | O | Y: `"prd-"`<br>J.dev: `"prd-"` | PROD environment prefix for BYO subnets otherwise: "prod-", "pr-", or empty string. |
 | <!-- parameter yaml:network_env_stage --><!-- parameter json.dev:network_env_stage -->`network_env_stage` | `STAGE_NETWORK_ENV` | O | Y: `"tst2-"`<br>J.dev: `"tst2-"` | STAGE environment prefix for BYO subnets otherwise: "test-", "tst-", or empty string. |
+| <!-- parameter yaml:own_hub_private_dns_resource_group_id --><!-- parameter json.dev:own_hub_private_dns_resource_group_id -->`own_hub_private_dns_resource_group_id` | `OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID` | O | Y: `""`<br>J.dev: `""` | Own access hub: ARM id of the resource group with the bootstrap private DNS zones keep-as-is: Set together with the own-hub VNet id; zone groups use these zones and the scale set VNet is linked to them. |
+| <!-- parameter yaml:own_hub_vnet_id --><!-- parameter json.dev:own_hub_vnet_id -->`own_hub_vnet_id` | `OWN_HUB_VNET_ID` | O | Y: `""`<br>J.dev: `""` | Own access hub: ARM id of the factory own-hub VNet keep-as-is: Set by the config wizard only for an added (non-bootstrap) scale set of a factory with its own access hub; peers this scale set with the hub. |
 | <!-- parameter yaml:privDnsResourceGroup_param --><!-- parameter json.dev:privDnsResourceGroup_param -->`privDnsResourceGroup_param` | `PRIV_DNS_RESOURCE_GROUP_PARAM` | C | Y: `"<todo>_ResourceGroup_name"`<br>J.dev: `"<todo>_ResourceGroup_name"` | Hub DNS resource group mandatory: if centralDnsZoneByPolicyInHub:'true' ensure: Hub connectivity resource group where central private DNS zones are deployed. |
 | <!-- parameter yaml:privDnsSubscription_param --><!-- parameter json.dev:privDnsSubscription_param -->`privDnsSubscription_param` | `PRIV_DNS_SUBSCRIPTION_PARAM` | C | Y: `"<todo>_SubscriptionID"`<br>J.dev: `"<todo>_SubscriptionID"` | Hub DNS subscription ID mandatory: if centralDnsZoneByPolicyInHub:'true' ensure: Hub connectivity subscription ID where central private DNS zones are deployed. |
 | <!-- parameter yaml:prod_cidr_range --><!-- parameter json.dev:prod_cidr_range -->`prod_cidr_range` | `PROD_CIDR_RANGE` | M | Y: `"128"`<br>J.dev: `"128"` | PROD network-aligned XX value mandatory: PROD network-aligned XX value keep-as-is: VNet 172.16.128.0/18. |
@@ -679,7 +685,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:subnetProjAKS2 --><!-- parameter json.dev:subnetProjAKS2 -->`subnetProjAKS2` | `SUBNET_PROJ_AKS2` | C | Y: `"snt-<network_env>prj<xxx>-aks2"`<br>J.dev: `"snt-<network_env>prj<xxx>-aks2"` | BYO project secondary AKS subnet mandatory: if BYO_subnets:'true' ensure: subnet exists. |
 | <!-- parameter yaml:subnetProjDatabricksPrivate --><!-- parameter json.dev:subnetProjDatabricksPrivate -->`subnetProjDatabricksPrivate` | `SUBNET_PROJ_DATABRICKS_PRIVATE`, `SUBNET_PROJ_DBX_PRIVATE` (not in .env template) | C | Y: `"snt-prj<xxx>-dbxpriv"`<br>J.dev: `"snt-prj<xxx>-dbxpriv"` | BYO Databricks private subnet mandatory: if BYO_subnets:'true' and enableDatabricks:'true'. |
 | <!-- parameter yaml:subnetProjDatabricksPublic --><!-- parameter json.dev:subnetProjDatabricksPublic -->`subnetProjDatabricksPublic` | `SUBNET_PROJ_DATABRICKS_PUBLIC`, `SUBNET_PROJ_DBX_PUBLIC` (not in .env template) | C | Y: `"snt-prj001-dbxpub"`<br>J.dev: `"snt-prj001-dbxpub"` | BYO Databricks public subnet mandatory: if BYO_subnets:'true' and enableDatabricks:'true'. |
-| <!-- parameter yaml:subnetProjGenAI --><!-- parameter json.dev:subnetProjGenAI -->`subnetProjGenAI` | `SUBNET_PROJ_GENAI` | C | Y: `"snt-dev-prj<xxx>-genai"`<br>J.dev: `"snt-dev-prj<xxx>-genai"` | BYO project GenAI subnet name mandatory: if BYO_subnets:'true' ensure: subnet exists. |
+| <!-- parameter yaml:subnetProjGenAI --><!-- parameter json.dev:subnetProjGenAI -->`subnetProjGenAI` | `SUBNET_PROJ_GENAI` | C | Y: `"snt-dev-prj<xxx>-genai"`<br>J.dev: `"snt-dev-prj<xxx>-genai"` | Name of the existing subnet of the project for its AI services. Required when BYO_subnets is true; the subnet must exist. |
 | <!-- parameter yaml:subnetProjLogicapp --><!-- parameter json.dev:subnetProjLogicapp -->`subnetProjLogicapp` | `SUBNET_PROJ_LOGICAPP` | C | Y: `""`<br>J.dev: `""` | BYO dedicated Logic Apps Standard outbound subnet name or full ARM ID mandatory: if BYO_subnets:'true', enableLogicApps:'true', logicAppType:'Standard', byoASEv3:'false' and enablePublicAccessWithPerimeter:'false'. Existing /26 or larger in the configured VNet, delegated only to Microsoft.Web/serverFarms; supports |
 | <!-- parameter yaml:subnetProjWebapp --><!-- parameter json.dev:subnetProjWebapp -->`subnetProjWebapp` | `SUBNET_PROJ_WEBAPP` | C | Y: `"snt-prj<xxx>-webapp"`<br>J.dev: `"snt-prj<xxx>-webapp"` | App Service/Function VNet integration subnet (delegated to Microsoft.Web/serverFarms) mandatory: if BYO_subnets:'true' AND (enableWebApp:'true' OR enableFunction:'true') ensure: subnet exists. |
 | <!-- parameter yaml:test_cidr_range --><!-- parameter json.dev:test_cidr_range -->`test_cidr_range` | `STAGE_CIDR_RANGE` | M | Y: `"64"`<br>J.dev: `"64"` | STAGE network-aligned XX value mandatory: STAGE network-aligned XX value keep-as-is: VNet 172.16.64.0/18. |
@@ -707,9 +713,9 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:debug_disable_68_integration --><!-- parameter json.dev:debug_disable_68_integration -->`debug_disable_68_integration` | `DEBUG_DISABLE_68_INTEGRATION` | O | Y: `"false"`<br>J.dev: `"false"` | Skip integration step otherwise: true, skip: Logic Apps, Event Hubs. |
 | <!-- parameter yaml:debug_disable_69_aifoundry_2025 --><!-- parameter json.dev:debug_disable_69_aifoundry_2025 -->`debug_disable_69_aifoundry_2025` | `DEBUG_DISABLE_69_AIFOUNDRY_2025` | O | Y: `"false"`<br>J.dev: `"false"` | Skip AI Foundry V2 step otherwise: true, skip: AI Foundry V2 including RBAC and default project. |
 | <!-- parameter yaml:debug_disable_validation_tasks --><!-- parameter json.dev:debug_disable_validation_tasks -->`debug_disable_validation_tasks` | `DEBUG_DISABLE_VALIDATION_TASKS` | O | Y: `"false"`<br>J.dev: `"false"` | Disable validation tasks otherwise: true, skip subnet validation, submodule check, DNS zones check to speed up re-runs. |
-| <!-- parameter yaml:deleteAllForProject --><!-- parameter json.dev:deleteAllForProject -->`deleteAllForProject` | `DELETE_ALL_FOR_PROJECT` | O | Y: `"false"`<br>J.dev: `"false"` | Destructive whole-project selection for the supported pipeline path. Review scope and shared dependencies; not a general bypass for blocked registered deletion. |
-| <!-- parameter yaml:deleteAllServicesForProject --><!-- parameter json.dev:deleteAllServicesForProject -->`deleteAllServicesForProject` | `DELETE_ALL_SERVICES_FOR_PROJECT` | O | Y: `"false"`<br>J.dev: `"false"` | Destructive project-service selection for a supported deletion run; review exact resources, dependencies and retention before execution. |
-| <!-- parameter yaml:deleteKeyvaultAlso --><!-- parameter json.dev:deleteKeyvaultAlso -->`deleteKeyvaultAlso` | `DELETE_KEYVAULT_ALSO` | O | Y: `"false"`<br>J.dev: `"false"` | Include Key Vault only in the applicable reviewed deletion path. Not purge permission; Azure retention and other resource-group controls still apply. |
+| <!-- parameter yaml:deleteAllForProject --><!-- parameter json.dev:deleteAllForProject -->`deleteAllForProject` | `DELETE_ALL_FOR_PROJECT` | O | Y: `"false"`<br>J.dev: `"false"` | true deletes everything in the project resource group, the resource group itself, and the subnets and network security groups of the project in the common resource group. Review the project and the environment first. |
+| <!-- parameter yaml:deleteAllServicesForProject --><!-- parameter json.dev:deleteAllServicesForProject -->`deleteAllServicesForProject` | `DELETE_ALL_SERVICES_FOR_PROJECT` | O | Y: `"false"`<br>J.dev: `"false"` | true deletes all services in the project resource group in the next project pipeline run, then ends the run. Key Vault stays unless deleteKeyvaultAlso is true. Review the project and the environment first. |
+| <!-- parameter yaml:deleteKeyvaultAlso --><!-- parameter json.dev:deleteKeyvaultAlso -->`deleteKeyvaultAlso` | `DELETE_KEYVAULT_ALSO` | O | Y: `"false"`<br>J.dev: `"false"` | With deleteAllServicesForProject, true also deletes the Key Vault of the project. Review the secrets and keys it holds first. The soft delete of Azure Key Vault still applies. |
 | <!-- parameter yaml:diagnosticSettingLevel --><!-- parameter json.dev:diagnosticSettingLevel -->`diagnosticSettingLevel` | `DIAGNOSTIC_SETTING_LEVEL` | O | Y: `"gold"`<br>J.dev: `"gold"` | Diagnostics level otherwise: silver or bronze for less verbose (lower cost) logging. |
 | <!-- parameter yaml:maxRetryAttempts --><!-- parameter json.dev:maxRetryAttempts -->`maxRetryAttempts` | `MAX_RETRY_ATTEMPTS` | O | Y: `"2"`<br>J.dev: `"2"` | Max total retry attempts keep-as-is: Total attempts (1 original + N retries). Valid values: 1, 2, or 3. |
 | <!-- parameter yaml:policyExemptionAssignmentIds --><!-- parameter json.dev:policyExemptionAssignmentIds -->`policyExemptionAssignmentIds` | `POLICY_EXEMPTION_ASSIGNMENT_IDS` | O | Y: `"[]"`<br>J.dev: `"[]"` | JSON array of policy assignment IDs (deployIfNotExists or auditIfNotExists) to exempt on the VNet RG otherwise: e.g. '["/subscriptions/ |
@@ -740,11 +746,11 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:aksOutboundType --><!-- parameter json.dev:aksOutboundType -->`aksOutboundType` | `AKS_OUTBOUND_TYPE` | O | Y: `"loadBalancer"`<br>J.dev: `"loadBalancer"` | AKS outbound traffic type otherwise: userDefinedRouting, if you have Azure Firewall and UDR configured. |
 | <!-- parameter yaml:aksPrivateDNSZone --><!-- parameter json.dev:aksPrivateDNSZone -->`aksPrivateDNSZone` | `AKS_PRIVATE_DNS_ZONE` | O | Y: `"system"`<br>J.dev: `"system"` | AKS private DNS zone otherwise: "none" or full resource ID of a private DNS zone. |
 | <!-- parameter yaml:aksSkuName --><!-- parameter json.dev:aksSkuName -->`aksSkuName` | `AKS_SKU_NAME` | O | Y: `"Base"`<br>J.dev: `"Base"` | AKS SKU name otherwise: "Standard" for production workloads. |
-| <!-- parameter yaml:aksSkuTier --><!-- parameter json.dev:aksSkuTier -->`aksSkuTier` | `AKS_SKU_TIER` | O | Y: `"Standard"`<br>J.dev: `"Standard"` | Aks sku tier. |
+| <!-- parameter yaml:aksSkuTier --><!-- parameter json.dev:aksSkuTier -->`aksSkuTier` | `AKS_SKU_TIER` | O | Y: `"Standard"`<br>J.dev: `"Standard"` | Sets the AKS pricing tier (Free, Standard or Premium) for the project's AKS clusters, including AKS for Azure ML. skuTierAksDev and skuTierAksStageProd replace it for their environment when set. |
 | <!-- parameter yaml:skuAISearchDev --><!-- parameter json.dev:skuAISearchDev -->`skuAISearchDev` | `ADMIN_AISEARCH_TIER`, `SKU_AISEARCH_DEV` | O | Y: `"basic"`<br>J.dev: `"basic"` | AI Search SKU Dev ['free','basic','standard','standard2','standard3','storage_optimized_l1','storage_optimized_l2'] ('free' not allowed with private endpoints) |
-| <!-- parameter yaml:skuAISearchDevArray --><!-- parameter json.dev:skuAISearchDevArray -->`skuAISearchDevArray` | `SKU_AI_SEARCH_DEV_ARRAY` | O | Y: `"[\"basic\",\"standard\",\"standard2\"]"`<br>J.dev: `["basic","standard","standard2"]` | Sku aisearch dev array. |
+| <!-- parameter yaml:skuAISearchDevArray --><!-- parameter json.dev:skuAISearchDevArray -->`skuAISearchDevArray` | `SKU_AI_SEARCH_DEV_ARRAY` | O | Y: `"[\"basic\",\"standard\",\"standard2\"]"`<br>J.dev: `["basic","standard","standard2"]` | Sets the ordered fallback AI Search SKUs for Dev, as a JSON array of 1 to 3 SKUs. An older spelling of skuArrayAISearchDev. Used when aisearchRetryCapcityArray is true. |
 | <!-- parameter yaml:skuAISearchStageProd --><!-- parameter json.dev:skuAISearchStageProd -->`skuAISearchStageProd` | `ADMIN_AISEARCH_TIER`, `SKU_AISEARCH_STAGEPROD` | O | Y: `"standard"`<br>J.dev: `"standard"` | AI Search SKU Stage/Prod |
-| <!-- parameter yaml:skuAISearchStageProdArray --><!-- parameter json.dev:skuAISearchStageProdArray -->`skuAISearchStageProdArray` | `SKU_AI_SEARCH_STAGE_PROD_ARRAY` | O | Y: `"[\"basic\",\"standard\",\"standard2\"]"`<br>J.dev: `["basic","standard","standard2"]` | Sku aisearch stage prod array. |
+| <!-- parameter yaml:skuAISearchStageProdArray --><!-- parameter json.dev:skuAISearchStageProdArray -->`skuAISearchStageProdArray` | `SKU_AI_SEARCH_STAGE_PROD_ARRAY` | O | Y: `"[\"basic\",\"standard\",\"standard2\"]"`<br>J.dev: `["basic","standard","standard2"]` | Sets the ordered fallback AI Search SKUs for Stage and Prod, as a JSON array of 1 to 3 SKUs. An older spelling of skuArrayAISearchStageProd. Used when aisearchRetryCapcityArray is true. |
 | <!-- parameter yaml:skuAIServicesDev --><!-- parameter json.dev:skuAIServicesDev -->`skuAIServicesDev` | `SKU_AISERVICES_DEV` | O | Y: `"S0"`<br>J.dev: `"S0"` | Azure AI Services (multi-service account) SKU Dev |
 | <!-- parameter yaml:skuAIServicesStageProd --><!-- parameter json.dev:skuAIServicesStageProd -->`skuAIServicesStageProd` | `SKU_AISERVICES_STAGEPROD` | O | Y: `"S0"`<br>J.dev: `"S0"` | Azure AI Services (multi-service account) SKU Stage/Prod |
 | <!-- parameter yaml:skuAksDev --><!-- parameter json.dev:skuAksDev -->`skuAksDev` | `SKU_AKS_DEV` | O | Y: `"Standard_D4s_v5"`<br>J.dev: `"Standard_D4s_v5"` | AKS dev node VM size keep-as-is: empty=template default Standard_B4ms. |
@@ -782,6 +788,8 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:skuPostgreSQLDev --><!-- parameter json.dev:skuPostgreSQLDev -->`skuPostgreSQLDev` | `SKU_POSTGRESQL_DEV` | O | Y: `"Standard_B1ms"`<br>J.dev: `"Standard_B1ms"` | PostgreSQL compute SKU Dev |
 | <!-- parameter yaml:skuPostgreSQLStageProd --><!-- parameter json.dev:skuPostgreSQLStageProd -->`skuPostgreSQLStageProd` | `SKU_POSTGRESQL_STAGEPROD` | O | Y: `"Standard_B1ms"`<br>J.dev: `"Standard_B1ms"` | PostgreSQL compute SKU Stage/Prod |
 | <!-- parameter yaml:skuRedisDev --><!-- parameter json.dev:skuRedisDev -->`skuRedisDev` | `SKU_REDIS_DEV` | O | Y: `"Standard"`<br>J.dev: `"Standard"` | Redis SKU Dev ['Basic','Standard','Premium'] |
+| <!-- parameter yaml:skuRedisManagedDev --><!-- parameter json.dev:skuRedisManagedDev -->`skuRedisManagedDev` | `SKU_REDIS_MANAGED_DEV` | O | Y: `"Balanced_B1"`<br>J.dev: `"Balanced_B1"` | Balanced_B0&#124;Balanced_B1&#124;Balanced_B5&#124;Balanced_B10 |
+| <!-- parameter yaml:skuRedisManagedStageProd --><!-- parameter json.dev:skuRedisManagedStageProd -->`skuRedisManagedStageProd` | `SKU_REDIS_MANAGED_STAGEPROD` | O | Y: `"Balanced_B5"`<br>J.dev: `"Balanced_B5"` | Selects the Azure Managed Redis SKU for Stage and Prod: Balanced_B0, Balanced_B1, Balanced_B5 or Balanced_B10. Used only when enableRedisManaged is true. |
 | <!-- parameter yaml:skuRedisStageProd --><!-- parameter json.dev:skuRedisStageProd -->`skuRedisStageProd` | `SKU_REDIS_STAGEPROD` | O | Y: `"Standard"`<br>J.dev: `"Standard"` | Redis SKU Stage/Prod |
 | <!-- parameter yaml:skuSQLDatabaseDev --><!-- parameter json.dev:skuSQLDatabaseDev -->`skuSQLDatabaseDev` | `SKU_SQLDATABASE_DEV` | O | Y: `"S0"`<br>J.dev: `"S0"` | Azure SQL DB (DTU model) SKU Dev |
 | <!-- parameter yaml:skuSQLDatabaseStageProd --><!-- parameter json.dev:skuSQLDatabaseStageProd -->`skuSQLDatabaseStageProd` | `SKU_SQLDATABASE_STAGEPROD` | O | Y: `"S0"`<br>J.dev: `"S0"` | Azure SQL DB (DTU model) SKU Stage/Prod |
@@ -827,13 +835,13 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:disableLocalAuth --><!-- parameter json.dev:disableLocalAuth -->`disableLocalAuth` | `DISABLE_LOCAL_AUTH` | O | Y: `"true"`<br>J.dev: `"true"` | Disable local API key ("admin account") auth on Cognitive/AI Services & Foundry, AAD-only recommended: true, disables key auth (many orgs forbid keys). otherwise: false, allow local API keys. |
 | <!-- parameter yaml:disableRBACAdminOnRGForUsers --><!-- parameter json.dev:disableRBACAdminOnRGForUsers -->`disableRBACAdminOnRGForUsers` | `DISABLE_RBAC_ADMIN_ON_RG_FORUSERS`, `DISABLE_RBAC_ADMIN_ON_RG_FOR_USERS` (not in .env template) | O | Y: `"true"`<br>J.dev: `"true"` | Disable RBAC Admin on RG for project users recommended: true, restricts users from assigning RBAC at resource group scope. |
 | <!-- parameter yaml:groups_coreteam_members --><!-- parameter json.dev:groups_coreteam_members -->`groups_coreteam_members` | `GROUPS_CORETEAM_MEMBERS` | C | Y: `"<aif001sdc_coreteam_admin_p080>,<aif001sdc_coreteam_dataops_p081>,<aif001sdc_coreteam_dataops_fabric_p082>"`<br>J.dev: `"<aif001sdc_coreteam_admin_p080>,<aif001sdc_coreteam_dataops_p081>,<aif001sdc_coreteam_dataops_fabric_p082>"` | Core team AD group ObjectIDs mandatory: if use_ad_groups:'true' |
-| <!-- parameter yaml:groups_project_members_esml --><!-- parameter json.dev:groups_project_members_esml -->`groups_project_members_esml` | `GROUPS_PROJECT_MEMBERS_ESML` | C | Y: `"<aif001sdc_prj001_team_lead_p001>,<aif001sdc_prj001_team_member_ds_p002>,<aif001sdc_prj001_team_member_fend_p003>"`<br>J.dev: `"<aif001sdc_prj001_team_lead_p001>,<aif001sdc_prj001_team_member_ds_p002>,<aif001sdc_prj001_team_member_fend_p003>"` | ESML project team AD group ObjectIDs mandatory: if use_ad_groups:'true' |
-| <!-- parameter yaml:groups_project_members_genai_1 --><!-- parameter json.dev:groups_project_members_genai_1 -->`groups_project_members_genai_1` | `GROUPS_PROJECT_MEMBERS_GENAI_1` | C | Y: `"<aif001sdc_prj002_team_lead_p011>,<aif001sdc_prj002_genai_team_member_aifoundry_p012>,<aif002sdc_prj001_genai_team_member_agentic_p013>,<aif001sdc_prj001_genai_team_member_dataops_p014>,<aif001sdc_prj001_team_member_fend_p015>"`<br>J.dev: `"<aif001sdc_prj002_team_lead_p011>,<aif001sdc_prj002_genai_team_member_aifoundry_p012>,<aif002sdc_prj001_genai_team_member_agentic_p013>,<aif001sdc_prj001_genai_team_member_dataops_p014>,<aif001sdc_prj001_team_member_fend_p015>"` | GenAI-1 project team AD group ObjectIDs mandatory: if use_ad_groups:'true' |
+| <!-- parameter yaml:groups_project_members_esml --><!-- parameter json.dev:groups_project_members_esml -->`groups_project_members_esml` | `GROUPS_PROJECT_MEMBERS_ESML` | C | Y: `"<aif001sdc_prj001_team_lead_p001>,<aif001sdc_prj001_team_member_ds_p002>,<aif001sdc_prj001_team_member_fend_p003>"`<br>J.dev: `"<aif001sdc_prj001_team_lead_p001>,<aif001sdc_prj001_team_member_ds_p002>,<aif001sdc_prj001_team_member_fend_p003>"` | Entra ID group object IDs of the project team, comma-separated, in the order of the personas in personas_project_esml. Used when use_ad_groups is true and admin_projectType is esml, an older project type. |
+| <!-- parameter yaml:groups_project_members_genai_1 --><!-- parameter json.dev:groups_project_members_genai_1 -->`groups_project_members_genai_1` | `GROUPS_PROJECT_MEMBERS_GENAI_1` | C | Y: `"<aif001sdc_prj002_team_lead_p011>,<aif001sdc_prj002_genai_team_member_aifoundry_p012>,<aif002sdc_prj001_genai_team_member_agentic_p013>,<aif001sdc_prj001_genai_team_member_dataops_p014>,<aif001sdc_prj001_team_member_fend_p015>"`<br>J.dev: `"<aif001sdc_prj002_team_lead_p011>,<aif001sdc_prj002_genai_team_member_aifoundry_p012>,<aif002sdc_prj001_genai_team_member_agentic_p013>,<aif001sdc_prj001_genai_team_member_dataops_p014>,<aif001sdc_prj001_team_member_fend_p015>"` | Entra ID group object IDs of the project team, comma-separated, in the order of the personas in personas_project_genai_1. Used when use_ad_groups is true. |
 | <!-- parameter yaml:inputCommonSPIDKey --><!-- parameter json.dev:inputCommonSPIDKey -->`inputCommonSPIDKey` | `INPUT_COMMON_SPID_KEY` | C | Y: `"<optional>esml-common-sp-id"`<br>J.dev: `"<optional>esml-common-sp-id"` | Seeding KV secret name for common SP App ID ensure: name matches the secret in your Seeding Keyvault. Secret-name reference for the selected service-principal/seeding path; not a credential value. |
 | <!-- parameter yaml:inputCommonSPSecretKey --><!-- parameter json.dev:inputCommonSPSecretKey -->`inputCommonSPSecretKey` | `INPUT_COMMON_SP_SECRET_KEY` | C | Y: `"<optional>esml-common-sp-secret"`<br>J.dev: `"<optional>esml-common-sp-secret"` | Seeding KV secret name for common SP secret ensure: name matches the secret in your Seeding Keyvault. Secret-name reference for the selected service-principal/seeding path; not a credential value. |
 | <!-- parameter yaml:personas_core_team --><!-- parameter json.dev:personas_core_team -->`personas_core_team` | `PERSONAS_CORE_TEAM` | O | Y: `"p080_coreteam_it_admin,coreteam_dataops,p081_coreteam_dataops_fabric, p103_coreteam_team_process_ops"`<br>J.dev: `"p080_coreteam_it_admin,coreteam_dataops,p081_coreteam_dataops_fabric, p103_coreteam_team_process_ops"` | Core team personas keep-as-is: Mapped to group_coreteam_members. |
-| <!-- parameter yaml:personas_project_esml --><!-- parameter json.dev:personas_project_esml -->`personas_project_esml` | `PERSONAS_PROJECT_ESML` | O | Y: `"p001_esml_team_lead,p002_esml_team_member_datascientist,p003_esml_team_member_front_end,p101_esml_team_process_ops"`<br>J.dev: `"p001_esml_team_lead,p002_esml_team_member_datascientist,p003_esml_team_member_front_end,p101_esml_team_process_ops"` | ESML project personas keep-as-is: Mapped to groups_project_members_esml and PROJECT_TYPE=esml. |
-| <!-- parameter yaml:personas_project_genai_1 --><!-- parameter json.dev:personas_project_genai_1 -->`personas_project_genai_1` | `PERSONAS_PROJECT_GENAI_1` | O | Y: `"p011_genai_team_lead,p012_genai_team_member_aifoundry,p013_genai_team_member_agentic,p014_genai_team_member_dataops,p015_genai_team_member_frontend,p102_esml_team_process_ops"`<br>J.dev: `"p011_genai_team_lead,p012_genai_team_member_aifoundry,p013_genai_team_member_agentic,p014_genai_team_member_dataops,p015_genai_team_member_frontend,p102_esml_team_process_ops"` | GenAI-1 project personas keep-as-is: Mapped to groups_project_members_genai_1 and PROJECT_TYPE=genai-1. |
+| <!-- parameter yaml:personas_project_esml --><!-- parameter json.dev:personas_project_esml -->`personas_project_esml` | `PERSONAS_PROJECT_ESML` | O | Y: `"p001_esml_team_lead,p002_esml_team_member_datascientist,p003_esml_team_member_front_end,p101_esml_team_process_ops"`<br>J.dev: `"p001_esml_team_lead,p002_esml_team_member_datascientist,p003_esml_team_member_front_end,p101_esml_team_process_ops"` | Persona names of the project team, in the order of the groups in groups_project_members_esml. Keep as is. Used when admin_projectType is esml. |
+| <!-- parameter yaml:personas_project_genai_1 --><!-- parameter json.dev:personas_project_genai_1 -->`personas_project_genai_1` | `PERSONAS_PROJECT_GENAI_1` | O | Y: `"p011_genai_team_lead,p012_genai_team_member_aifoundry,p013_genai_team_member_agentic,p014_genai_team_member_dataops,p015_genai_team_member_frontend,p102_esml_team_process_ops"`<br>J.dev: `"p011_genai_team_lead,p012_genai_team_member_aifoundry,p013_genai_team_member_agentic,p014_genai_team_member_dataops,p015_genai_team_member_frontend,p102_esml_team_process_ops"` | Persona names of the project team, in the order of the groups in groups_project_members_genai_1. Keep as is. |
 | <!-- parameter yaml:prod_seeding_kv_service_connection --><!-- parameter json.dev:prod_seeding_kv_service_connection -->`prod_seeding_kv_service_connection` | No verified binding | C | Y: `"<todo>_ado_service_connection"`<br>J.dev: `"<todo>_ado_service_connection"` | ADO service connection for PROD seeding KV mandatory: ADO service connection for PROD seeding KV ensure: name matches your service connection for the PROD seeding KV subscription. otherwise: can be same as prod_service_connection. Required when deploying that environment. |
 | <!-- parameter yaml:prod_service_connection --><!-- parameter json.dev:prod_service_connection -->`prod_service_connection` | No verified binding | C | Y: `"<todo>_ado_service_connection"`<br>J.dev: `"<todo>_ado_service_connection"` | ADO service connection for PROD mandatory: ADO service connection for PROD ensure: name matches your Azure DevOps service connection for the PROD subscription. Required when deploying that environment. |
 | <!-- parameter yaml:project_service_principal_AppID_seeding_kv_name --><!-- parameter json.dev:project_service_principal_AppID_seeding_kv_name -->`project_service_principal_AppID_seeding_kv_name` | `PROJECT_SERVICE_PRINCIPAL_KV_S_NAME_APPID` | C | Y: `"<optional>esml-project001-sp-id"`<br>J.dev: `"<optional>esml-project001-sp-id"` | Project SP App ID secret name in seeding KV ensure: name matches the secret in your Seeding Keyvault. Secret-name reference for the selected service-principal/seeding path; not a credential value. |
@@ -845,7 +853,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:test_seeding_kv_service_connection --><!-- parameter json.dev:test_seeding_kv_service_connection -->`test_seeding_kv_service_connection` | No verified binding | C | Y: `"<todo>_ado_service_connection"`<br>J.dev: `"<todo>_ado_service_connection"` | ADO service connection for STAGE seeding KV mandatory: ADO service connection for STAGE seeding KV ensure: name matches your service connection for the STAGE seeding KV subscription. otherwise: can be same as test_service_connection. Required when deploying that environment. |
 | <!-- parameter yaml:test_service_connection --><!-- parameter json.dev:test_service_connection -->`test_service_connection` | No verified binding | C | Y: `"<todo>_ado_service_connection"`<br>J.dev: `"<todo>_ado_service_connection"` | ADO service connection for STAGE mandatory: ADO service connection for STAGE ensure: name matches your Azure DevOps service connection for the STAGE subscription. Required when deploying that environment. |
 | <!-- parameter yaml:updateKeyvaultRbac --><!-- parameter json.dev:updateKeyvaultRbac -->`updateKeyvaultRbac` | `UPDATE_KEYVAULT_RBAC` | O | Y: `"false"`<br>J.dev: `"false"` | Update Key Vault RBAC otherwise: true, re-run to update RBAC properties. |
-| <!-- parameter yaml:updateRbac --><!-- parameter json.dev:updateRbac -->`updateRbac` | `UPDATE_RBAC` | O | Y: `false`<br>J.dev: `false` | Update rbac. |
+| <!-- parameter yaml:updateRbac --><!-- parameter json.dev:updateRbac -->`updateRbac` | `UPDATE_RBAC` | O | Y: `false`<br>J.dev: `false` | Set true to skip the role assignments for users, groups and service principals on the project storage accounts and resource group in the RBAC step. The default, false, makes those assignments. |
 | <!-- parameter yaml:use_ad_groups --><!-- parameter json.dev:use_ad_groups -->`use_ad_groups` | `USE_AD_GROUPS` | O | Y: `"true"`<br>J.dev: `"true"` | Use AD groups for project members otherwise: false, use individual ObjectIDs and simple mode Personas. |
 
 ### Models and deployments
@@ -871,7 +879,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 
 ## GitHub Actions .env reference
 
-Every unique assignment is included, including orchestrator-only and compatibility names. Values are decoded literals, not expansions; these are template values, not necessarily the workflow's effective fallback. **No verified counterpart** means no mapping was found in the inspected shared bindings, not proof that a setting is unused.
+Every unique assignment is included, including orchestrator-only and compatibility names. Values are decoded literals, not expansions; these are template values, not necessarily the workflow's effective fallback. **No verified counterpart** means that no mapping was found in the shared bindings. The setting can still be read somewhere else.
 
 ### GHA: Factory, project, naming and orchestration
 
@@ -890,7 +898,9 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:AIFACTORY_AGENT_CONFIG_FILE -->`AIFACTORY_AGENT_CONFIG_FILE` | `aifactoryAgentConfigFile` | O | `""` | aifactoryAgentConfigFile: your own AI Factory Agent configuration (JSON, relative to the repository root, e.g. aifactory/agent/project001-dev.json) merged over the generated one keep-as-is: Tunes voice (realtime mode, languages), grants, costs and limits; never scopes, azure, location or the Entra client. Required to let the pipeline manage an app first deployed with 40-aifactory-agent/deploy.py. Only read when ENABLE_AI_FACTORY_AGENT_LIVE_VOICE:'true'. |
 | <!-- parameter env:AIFACTORY_AGENT_CONTAINER_APPS_ENVIRONMENT -->`AIFACTORY_AGENT_CONTAINER_APPS_ENVIRONMENT` | `aifactoryAgentContainerAppsEnvironment` | O | `""` | Name of the internal project Container Apps environment hosting the agent chat keep-as-is: Empty selects the single environment in the project resource group. |
 | <!-- parameter env:AIFACTORY_AGENT_ENTRA_APP_ID -->`AIFACTORY_AGENT_ENTRA_APP_ID` | `aifactoryAgentEntraAppId` | C | `""` | Client ID (GUID) of the dedicated Entra single-page-app registration used for sign-in to the agent chat mandatory: if ENABLE_AI_FACTORY_AGENT_LIVE_VOICE:'true'. Created once by an Entra admin with python -m aifactory_agent.browser_auth (SPA redirect URI = the application's HTTPS root, delegated scope access_as_user). Pipelines never write Microsoft Graph. |
+| <!-- parameter env:AIFACTORY_AGENT_FACTORY_ID -->`AIFACTORY_AGENT_FACTORY_ID` | `aifactoryAgentFactoryId` | O | `""` | aifactoryAgentFactoryId: registered AI Factory catalog factory id stamped on the agent chat usage events (aifactory.chat) for My Project Usage & outcomes keep-as-is: Set together with AIFACTORY_AGENT_SCALE_SET_ID (azurefactory catalog). Empty sends no usage events: dimensions are never guessed. Only read when ENABLE_AI_FACTORY_AGENT_LIVE_VOICE:'true'. |
 | <!-- parameter env:AIFACTORY_AGENT_READER_OBJECT_IDS -->`AIFACTORY_AGENT_READER_OBJECT_IDS` | `aifactoryAgentReaderObjectIds` | C | `""` | Comma-separated Entra object IDs (GUIDs) granted read-only chat access (knowledge.read, factory.read) in this project's Dev mandatory: if ENABLE_AI_FACTORY_AGENT_LIVE_VOICE:'true'. Write, delete and cost permissions are never granted by the pipeline. |
+| <!-- parameter env:AIFACTORY_AGENT_SCALE_SET_ID -->`AIFACTORY_AGENT_SCALE_SET_ID` | `aifactoryAgentScaleSetId` | O | `""` | aifactoryAgentScaleSetId: registered AI Factory catalog scale set id stamped on the agent chat usage events (aifactory.chat) for My Project Usage & outcomes keep-as-is: Set together with AIFACTORY_AGENT_FACTORY_ID. Empty sends no usage events. Only read when ENABLE_AI_FACTORY_AGENT_LIVE_VOICE:'true'. |
 | <!-- parameter env:AIFACTORY_AGENT_VOICE_LANGUAGES -->`AIFACTORY_AGENT_VOICE_LANGUAGES` | `aifactoryAgentVoiceLanguages` | O | `""` | Comma-separated speech input languages (BCP-47) for live voice keep-as-is: Empty uses en-US. Swedish needs an explicit entry such as sv-SE,en-US. Only read when ENABLE_AI_FACTORY_AGENT_LIVE_VOICE:'true'. |
 | <!-- parameter env:AIFACTORY_AGENT_VOICE_NAME -->`AIFACTORY_AGENT_VOICE_NAME` | `aifactoryAgentVoiceName` | O | `""` | Azure Speech voice used for spoken answers keep-as-is: Empty uses en-US-Ava:DragonHDLatestNeural. Only read when ENABLE_AI_FACTORY_AGENT_LIVE_VOICE:'true'. |
 | <!-- parameter env:AIFACTORY_BRANCH_CHOSEN -->`AIFACTORY_BRANCH_CHOSEN` | `aifactory_branch_chosen` | O | `"release/v1.24"` | Submodule release branch |
@@ -928,11 +938,13 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:BASTION_CUSTOM_NAME -->`BASTION_CUSTOM_NAME` | `bastion_custom_name` | O | `""` | Bastion name override for common RG RBAC keep-as-is: Empty uses the standard Bastion naming convention. |
 | <!-- parameter env:BASTION_SUBSCRIPTION_RESOURCE_GROUP -->`BASTION_SUBSCRIPTION_RESOURCE_GROUP` | `bastion_subscription_resource_group` | O | `""` | Bastion resource group override for common RG RBAC keep-as-is: Empty uses the common resource group. |
 | <!-- parameter env:BING_CUSTOM_SEARCH_SKU -->`BING_CUSTOM_SEARCH_SKU` | `bingCustomSearchSku` | O | `"G2"` | Bing Custom Search SKU |
+| <!-- parameter env:CLUSTERING_POLICY_REDIS_MANAGED -->`CLUSTERING_POLICY_REDIS_MANAGED` | `clusteringPolicyRedisManaged` | O | `"OSSCluster"` | Clustering policy redis managed. |
 | <!-- parameter env:COMMON_RESOURCE_GROUP_PARAM -->`COMMON_RESOURCE_GROUP_PARAM` | `commonResourceGroup_param` | O | `""` | BYO common resource group name otherwise: provide a custom name for the common resource group. |
 | <!-- parameter env:CONTAINER_APPS_RETRY_CAPACITY_ARRAY -->`CONTAINER_APPS_RETRY_CAPACITY_ARRAY` | `containerAppsRetryCapacityArray` | O | `"true"` | Retry only Container Apps capacity errors, waiting 240 seconds before attempts 2 and 3. |
 | <!-- parameter env:COSMOS_KIND -->`COSMOS_KIND` | `cosmosKind` | O | `"GlobalDocumentDB"` | Cosmos DB kind otherwise: MongoDB. |
 | <!-- parameter env:DATALAKE_NAME_PARAM -->`DATALAKE_NAME_PARAM` | `datalakeName_param` | O | `""` | BYO data lake storage account name otherwise: provide a custom storage account name. |
 | <!-- parameter env:DEV_SUBSCRIPTION_ID -->`DEV_SUBSCRIPTION_ID` | `dev_sub_id` | M | `"<todo>"` | DEV subscription ID mandatory: DEV subscription ID |
+| <!-- parameter env:EVICTION_POLICY_REDIS_MANAGED -->`EVICTION_POLICY_REDIS_MANAGED` | `evictionPolicyRedisManaged` | O | `"NoEviction"` | Eviction policy redis managed. |
 | <!-- parameter env:FUNCTION_RUNTIME -->`FUNCTION_RUNTIME` | `functionRuntime` | O | `"dotnet"` | Functions runtime stack otherwise: python, node, java. |
 | <!-- parameter env:FUNCTION_VERSION -->`FUNCTION_VERSION` | `functionVersion` | O | `"v7.0"` | Functions runtime version |
 | <!-- parameter env:GITHUB_NEW_REPO -->`GITHUB_NEW_REPO` | `GITHUB_NEW_REPO` | M | `"<todo>/<todo>azure-enterprise-scale-aifactory-001"` | New GitHub repository path mandatory: New GitHub repository path ensure: format: |
@@ -940,6 +952,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:GITHUB_TEMPLATE_REPO -->`GITHUB_TEMPLATE_REPO` | `GITHUB_TEMPLATE_REPO` | O | `"azure/enterprise-scale-aifactory"` | GitHub template repository keep-as-is: Leave as-is if BYO repo. |
 | <!-- parameter env:GITHUB_USERNAME -->`GITHUB_USERNAME` | `GITHUB_USERNAME` | M | `"<todo>"` | GitHub username or org mandatory: GitHub username or org |
 | <!-- parameter env:GITHUB_USE_SSH -->`GITHUB_USE_SSH` | `GITHUB_USE_SSH` | O | `"false"` | Use SSH for git operations otherwise: true, use SSH instead of HTTPS. |
+| <!-- parameter env:HIGH_AVAILABILITY_REDIS_MANAGED -->`HIGH_AVAILABILITY_REDIS_MANAGED` | `highAvailabilityRedisManaged` | O | `"Enabled"` | High availability redis managed. |
 | <!-- parameter env:KEYVAULT_SOFT_DELETE -->`KEYVAULT_SOFT_DELETE` | `admin_keyvaultSoftDeleteDays` | C | `"7"` | Key Vault soft delete days mandatory: if CMK:'true' (purge protection required). otherwise: 90 days recommended; 0 to disable. |
 | <!-- parameter env:KV_NAME_FROM_COMMON_PARAM -->`KV_NAME_FROM_COMMON_PARAM` | `kvNameFromCOMMON_param` | O | `""` | BYO common Key Vault name otherwise: provide a custom Key Vault name. |
 | <!-- parameter env:LAKE_CONTAINER_NAME -->`LAKE_CONTAINER_NAME` | `lakeContainerName` | O | `"lake3"` | Data lake container name |
@@ -1004,7 +1017,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:APIM_GATEWAY_RETRY_COUNT -->`APIM_GATEWAY_RETRY_COUNT` | `apimGatewayRetryCount` | O | `"2"` | Apim gateway retry count. |
 | <!-- parameter env:APIM_GATEWAY_SERVICE_NAME -->`APIM_GATEWAY_SERVICE_NAME` | `apimGatewayServiceName` | C | `""` | Apim gateway service name. Required by the separate AI gateway workflow when APIM is enabled. |
 | <!-- parameter env:APIM_GATEWAY_SKU -->`APIM_GATEWAY_SKU` | `apimGatewaySku` | O | `"StandardV2"` | SKU for the regular APIM pool/policy route, distinct from the dedicated AIGateway component. Check current Azure SKU, network and circuit-breaker support before deployment; this route does not support Consumption circuit breakers. |
-| <!-- parameter env:APIM_GATEWAY_SKU_CAPACITY -->`APIM_GATEWAY_SKU_CAPACITY` | `apimGatewaySkuCapacity` | O | `"1"` | Requested capacity for the selected regular APIM SKU. Validate current SKU limits and measured needs; the template value is not a capacity reservation. |
+| <!-- parameter env:APIM_GATEWAY_SKU_CAPACITY -->`APIM_GATEWAY_SKU_CAPACITY` | `apimGatewaySkuCapacity` | O | `"1"` | Number of units of the API Management SKU. Check the limits of the SKU and size it from the load you measure. |
 | <!-- parameter env:APIM_GATEWAY_SUBSCRIPTION_ID -->`APIM_GATEWAY_SUBSCRIPTION_ID` | `apimGatewaySubscriptionId` | O | `""` | Empty uses the GitHub Environment AZURE_SUBSCRIPTION_ID. |
 | <!-- parameter env:CLEAN_FOUNDRY_CAPHOST -->`CLEAN_FOUNDRY_CAPHOST` | `cleanFoundryCaphost` | O | `"true"` | Clean Foundry capability hosts before redeployment otherwise: true, deletes capability hosts before redeployment (useful when switching caphost configuration). |
 | <!-- parameter env:DATABRICKS_OID -->`DATABRICKS_OID` | `databricksOID` | C | `"<todo>"` | Databricks object ID mandatory: if ENABLE_DATABRICKS:'true' ensure: find Databricks object ID in Entra ID. |
@@ -1023,10 +1036,10 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:ENABLE_AI_FACTORY_AGENT_LIVE_VOICE -->`ENABLE_AI_FACTORY_AGENT_LIVE_VOICE` | `enableAIFactoryAgentLiveVoice` | O | `"false"` | Opt-in project001 Dev live voice for the AI Factory Agent chat: deploys the private chat application with Azure Voice Live on the project Foundry account and a pulsing voice orb. Requires enableFactoryChatAgent (voice alone fails the step), Container Apps, Foundry and AI Search, an Entra single-page-app registration and read-only reader object IDs. False skips the step; it does not delete resources or remove roles. |
 | <!-- parameter env:ENABLE_AI_FACTORY_HUB -->`ENABLE_AI_FACTORY_HUB` | `enableAIFactoryHub` | O | `"false"` | Own AI Factory Hub intent |
 | <!-- parameter env:ENABLE_AI_FACTORY_MCP -->`ENABLE_AI_FACTORY_MCP` | `enableAIFactoryMCP` | O | `"false"` | Opt-in project001 Dev Factory MCP hosting through the matching project pipeline. Requires Foundry, Container Apps, approved image digests and an Entra application. False skips the step; it does not delete existing resources. |
-| <!-- parameter env:ENABLE_AI_FOUNDRY -->`ENABLE_AI_FOUNDRY` | `enableAIFoundry` | C | `"true"` | Enable the current Foundry account/project path for the selected architecture. Check private-agent dependencies, model availability and the installed runtime; this setting is not a blanket GA or deployment-readiness claim. |
+| <!-- parameter env:ENABLE_AI_FOUNDRY -->`ENABLE_AI_FOUNDRY` | `enableAIFoundry` | C | `"true"` | Deploys the Microsoft Foundry account and project. Private agents also need enableAFoundryCaphost, AI Search, Cosmos DB and Storage. Check that your region offers the models you want. |
 | <!-- parameter env:ENABLE_AI_FOUNDRY_HUB -->`ENABLE_AI_FOUNDRY_HUB` | `enableAIFoundryHub` | O | `"false"` | DEPRECATED: Legacy AI Foundry Hub v1 keep-as-is: Legacy Hub (v1). Use ENABLE_AI_FOUNDRY instead. |
 | <!-- parameter env:ENABLE_AI_GATEWAY_SKU -->`ENABLE_AI_GATEWAY_SKU` | `enableAIGatewaySKU` | O | `"false"` | Opt-in project001 Dev dedicated AI Gateway create/adopt integration. Requires Foundry and the component prerequisites. Not the regular APIM/Kong route. False skips the step; it does not delete existing resources. |
-| <!-- parameter env:ENABLE_AI_SEARCH -->`ENABLE_AI_SEARCH` | `enableAISearch` | C | `"true"` | Required capability-host vector store for private Foundry standard agents. mandatory: Required capability-host vector store for private Foundry standard agents. Required together for the standard private-agent capability-host architecture; not universal across all deployment paths. |
+| <!-- parameter env:ENABLE_AI_SEARCH -->`ENABLE_AI_SEARCH` | `enableAISearch` | C | `"true"` | Required capability-host vector store for private Foundry standard agents. mandatory: Required capability-host vector store for private Foundry standard agents. Required together for private Foundry agents that keep their data in your own resources. |
 | <!-- parameter env:ENABLE_AI_SEARCH_SHARED_PRIVATE_LINK -->`ENABLE_AI_SEARCH_SHARED_PRIVATE_LINK` | `enableAISearchSharedPrivateLink` | O | `"true"` | Enable AI Search shared private link |
 | <!-- parameter env:ENABLE_AI_SERVICES -->`ENABLE_AI_SERVICES` | `enableAIServices` | O | `"false"` | DEPRECATED: Standalone AI Services account keep-as-is: Replaced by ENABLE_AI_FOUNDRY. Requires ENABLE_AI_SERVICES:'true' for legacy Hub v1. |
 | <!-- parameter env:ENABLE_AKS -->`ENABLE_AKS` | `enableAKS` | O | `"false"` | Deploy standalone AKS cluster keep-as-is: Independent of Azure ML, for general container workloads. |
@@ -1044,18 +1057,18 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:ENABLE_BOT_SERVICE -->`ENABLE_BOT_SERVICE` | `enableBotService` | O | `"true"` | Enable Azure Bot Service |
 | <!-- parameter env:ENABLE_CONTAINER_APPS -->`ENABLE_CONTAINER_APPS` | `enableContainerApps` | O | `"false"` | Enable Azure Container Apps |
 | <!-- parameter env:ENABLE_CONTENT_SAFETY -->`ENABLE_CONTENT_SAFETY` | `enableContentSafety` | O | `"false"` | Enable Azure AI Content Safety |
-| <!-- parameter env:ENABLE_COSMOS_DB -->`ENABLE_COSMOS_DB` | `enableCosmosDB` | C | `"true"` | Required capability-host thread and agent-history store for private Foundry standard agents. mandatory: Required capability-host thread and agent-history store for private Foundry standard agents. Required together for the standard private-agent capability-host architecture; not universal across all deployment paths. |
+| <!-- parameter env:ENABLE_COSMOS_DB -->`ENABLE_COSMOS_DB` | `enableCosmosDB` | C | `"true"` | Required capability-host thread and agent-history store for private Foundry standard agents. mandatory: Required capability-host thread and agent-history store for private Foundry standard agents. Required together for private Foundry agents that keep their data in your own resources. |
 | <!-- parameter env:ENABLE_DATABRICKS -->`ENABLE_DATABRICKS` | `enableDatabricks` | O | `"false"` | Enable Azure Databricks |
 | <!-- parameter env:ENABLE_DATAFACTORY -->`ENABLE_DATAFACTORY` | `enableDatafactory` | O | `"false"` | Enable Azure Data Factory |
 | <!-- parameter env:ENABLE_DATAFACTORY_COMMON -->`ENABLE_DATAFACTORY_COMMON` | `enableDatafactoryCommon` | O | `"false"` | Enable Data Factory in common RG |
 | <!-- parameter env:ENABLE_DEFENDER_FOR_AI_RESOURCE_LEVEL -->`ENABLE_DEFENDER_FOR_AI_RESOURCE_LEVEL` | `enableDefenderforAIResourceLevel` | O | `"false"` | Defender for AI at resource level keep-as-is: Per-resource Microsoft Defender for AI protection. |
 | <!-- parameter env:ENABLE_DEFENDER_FOR_AI_SUB_LEVEL -->`ENABLE_DEFENDER_FOR_AI_SUB_LEVEL` | `enableDefenderforAISubLevel` | O | `"false"` | Defender for AI at subscription level keep-as-is: Subscription-level Microsoft Defender for AI protection. |
-| <!-- parameter env:ENABLE_DELETE_FOR_DISABLED_RESOURCES -->`ENABLE_DELETE_FOR_DISABLED_RESOURCES` | `enableDeleteForDisabledResources` | O | `"false"` | Destructive cleanup switch for supported pipeline paths. Require an explicit target and reviewed deletion plan; a normal settings save or disabled feature alone is not deletion approval. |
+| <!-- parameter env:ENABLE_DELETE_FOR_DISABLED_RESOURCES -->`ENABLE_DELETE_FOR_DISABLED_RESOURCES` | `enableDeleteForDisabledResources` | O | `"false"` | Decides what happens to a service that is switched off but exists in Azure. false, the default: the pipeline leaves it alone. true: the next run of the project pipeline deletes, in the project resource group, the resources that have the AI Factory name of a switched-off service, before it deploys the rest. It keeps Key Vault, storage accounts, Application Insights, dashboards and managed identities, and never touches the common resource group. Databases go with their data, and it purges deleted Foundry, AI Services, Azure OpenAI and Azure Machine Learning resources, which cannot be undone. Review the switched-off services before you set it to true. |
 | <!-- parameter env:ENABLE_ELASTICSEARCH -->`ENABLE_ELASTICSEARCH` | `enableElasticsearch` | O | `"false"` | Enable Elasticsearch (Elastic Cloud) |
 | <!-- parameter env:ENABLE_ENCRYPTION_AT_HOST -->`ENABLE_ENCRYPTION_AT_HOST` | `enableEncryptionAtHost` | O | `"true"` | Defender for Cloud encryption at host on new VMs and AKS node pools keep-as-is: Needs the subscription feature Microsoft.Compute/EncryptionAtHost (the bootstrap registers it). Existing VMs are never changed; false opts out. |
 | <!-- parameter env:ENABLE_EVENT_HUBS -->`ENABLE_EVENT_HUBS` | `enableEventHubs` | O | `"false"` | Enable Azure Event Hubs |
 | <!-- parameter env:ENABLE_FACTORY_CHAT_AGENT -->`ENABLE_FACTORY_CHAT_AGENT` | `enableFactoryChatAgent` | O | `"false"` | Opt-in creation or versioning of the owned Enterprise Scale AI Factory prompt Agent in the selected project Foundry. Requires Foundry and a succeeded modelGPTXName deployment. False skips the step; it does not delete an existing Agent. |
-| <!-- parameter env:ENABLE_FOUNDRY_CAPHOST -->`ENABLE_FOUNDRY_CAPHOST` | `enableAFoundryCaphost` | C | `"true"` | Enable the capability host for the selected standard private-agent architecture with its required Storage, Search and Cosmos DB dependencies. Other Foundry paths can have different requirements. |
+| <!-- parameter env:ENABLE_FOUNDRY_CAPHOST -->`ENABLE_FOUNDRY_CAPHOST` | `enableAFoundryCaphost` | C | `"true"` | Lets private Foundry agents keep their threads, files and vectors in your own Storage, AI Search and Cosmos DB. Needs those three services and enableAIFoundry. |
 | <!-- parameter env:ENABLE_FUNCTION -->`ENABLE_FUNCTION` | `enableFunction` | O | `"false"` | Enable Azure Functions |
 | <!-- parameter env:ENABLE_KONG -->`ENABLE_KONG` | `ENABLE_KONG` | O | `"false"` | Enable kong. |
 | <!-- parameter env:ENABLE_LOGIC_APPS -->`ENABLE_LOGIC_APPS` | `enableLogicApps` | O | `"false"` | Enable Azure Logic Apps |
@@ -1063,6 +1076,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:ENABLE_POSTGRESQL -->`ENABLE_POSTGRESQL` | `enablePostgreSQL` | O | `"false"` | Enable Azure PostgreSQL Flexible Server |
 | <!-- parameter env:ENABLE_PROJECT_VM -->`ENABLE_PROJECT_VM` | `enableProjectVM` | O | `"false"` | Enable project vm. |
 | <!-- parameter env:ENABLE_REDIS_CACHE -->`ENABLE_REDIS_CACHE` | `enableRedisCache` | O | `"false"` | Enable Azure Cache for Redis |
+| <!-- parameter env:ENABLE_REDIS_MANAGED -->`ENABLE_REDIS_MANAGED` | `enableRedisManaged` | O | `"false"` | Enable redis managed. |
 | <!-- parameter env:ENABLE_RETRIES -->`ENABLE_RETRIES` | `enableRetries` | O | `"false"` | Enable automatic job retries otherwise: true, enables retry logic for GenAI services deployment. |
 | <!-- parameter env:ENABLE_SQL_DATABASE -->`ENABLE_SQL_DATABASE` | `enableSQLDatabase` | O | `"false"` | Enable Azure SQL Database |
 | <!-- parameter env:ENABLE_VM_BACKUP -->`ENABLE_VM_BACKUP` | `enableVmBackup` | O | `"false"` | Azure Backup for the admin and project VMs otherwise: true, creates or reuses a Recovery Services vault with a daily Enhanced policy and protects the VM. |
@@ -1108,6 +1122,8 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:KONG_GATEWAY_SUBNET_NAME -->`KONG_GATEWAY_SUBNET_NAME` | `kongGatewaySubnetName` | O | `"snet-kong-001"` | Kong gateway subnet name. |
 | <!-- parameter env:KONG_GATEWAY_VNET_NAME -->`KONG_GATEWAY_VNET_NAME` | `kongGatewayVnetName` | C | `""` | Kong gateway vnet name. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
 | <!-- parameter env:KONG_GATEWAY_VNET_RESOURCE_GROUP -->`KONG_GATEWAY_VNET_RESOURCE_GROUP` | `kongGatewayVnetResourceGroup` | C | `""` | Kong gateway vnet resource group. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
+| <!-- parameter env:OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID -->`OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID` | `own_hub_private_dns_resource_group_id` | O | `""` | Own access hub: ARM id of the resource group with the bootstrap private DNS zones keep-as-is: Set together with the own-hub VNet id; zone groups use these zones and the scale set VNet is linked to them. |
+| <!-- parameter env:OWN_HUB_VNET_ID -->`OWN_HUB_VNET_ID` | `own_hub_vnet_id` | O | `""` | Own access hub: ARM id of the factory own-hub VNet keep-as-is: Set by the config wizard only for an added (non-bootstrap) scale set of a factory with its own access hub; peers this scale set with the hub. |
 | <!-- parameter env:PRIV_DNS_RESOURCE_GROUP_PARAM -->`PRIV_DNS_RESOURCE_GROUP_PARAM` | `privDnsResourceGroup_param` | C | `"<todo>"` | Hub DNS resource group mandatory: if CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB:'true' ensure: Hub connectivity resource group. |
 | <!-- parameter env:PRIV_DNS_SUBSCRIPTION_PARAM -->`PRIV_DNS_SUBSCRIPTION_PARAM` | `privDnsSubscription_param` | C | `"<todo>"` | Hub DNS subscription ID mandatory: if CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB:'true' ensure: Hub connectivity subscription ID. |
 | <!-- parameter env:PROD_CIDR_RANGE -->`PROD_CIDR_RANGE` | `prod_cidr_range` | M | `"128"` | PROD network-aligned XX value mandatory: PROD network-aligned XX value keep-as-is: VNet 172.16.128.0/18. |
@@ -1127,7 +1143,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:SUBNET_PROJ_AKS2 -->`SUBNET_PROJ_AKS2` | `subnetProjAKS2` | O | `""` | BYO AKS secondary project subnet name |
 | <!-- parameter env:SUBNET_PROJ_DATABRICKS_PRIVATE -->`SUBNET_PROJ_DATABRICKS_PRIVATE` | `subnetProjDatabricksPrivate` | C | `""` | BYO Databricks private subnet name mandatory: if ENABLE_DATABRICKS:'true' and BYO_SUBNETS:'true' |
 | <!-- parameter env:SUBNET_PROJ_DATABRICKS_PUBLIC -->`SUBNET_PROJ_DATABRICKS_PUBLIC` | `subnetProjDatabricksPublic` | C | `""` | BYO Databricks public subnet name mandatory: if ENABLE_DATABRICKS:'true' and BYO_SUBNETS:'true' |
-| <!-- parameter env:SUBNET_PROJ_GENAI -->`SUBNET_PROJ_GENAI` | `subnetProjGenAI` | C | `""` | BYO GenAI project subnet name mandatory: if BYO_SUBNETS:'true' |
+| <!-- parameter env:SUBNET_PROJ_GENAI -->`SUBNET_PROJ_GENAI` | `subnetProjGenAI` | C | `""` | Name of the existing subnet of the project for its AI services. Required when BYO_subnets is true; the subnet must exist. |
 | <!-- parameter env:SUBNET_PROJ_LOGICAPP -->`SUBNET_PROJ_LOGICAPP` | `subnetProjLogicapp` | C | `""` | BYO dedicated Logic Apps Standard outbound subnet name or full ARM ID mandatory: for enabled private Standard without BYO ASE when BYO_SUBNETS:'true'. Existing /26 or larger in the configured VNet, delegated only to Microsoft.Web/serverFarms; supports |
 | <!-- parameter env:SUBNET_PROJ_WEBAPP -->`SUBNET_PROJ_WEBAPP` | `subnetProjWebapp` | C | `""` | BYO App Service/Function VNet-integration project subnet name mandatory: if (ENABLE_WEB_APP:'true' OR ENABLE_FUNCTION:'true') and BYO_SUBNETS:'true' |
 | <!-- parameter env:VNET_NAME_BASE -->`VNET_NAME_BASE` | `vnetNameBase` | O | `"vnt-esmlcmn"` | Common vNet base name keep-as-is: Base name of the common virtual network. |
@@ -1199,6 +1215,8 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:SKU_POSTGRESQL_DEV -->`SKU_POSTGRESQL_DEV` | `skuPostgreSQLDev` | O | `"Standard_B1ms"` | PostgreSQL compute SKU Dev |
 | <!-- parameter env:SKU_POSTGRESQL_STAGEPROD -->`SKU_POSTGRESQL_STAGEPROD` | `skuPostgreSQLStageProd` | O | `"Standard_B1ms"` | PostgreSQL compute SKU Stage/Prod |
 | <!-- parameter env:SKU_REDIS_DEV -->`SKU_REDIS_DEV` | `skuRedisDev` | O | `"Standard"` | Redis SKU Dev keep-as-is: ['Basic','Standard','Premium'] |
+| <!-- parameter env:SKU_REDIS_MANAGED_DEV -->`SKU_REDIS_MANAGED_DEV` | `skuRedisManagedDev` | O | `"Balanced_B1"` | Sku redis managed dev. |
+| <!-- parameter env:SKU_REDIS_MANAGED_STAGEPROD -->`SKU_REDIS_MANAGED_STAGEPROD` | `skuRedisManagedStageProd` | O | `"Balanced_B5"` | Sku redis managed stageprod. |
 | <!-- parameter env:SKU_REDIS_STAGEPROD -->`SKU_REDIS_STAGEPROD` | `skuRedisStageProd` | O | `"Standard"` | Redis SKU Stage/Prod |
 | <!-- parameter env:SKU_SPEECH_DEV -->`SKU_SPEECH_DEV` | `skuSpeechDev` | O | `"S0"` | Azure AI Speech SKU Dev |
 | <!-- parameter env:SKU_SPEECH_STAGEPROD -->`SKU_SPEECH_STAGEPROD` | `skuSpeechStageProd` | O | `"S0"` | Azure AI Speech SKU Stage/Prod |
@@ -1264,13 +1282,13 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:DISABLE_LOCAL_AUTH -->`DISABLE_LOCAL_AUTH` | `disableLocalAuth` | O | `"true"` | Disable local API key ("admin account") auth on Cognitive/AI Services & Foundry, AAD-only recommended: true, disables key auth (many orgs forbid keys). otherwise: false, allow local API keys. |
 | <!-- parameter env:DISABLE_RBAC_ADMIN_ON_RG_FORUSERS -->`DISABLE_RBAC_ADMIN_ON_RG_FORUSERS` | `disableRBACAdminOnRGForUsers` | O | `"false"` | Disable RBAC Admin on RG for project users recommended: true, restrict RBAC Admin on resource group for better governance. |
 | <!-- parameter env:GROUPS_CORETEAM_MEMBERS -->`GROUPS_CORETEAM_MEMBERS` | `groups_coreteam_members` | M | `"<aif001sdc_coreteam_admin_p080>,<aif001sdc_coreteam_dataops_p081>,<aif001sdc_coreteam_dataops_fabric_p082>"` | Core team Entra ID group OIDs mandatory: Core team Entra ID group OIDs ensure: 3 comma-separated AD group ObjectIDs matching personas in PERSONAS_CORE_TEAM. |
-| <!-- parameter env:GROUPS_PROJECT_MEMBERS_ESML -->`GROUPS_PROJECT_MEMBERS_ESML` | `groups_project_members_esml` | M | `"<aif001sdc_prj001_team_lead_p001>,<aif001sdc_prj001_team_member_ds_p002>,<aif001sdc_prj001_team_member_fend_p003>"` | ESML project team Entra ID group OIDs mandatory: ESML project team Entra ID group OIDs ensure: 3 comma-separated AD group ObjectIDs matching personas in PERSONAS_PROJECT_ESML. |
-| <!-- parameter env:GROUPS_PROJECT_MEMBERS_GENAI_1 -->`GROUPS_PROJECT_MEMBERS_GENAI_1` | `groups_project_members_genai_1` | M | `"<aif001sdc_prj002_team_lead_p011>,<aif001sdc_prj002_genai_team_member_aifoundry_p012>,<aif002sdc_prj001_genai_team_member_agentic_p013>,<aif001sdc_prj001_genai_team_member_dataops_p014>,<aif001sdc_prj001_team_member_fend_p015>"` | GenAI-1 project team Entra ID group OIDs mandatory: GenAI-1 project team Entra ID group OIDs ensure: 5 comma-separated AD group ObjectIDs matching personas in PERSONAS_PROJECT_GENAI_1. |
+| <!-- parameter env:GROUPS_PROJECT_MEMBERS_ESML -->`GROUPS_PROJECT_MEMBERS_ESML` | `groups_project_members_esml` | M | `"<aif001sdc_prj001_team_lead_p001>,<aif001sdc_prj001_team_member_ds_p002>,<aif001sdc_prj001_team_member_fend_p003>"` | Entra ID group object IDs of the project team, comma-separated, in the order of the personas in personas_project_esml. Used when use_ad_groups is true and admin_projectType is esml, an older project type. |
+| <!-- parameter env:GROUPS_PROJECT_MEMBERS_GENAI_1 -->`GROUPS_PROJECT_MEMBERS_GENAI_1` | `groups_project_members_genai_1` | M | `"<aif001sdc_prj002_team_lead_p011>,<aif001sdc_prj002_genai_team_member_aifoundry_p012>,<aif002sdc_prj001_genai_team_member_agentic_p013>,<aif001sdc_prj001_genai_team_member_dataops_p014>,<aif001sdc_prj001_team_member_fend_p015>"` | Entra ID group object IDs of the project team, comma-separated, in the order of the personas in personas_project_genai_1. Used when use_ad_groups is true. |
 | <!-- parameter env:INPUT_COMMON_SPID_KEY -->`INPUT_COMMON_SPID_KEY` | `inputCommonSPIDKey` | C | `"<todo>esml-common-sp-id"` | Seeding KV secret name for common SP App ID mandatory: Seeding KV secret name for common SP App ID ensure: name matches the secret in your Seeding Keyvault. Secret-name reference for the selected service-principal/seeding path; not a credential value. |
 | <!-- parameter env:INPUT_COMMON_SP_SECRET_KEY -->`INPUT_COMMON_SP_SECRET_KEY` | `inputCommonSPSecretKey` | C | `"<todo>esml-common-sp-secret"` | Seeding KV secret name for common SP secret mandatory: Seeding KV secret name for common SP secret ensure: name matches the secret in your Seeding Keyvault. Secret-name reference for the selected service-principal/seeding path; not a credential value. |
 | <!-- parameter env:PERSONAS_CORE_TEAM -->`PERSONAS_CORE_TEAM` | `personas_core_team` | O | `"p080_coreteam_it_admin,coreteam_dataops,p081_coreteam_dataops_fabric, p103_coreteam_team_process_ops"` | Core team persona list keep-as-is: 4 personas (3 user, 1 SP). Mapped to GROUPS_CORETEAM_MEMBERS. |
-| <!-- parameter env:PERSONAS_PROJECT_ESML -->`PERSONAS_PROJECT_ESML` | `personas_project_esml` | O | `"p001_esml_team_lead,p002_esml_team_member_datascientist,p003_esml_team_member_front_end,p101_esml_team_process_ops"` | ESML project persona list keep-as-is: 4 personas (3 user, 1 SP). Mapped to GROUPS_PROJECT_MEMBERS_ESML. |
-| <!-- parameter env:PERSONAS_PROJECT_GENAI_1 -->`PERSONAS_PROJECT_GENAI_1` | `personas_project_genai_1` | O | `"p011_genai_team_lead,p012_genai_team_member_aifoundry,p013_genai_team_member_agentic,p014_genai_team_member_dataops,p015_genai_team_member_frontend,p102_esml_team_process_ops"` | GenAI-1 project persona list keep-as-is: 6 personas (5 user, 1 SP). Mapped to GROUPS_PROJECT_MEMBERS_GENAI_1. |
+| <!-- parameter env:PERSONAS_PROJECT_ESML -->`PERSONAS_PROJECT_ESML` | `personas_project_esml` | O | `"p001_esml_team_lead,p002_esml_team_member_datascientist,p003_esml_team_member_front_end,p101_esml_team_process_ops"` | Persona names of the project team, in the order of the groups in groups_project_members_esml. Keep as is. Used when admin_projectType is esml. |
+| <!-- parameter env:PERSONAS_PROJECT_GENAI_1 -->`PERSONAS_PROJECT_GENAI_1` | `personas_project_genai_1` | O | `"p011_genai_team_lead,p012_genai_team_member_aifoundry,p013_genai_team_member_agentic,p014_genai_team_member_dataops,p015_genai_team_member_frontend,p102_esml_team_process_ops"` | Persona names of the project team, in the order of the groups in groups_project_members_genai_1. Keep as is. |
 | <!-- parameter env:PROJECT_MEMBERS -->`PROJECT_MEMBERS` | `technical_admins_ad_object_id` | M | `"<todo>_object_id"` | Project team Entra ID object ID(s) mandatory: Project team Entra ID object ID(s) ensure: comma-separated ObjectIDs of users or AD groups (when USE_AD_GROUPS:'true'). |
 | <!-- parameter env:PROJECT_MEMBERS_EMAILS -->`PROJECT_MEMBERS_EMAILS` | `technical_admins_email` | O | `"<todo>_EntraID-Security-Group-Name"` | Project team contact email or group name recommended: set for better project tracking. |
 | <!-- parameter env:PROJECT_SERVICE_PRINCIPAL_KV_S_NAME_APPID -->`PROJECT_SERVICE_PRINCIPAL_KV_S_NAME_APPID` | `project_service_principal_AppID_seeding_kv_name` | C | `"<optional>esml-project001-sp-id"` | Project SP App ID secret name in seeding KV ensure: name matches the secret in your Seeding Keyvault. Secret-name reference for the selected service-principal/seeding path; not a credential value. |
@@ -1299,9 +1317,9 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:DEBUG_DISABLE_69_AIFOUNDRY_2025 -->`DEBUG_DISABLE_69_AIFOUNDRY_2025` | `debug_disable_69_aifoundry_2025` | O | `"false"` | Disable step 69: AI Foundry V2 keep-as-is: AI Foundry V2 including RBAC and default project (CosmosDB, Storage). |
 | <!-- parameter env:DEBUG_DISABLE_VALIDATION_TASKS -->`DEBUG_DISABLE_VALIDATION_TASKS` | `debug_disable_validation_tasks` | O | `"false"` | Disable validation tasks otherwise: true, skip subnet, submodule, and DNS checks. |
 | <!-- parameter env:DEBUG_ENABLE_CLEANING -->`DEBUG_ENABLE_CLEANING` | `debugEnableCleaning` | O | `"false"` | Enable error cleanup tasks otherwise: true, enables cleanup tasks (71-73) that delete resources on deployment failures. |
-| <!-- parameter env:DELETE_ALL_FOR_PROJECT -->`DELETE_ALL_FOR_PROJECT` | `deleteAllForProject` | O | `"false"` | Destructive whole-project selection for the supported pipeline path. Review scope and shared dependencies; not a general bypass for blocked registered deletion. |
-| <!-- parameter env:DELETE_ALL_SERVICES_FOR_PROJECT -->`DELETE_ALL_SERVICES_FOR_PROJECT` | `deleteAllServicesForProject` | O | `"false"` | Destructive project-service selection for a supported deletion run; review exact resources, dependencies and retention before execution. |
-| <!-- parameter env:DELETE_KEYVAULT_ALSO -->`DELETE_KEYVAULT_ALSO` | `deleteKeyvaultAlso` | O | `"false"` | Include Key Vault only in the applicable reviewed deletion path. Not purge permission; Azure retention and other resource-group controls still apply. |
+| <!-- parameter env:DELETE_ALL_FOR_PROJECT -->`DELETE_ALL_FOR_PROJECT` | `deleteAllForProject` | O | `"false"` | true deletes everything in the project resource group, the resource group itself, and the subnets and network security groups of the project in the common resource group. Review the project and the environment first. |
+| <!-- parameter env:DELETE_ALL_SERVICES_FOR_PROJECT -->`DELETE_ALL_SERVICES_FOR_PROJECT` | `deleteAllServicesForProject` | O | `"false"` | true deletes all services in the project resource group in the next project pipeline run, then ends the run. Key Vault stays unless deleteKeyvaultAlso is true. Review the project and the environment first. |
+| <!-- parameter env:DELETE_KEYVAULT_ALSO -->`DELETE_KEYVAULT_ALSO` | `deleteKeyvaultAlso` | O | `"false"` | With deleteAllServicesForProject, true also deletes the Key Vault of the project. Review the secrets and keys it holds first. The soft delete of Azure Key Vault still applies. |
 | <!-- parameter env:DIAGNOSTIC_SETTING_LEVEL -->`DIAGNOSTIC_SETTING_LEVEL` | `diagnosticSettingLevel` | O | `"gold"` | Diagnostics level otherwise: silver or bronze for less verbose (lower cost) logging. |
 | <!-- parameter env:POLICY_EXEMPTION_ASSIGNMENT_IDS -->`POLICY_EXEMPTION_ASSIGNMENT_IDS` | `policyExemptionAssignmentIds` | O | `"[]"` | JSON array of policy assignment IDs (deployIfNotExists or auditIfNotExists) scoped to the VNet RG keep-as-is: Prevents DINE remediation race conditions during AI Foundry Standard Agent network injection. Leave as '[]' in greenfield/non-ALZ. otherwise: e.g. '["/subscriptions/ |
 | <!-- parameter env:POLICY_EXEMPTION_DEFINITION_REFERENCE_IDS -->`POLICY_EXEMPTION_DEFINITION_REFERENCE_IDS` | `policyExemptionDefinitionReferenceIds` | O | `"[]"` | JSON array of policyDefinitionReferenceIds to narrow exemption to specific DINE members within an initiative keep-as-is: Leave as '[]' to exempt the full assignment. |
@@ -1419,7 +1437,7 @@ Inputs are read by the create launchers, with version selectors also used by upd
 | <!-- parameter bootstrap:AIF_VPN_CLIENT_CIDR -->`AIF_VPN_CLIENT_CIDR` | O | `"172.31.240.0/24"` | Point-to-site VPN client address pool |
 | <!-- parameter bootstrap:AIF_YES -->`AIF_YES` | O | `"false"` | Aif yes override; see create launcher. |
 | <!-- parameter bootstrap:AZURE_DEVOPS_EXT_PAT -->`AZURE_DEVOPS_EXT_PAT` | C | `""` | Azure DevOps PAT |
-| <!-- parameter bootstrap:GITHUB_REPOSITORY -->`GITHUB_REPOSITORY` | C | `"$current_repo"` | GitHub repository (owner/name) |
+| <!-- parameter bootstrap:GITHUB_REPOSITORY -->`GITHUB_REPOSITORY` | C | `"$current_repo"` | GitHub repository (owner/name, or HOST/owner/name on GitHub Enterprise) |
 | <!-- parameter bootstrap:GITHUB_REPOSITORY_VISIBILITY -->`GITHUB_REPOSITORY_VISIBILITY` | O | `"private"` | Simple-mode repository visibility: private or public; independent of Azure networking. |
 
 ## Configuration helper CLI inputs
@@ -1442,7 +1460,7 @@ Inputs are read by the create launchers, with version selectors also used by upd
 | <!-- parameter helper:--simple-mode-hub-subnets -->`--simple-mode-hub-subnets` | C | `null` | Validate existing subnet JSON and print reserved simple-mode subnets. |
 | <!-- parameter helper:--simple-mode-manifest -->`--simple-mode-manifest` | C | `false` | Offline read-only contract/preset preview. |
 | <!-- parameter helper:--simple-project-providers -->`--simple-project-providers` | C | `false` | Simple project providers |
-| <!-- parameter helper:--simple-project-selected -->`--simple-project-selected` | C | `null` | Simple project selected; choices: storage, key-vault, managed-identities, foundry, foundry-capability-host, ai-search, cosmos-db, application-insights, azure-machine-learning, aks-for-azure-ml, aks, databricks, datafactory, event-hubs, postgresql, container-apps |
+| <!-- parameter helper:--simple-project-selected -->`--simple-project-selected` | C | `null` | Simple project selected; choices: storage, key-vault, managed-identities, foundry, foundry-capability-host, ai-search, cosmos-db, application-insights, azure-machine-learning, aks-for-azure-ml, aks, databricks, datafactory, event-hubs, postgresql, redis-managed, container-apps |
 | <!-- parameter helper:--state-file -->`--state-file` | C | `null` | Bootstrap state JSON, not variables.json; consumed by the selected route writer. |
 | <!-- parameter helper:--verify-simple-mode-source -->`--verify-simple-mode-source` | C | `null` | Compare supplied checkout with the required shared source trees. |
 

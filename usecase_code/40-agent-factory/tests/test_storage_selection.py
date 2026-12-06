@@ -355,7 +355,7 @@ class StorageConsumersTests(unittest.TestCase):
             self.assertFalse(any("ls_storage_lake" in resource for _, resource, *_ in session.calls))
             self.assertIn(target.storage_id, " ".join(result["prerequisites"]))
 
-    def test_rag_inherits_profile_for_both_source_and_materialization(self):
+    def test_rag_inherits_source_profile_but_stages_only_in_project_storage(self):
         inherited = {key: value for key, value in binding().items()
                      if key not in {"location", "storage_account_resource_id", "container"}}
         for flag in (True, False):
@@ -363,17 +363,24 @@ class StorageConsumersTests(unittest.TestCase):
             source = RagSource.from_binding(inherited, config, target, source_key="documents")
             self.assertEqual(target.storage_id, source.storage_id)
             self.assertEqual(target.storage_container, source.container)
+            staging = selected_target(False)
+            if flag:
+                with self.assertRaisesRegex(ValueError, "staging_storage_account_resource_id"):
+                    rag_materialization.destination(source)
+                source = replace(source, staging_storage_account_resource_id=staging.storage_id,
+                                 staging_container=staging.storage_container)
             dest = rag_materialization.destination(source)
-            self.assertEqual(target.storage_id, dest["storage_id"])
-            self.assertEqual(target.storage_resource_group, dest["storage_resource_group"])
-            self.assertEqual(target.storage_container, dest["container"])
+            self.assertEqual(staging.storage_id, dest["storage_id"])
+            self.assertEqual(staging.storage_resource_group, dest["storage_resource_group"])
+            self.assertEqual(staging.storage_container, dest["container"])
             self.assertTrue(dest["blob_path"].endswith(".jsonl"))
             body = rag_indexing.definitions(source)
-            self.assertEqual(target.storage_container, body["data_source"]["container"]["name"])
-            self.assertEqual(f"ResourceId={target.storage_id};", body["data_source"]["credentials"]["connectionString"])
+            self.assertEqual(staging.storage_container, body["data_source"]["container"]["name"])
+            self.assertEqual(f"ResourceId={staging.storage_id};", body["data_source"]["credentials"]["connectionString"])
             copies = rag_materialization.definitions(source, FACTORY)
-            for dataset in copies["datasets"].values():
-                self.assertEqual(target.storage_container, dataset["properties"]["typeProperties"]["location"]["container"])
+            for side, expected in (("source", target), ("destination", staging)):
+                dataset = copies["datasets"][copies["artifact_names"][side]]
+                self.assertEqual(expected.storage_container, dataset["properties"]["typeProperties"]["location"]["container"])
             if flag:
                 scope, _, role = rag_materialization.reader_assignment(target, source, target.identity_client_id)
                 self.assertEqual(f"{target.storage_id}/blobServices/default/containers/{target.storage_container}", scope)
@@ -390,6 +397,9 @@ class StorageConsumersTests(unittest.TestCase):
         selected.update(format="knowledge-json-array", blob_path="kaggle-rag-v1/knowledge/items.json")
         for flag in (True, False):
             source = RagSource.from_binding(selected, selected_config(flag), selected_target(flag))
+            if flag:
+                source = replace(source, staging_storage_account_resource_id=selected_target(False).storage_id,
+                                 staging_container=selected_target(False).storage_container)
             self.assertTrue(rag_materialization.destination(source)["blob_path"].endswith(".json"))
             self.assertEqual("jsonArray", rag_indexing.definitions(source)["indexer"]["parameters"]["configuration"]["parsingMode"])
             with self.assertRaisesRegex(ValueError, "different project"):

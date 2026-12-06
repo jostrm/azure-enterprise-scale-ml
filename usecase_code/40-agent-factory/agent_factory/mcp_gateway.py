@@ -151,6 +151,12 @@ class IntegrationRequest:
     apim_subscription_id: str = ""
     apim_resource_group: str = ""
     apim_service_name: str = ""
+    deployment_mode: str = "full"
+    registry_resource_ids: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if self.deployment_mode not in {"full", "bootstrap", "update"}:
+            raise ValueError("aifactoryMcpDeploymentMode must be full, bootstrap or update.")
 
     @property
     def any_enabled(self) -> bool:
@@ -209,6 +215,8 @@ class IntegrationRequest:
             apim_subscription_id=_text(get("apimGatewaySubscriptionId")).lower(),
             apim_resource_group=_text(get("apimGatewayResourceGroup")),
             apim_service_name=_text(get("apimGatewayServiceName")),
+            deployment_mode=_text(get("aifactoryMcpDeploymentMode")) or "full",
+            registry_resource_ids=_ids(get("aifactoryMcpRegistryResourceIds")),
         )
 
 
@@ -511,24 +519,35 @@ def _owned(resource: dict | None) -> bool:
 
 
 def _wait(session: ArmPort, resource_id: str, api_version: str, sleep: Callable[[float], None],
-          timeout_seconds: float = 3600, interval: float = 20) -> dict:
+          timeout_seconds: float = 3600, interval: float = 20, *, matches=None) -> dict:
     deadline = time.monotonic() + timeout_seconds
     while True:
         current = session.arm("GET", resource_id, api_version=api_version)
         state = current.get("properties", {}).get("provisioningState", "Succeeded")
-        if state == "Succeeded":
+        if state == "Succeeded" and (matches is None or matches(current)):
             return current
         if state in {"Failed", "Canceled"} or time.monotonic() >= deadline:
             raise RuntimeError(f"{resource_id} did not provision (state {state}); nothing was deleted.")
         sleep(interval)
 
 
-def _ensure_role(session: ArmPort, scope: str, principal_id: str, role: str, report: Report, apply: bool) -> None:
+def _ensure_role(session: ArmPort, scope: str, principal_id: str, role: str, report: Report, apply: bool,
+                 *, require_existing: bool = False) -> None:
     existing = session.pages(f"{ARM}{scope}/providers/Microsoft.Authorization/roleAssignments"
                              f"?api-version={ROLE_API}&$filter=principalId%20eq%20'{principal_id}'")
-    if any(item["properties"]["roleDefinitionId"].lower().endswith(role) for item in existing):
+    def matches(item):
+        properties = item["properties"]
+        return (properties["roleDefinitionId"].lower().endswith("/" + role)
+                and (not require_existing or (
+                    str(properties.get("scope", "")).lower() == scope.lower()
+                    and str(properties.get("principalId", "")).lower() == principal_id.lower()
+                    and not properties.get("condition") and not properties.get("conditionVersion"))))
+    if any(matches(item) for item in existing):
         report.add(f"role {role} for {principal_id} on {scope}", "unchanged")
         return
+    if require_existing:
+        raise ValueError(f"Approved bootstrap role {role} for {principal_id} on {scope} is missing; "
+                         "update mode never creates role assignments.")
     if not apply:
         report.add(f"role {role} for {principal_id} on {scope}", "create")
         return
@@ -558,6 +577,9 @@ class McpGatewayIntegration:
             report.add("mcp-ai-gateway", "skipped", decision.reason)
             report.mode = "skipped"
             return report.to_dict()
+        if apply and request.deployment_mode == "update":
+            # Validate every bootstrap prerequisite before any model-provider, tool-server or app write.
+            self.run(request, apply=False)
         resource_names = names(request)
         target = discover(self.session, request)
         if isinstance(target, ProjectTarget):
@@ -584,6 +606,8 @@ class McpGatewayIntegration:
         gateway = _optional(self.session, gateway_id, GATEWAY_API)
         adopted = bool(request.gateway_resource_id)
         if gateway is None:
+            if request.deployment_mode == "update":
+                raise ValueError("AI Gateway is missing; an authorized identity must run bootstrap before update.")
             if adopted:
                 raise ValueError("aiGatewaySkuResourceId does not exist; create it or clear the variable to let the pipeline create one.")
             if request.add_mcp_to_gateway and not request.gateway_subnet_id:
@@ -616,6 +640,8 @@ class McpGatewayIntegration:
                 raise ValueError("Registering the private MCP requires AI Gateway outbound VNet integration; "
                                  "configure the existing gateway or set aiGatewaySkuOutboundSubnetId.")
             if request.gateway_subnet_id and not configured:
+                if request.deployment_mode == "update":
+                    raise ValueError("AI Gateway network binding is missing; repair the approved bootstrap first.")
                 if adopted:
                     raise ValueError("The adopted AI Gateway has no outbound VNet integration; configure it on that gateway.")
                 patch = {"properties": {"virtualNetworkType": "External",
@@ -629,7 +655,13 @@ class McpGatewayIntegration:
         principal = (gateway.get("identity") or {}).get("principalId", "")
         if not GUID.fullmatch(principal or ""):
             raise ValueError("The AI Gateway has no system-assigned managed identity.")
-        _ensure_role(self.session, target.account_id, principal.lower(), AZURE_AI_USER_ROLE, report, apply)
+        if request.deployment_mode == "update":
+            hosting = gateway.get("identity") or {}
+            if (hosting.get("type") != "SystemAssigned" or hosting.get("userAssignedIdentities")
+                    or str(hosting.get("tenantId", "")).lower() != request.tenant_id.lower()):
+                raise ValueError("AI Gateway identity differs from the approved bootstrap tenant/type.")
+        _ensure_role(self.session, target.account_id, principal.lower(), AZURE_AI_USER_ROLE, report, apply,
+                     require_existing=request.deployment_mode == "update")
         self._model_provider(target, gateway_id, report, apply)
         report.outputs.update(gateway_id=gateway_id, gateway_url=gateway.get("properties", {}).get("gatewayUrl", ""))
         return gateway
@@ -690,6 +722,9 @@ class McpGatewayIntegration:
         for resource_id, resource in ((identity_id, identity), (app_id, app)):
             if resource is not None and not _owned(resource):
                 raise ValueError(f"{resource_id} exists but is not owned by this integration; refusing to modify it.")
+        if request.deployment_mode == "update":
+            self._update_mcp(request, target, resource_names, identity, app, gateway, classic, report, apply)
+            return
         if not apply:
             report.add(identity_id, "unchanged" if identity else "create")
             report.add(app_id, "update" if app else "create", "private MCP + Factory API containers")
@@ -714,6 +749,51 @@ class McpGatewayIntegration:
         fqdn = current["properties"]["configuration"]["ingress"]["fqdn"]
         report.add(app_id, "updated" if app else "created")
         report.outputs.update(mcp_app_id=app_id, mcp_url=f"https://{fqdn}/mcp", mcp_identity_client_id=client)
+
+    def _update_mcp(self, request, target, resource_names, identity, app, gateway, classic, report, apply):
+        if identity is None or app is None:
+            raise ValueError("MCP app and identity must already exist; an authorized identity must run bootstrap first.")
+        props = identity.get("properties") or {}
+        principal, client = props.get("principalId", ""), props.get("clientId", "")
+        if (not GUID.fullmatch(principal) or not GUID.fullmatch(client)
+                or str(props.get("tenantId", "")).lower() != request.tenant_id.lower()):
+            raise ValueError("MCP managed identity has missing identifiers or another tenant.")
+        identity_id, app_id = resource_names["identity_id"], resource_names["app_id"]
+        hosting = app.get("identity") or {}
+        attached = {key.lower(): value for key, value in (hosting.get("userAssignedIdentities") or {}).items()}
+        if (hosting.get("type") != "UserAssigned" or set(attached) != {identity_id.lower()}
+                or str(attached[identity_id.lower()].get("clientId", "")).lower() != client.lower()
+                or str(attached[identity_id.lower()].get("principalId", "")).lower() != principal.lower()):
+            raise ValueError("MCP app has a different identity attachment; update cannot repair it.")
+        state = app.get("properties") or {}
+        environments = [state[key] for key in ("environmentId", "managedEnvironmentId") if state.get(key)]
+        if (not environments or any(value.lower() != target.environment_id.lower() for value in environments)
+                or state.get("provisioningState") != "Succeeded"):
+            raise ValueError("MCP app must be provisioned in the approved environment.")
+        registries = self._registries(request)
+        configuration = state.get("configuration") or {}
+        expected = {server: identity_id.lower() for server in registries}
+        actual = {item.get("server"): str(item.get("identity", "")).lower()
+                  for item in configuration.get("registries") or []}
+        if (actual != expected
+                or API_KEY_SECRET not in {item.get("name") for item in configuration.get("secrets") or []}):
+            raise ValueError("MCP registry/secret configuration differs; an authorized bootstrap is required.")
+        for registry_id in registries.values():
+            _ensure_role(self.session, registry_id, principal, ACR_PULL_ROLE, report, False, require_existing=True)
+        native = self._gateway_identity(gateway) if request.add_mcp_to_gateway else None
+        desired = mcp_app_body(request, target, resource_names, identity_id, client, registries,
+                               [*([native] if native else []), *classic], "")["properties"]["template"]
+        if apply:
+            hosting = copy.deepcopy(app["identity"])
+            self.session.arm("PATCH", app_id, {"properties": {"template": desired}}, api_version=APP_API)
+            app = _wait(self.session, app_id, APP_API, self.sleep, matches=lambda value:
+                        _contains_expected(value["properties"].get("template"), desired))
+            if app.get("identity") != hosting:
+                raise RuntimeError("The approved MCP identity changed during update.")
+        report.add(app_id, "updated" if apply else "update", "existing identity, RBAC, registries and secrets unchanged")
+        report.outputs.update(mcp_app_id=app_id,
+                              mcp_url=f"https://{app['properties']['configuration']['ingress']['fqdn']}/mcp",
+                              mcp_identity_client_id=client)
 
     def _adopt(self, request, target, gateway, classic, report, apply) -> None:
         """Add the missing callers to an adopted app; every other setting (and every existing caller) stays."""
@@ -805,9 +885,26 @@ class McpGatewayIntegration:
 
     def _registries(self, request) -> dict[str, str]:
         servers = {IMAGE.fullmatch(image)["server"] for image in (request.mcp_image, request.api_image)}
-        registries = self.session.pages(f"{ARM}/subscriptions/{request.subscription_id}/providers/"
-                                        f"Microsoft.ContainerRegistry/registries?api-version={REGISTRY_API}")
+        if request.registry_resource_ids:
+            registries = []
+            pattern = (rf"/subscriptions/{re.escape(request.subscription_id)}/resourceGroups/[^/?#\\]+"
+                       r"/providers/Microsoft.ContainerRegistry/registries/[A-Za-z0-9]+")
+            for resource_id in request.registry_resource_ids:
+                if not re.fullmatch(pattern, resource_id, re.IGNORECASE):
+                    raise ValueError("Approved registry IDs must identify registries in the project subscription.")
+                registry = self.session.arm("GET", resource_id, api_version=REGISTRY_API)
+                if str(registry.get("id", "")).lower() != resource_id.lower():
+                    raise ValueError("Registry metadata differs from the approved resource ID.")
+                registries.append(registry)
+        elif request.deployment_mode == "update":
+            raise ValueError("Update requires approved registry resource IDs (--registry-resource-id); "
+                             "subscription-wide registry discovery is reserved for full/bootstrap.")
+        else:
+            registries = self.session.pages(f"{ARM}/subscriptions/{request.subscription_id}/providers/"
+                                            f"Microsoft.ContainerRegistry/registries?api-version={REGISTRY_API}")
         found = {item["properties"]["loginServer"].lower(): item["id"] for item in registries}
+        if request.registry_resource_ids and (len(found) != len(registries) or set(found) != servers):
+            raise ValueError("Approved registry resource IDs must match exactly the configured image servers.")
         missing = sorted(server for server in servers if server not in found)
         if missing:
             raise ValueError("MCP images must come from a registry in the project subscription; not found: " + ", ".join(missing))
@@ -879,6 +976,16 @@ def _same_server(current: dict, desired: dict) -> bool:
         return False
     return (all(props.get(key) == wanted[key] for key in ("type", "allowList", "accessState", "blocked"))
             and all(endpoints[0].get(key) == value for key, value in wanted["endpoints"][0].items()))
+
+
+def _contains_expected(current, expected) -> bool:
+    if isinstance(expected, dict):
+        return isinstance(current, dict) and all(_contains_expected(current.get(key), value)
+                                                  for key, value in expected.items())
+    if isinstance(expected, list):
+        return (isinstance(current, list) and len(current) == len(expected)
+                and all(_contains_expected(left, right) for left, right in zip(current, expected)))
+    return current == expected
 
 
 def runtime_settings(request: IntegrationRequest, target: ProjectTarget, identity_client_id: str,

@@ -14,6 +14,84 @@ You can also [ask about Azure dashboards and current project costs](#ask-about-a
 the chatbot can retrieve Azure Cost Management analysis for the selected project's
 resource group, rather than guessing spend from documentation or resource names.
 
+## Use case template example
+
+### Live Voice Agent Chat
+
+An AI colleague you can talk to or type to in a **web browser**, running in Azure
+inside your **Enterprise Scale AI Factory (ESAF) project**. This full-stack
+template combines a private **Azure Container Apps** web application,
+**Microsoft Foundry**, **Azure AI Search**, and optional **Azure Voice Live** with
+your project's private networking and firewall controls. Voice and typed chat
+share the same governed backend, project scope, authorization and grounded answers.
+
+**Security configuration:** encryption is a property of the deployed Azure
+services. **Double encryption** must be supported, explicitly configured and
+verified for each relevant service; it is not an end-to-end guarantee or an
+automatic default of this application.
+
+**Teams meeting audio:** the opt-in [attended ACS bridge](#teams-meeting-audio-attended-preview)
+joins a real Teams meeting as a visibly named external AI participant, sends
+incoming meeting audio through the existing governed voice relay, and publishes
+returned speech into the meeting. It requires an authorized operator to keep a
+supported browser open. This is separate from ordinary
+[browser live voice](#live-voice-optional), a reverse proxy, and the unattended
+Graph application-hosted media-bot architecture. The implementation and local
+contracts are not evidence of a deployed, audible Teams conversation; live
+acceptance remains required.
+
+<table>
+<tr>
+<td align="center" valign="top" width="50%">
+<a href="../../../documentation/v2/20-29/images/26-esaf-agent-chat-voice-light.png"><img src="../../../documentation/v2/20-29/images/26-esaf-agent-chat-voice-light.png" width="480" alt="Live Voice Agent Chat in light appearance, with a grounded answer and source citations"></a><br>
+<sub><b>Light appearance:</b> grounded answers, source citations and the active project scope.</sub>
+</td>
+<td align="center" valign="top" width="50%">
+<a href="../../../documentation/v2/20-29/images/26-esaf-agent-chat-voice-purple.png"><img src="../../../documentation/v2/20-29/images/26-esaf-agent-chat-voice-purple.png" width="480" alt="Live Voice Agent Chat with the Purple theme in dark appearance, showing voice controls and conversation starters"></a><br>
+<sub><b>Purple theme, dark appearance:</b> voice controls and suggested conversation starters.</sub>
+</td>
+</tr>
+</table>
+
+*Illustrative companion UI screenshots; appearance and enabled features depend on the deployed version and configuration. Select an image to view it at full size.*
+
+See [Private application deployment](#private-application-deployment) and
+[Live voice](#live-voice-optional) for setup and prerequisites.
+
+### Deploy ESAF Agent Chat to Azure
+
+[![Deploy ESAF Agent Chat to Azure](../../../portal/agent-chat/deploy-button.svg)](https://portal.azure.com/#blade/Microsoft_Azure_CreateUIDef/CustomDeploymentBlade/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fmain%2Fportal%2Fagent-chat%2Fazuredeploy.json/uiFormDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fmain%2Fportal%2Fagent-chat%2Fform.json)
+
+This preview button deploys the **Foundry agent, knowledge index, private browser chat and live voice**
+into an **existing Dev project**. It is separate from the blue Factory infrastructure button:
+it does not create a Factory, VM, AI models or an Entra sign-in registration.
+
+Choose your **Deployment VM (existing Linux runner)** and **Dev project number**, then review the
+deployment before selecting **Create**. Azure runs the existing deployers on that VM, where they can
+reach your private services. It reads the VM's region and attached identities, and reads the project
+subscription from its `variables.json`. The VM must already have the prepared checkout, tools, network
+access and an identity authorized to deploy into that project.
+
+**You normally do not need to enter paths.** The previous parameter names are now optional, plain-language
+fields under **Advanced settings**:
+
+| Field | What it means | Automatic value |
+|---|---|---|
+| Factory project folder on VM (`consumerRoot`) | Your prepared project repository **on the Linux VM**, not on your PC. It contains project settings and the `azure-enterprise-scale-ml` submodule. | `/opt/esaf/consumer` |
+| Prepared Python on VM (`pythonExecutable`) | The Python program inside the operator environment that already has the required packages. | `<project folder>/.venv-agent-operator/bin/python` |
+| VM identity override (`managedIdentityClientId`) | Which attached identity deploys the application. No need to copy its ID when selection is unambiguous. | The sole user-assigned identity; otherwise the system identity if there are no user-assigned identities. |
+
+If the VM has **multiple user-assigned identities**, choose the authorized client ID in Advanced settings;
+the deployment never guesses or tries identities until one works. You can explicitly enter `system` for
+the system identity. Finding an identity does not grant it project permissions. Azure cannot discover an
+arbitrary checkout or Python installation from the VM name, so custom locations need the path overrides.
+The standard paths must already exist; the button does not download the repository or prepare that environment.
+
+**Create changes Azure and incurs charges**, including knowledge-index embeddings. It waits for the deployment
+and private readiness endpoint; then sign in through your approved private network and try text and voice.
+See the [runner preparation, permissions and troubleshooting guide](../../../documentation/v2/quickstarts/04-first-agent-chat.md#deploy-agent-chat-from-the-azure-portal)
+before the first run. Do not run this deployment concurrently with a project pipeline.
+
 ## Boundaries
 
 - Use existing Foundry, Search, project data storage and internal Container Apps
@@ -486,19 +564,35 @@ currency separation, forecast double-counting and unavailable data.
 
 ## Private application deployment
 
-The web interface follows the palettes in the MAUI Config Wizard's
-`ThemePaletteCatalog`. A **Color theme** selector below **Sign in** chooses
-**Gray and Blue** (the default; its dark values are the app's `GrayAndBlue`
-palette) or **Purple** (purple primary actions, lavender selected surfaces).
-Both palettes keep the same semantic status colors and work in light and dark
-mode. The system mode is respected unless `?scoutTheme=light` or
-`?scoutTheme=dark` explicitly selects one. The color theme comes from the
-page's own choice (kept in the URL fragment as `palette=`, and carried through
-sign-in in the OAuth state, never in browser storage), then the embedding app's
-`?scoutPalette=gray-blue|purple`, then Gray and Blue. The embedded app can
-change it live with the `esaif.agentChat.theme` message's optional `palette`
-field; unknown values are ignored. Error red is reserved for actual errors,
-not normal action buttons.
+The bare application URL `/` opens **Enterprise Scale Azure Factory Agent** in
+the three-panel companion layout by default. No `layout=companion` query is
+required (existing links still work). The same-origin loader works over HTTPS
+and loopback HTTP; embedded host integration remains HTTPS-only. An incompatible
+page keeps its original controls, and `?layout=legacy` is an explicit fallback.
+
+The left panel contains New conversation, audio, Azure/VPN information and
+**Theme**/**Appearance**. Conversation and composer occupy the center. The right
+panel contains **Behind the answer**, tool activity and live speech transcript,
+with **View** and **Actions** at the bottom. Existing forms, handlers, permissions
+and confirmations are preserved; the layout does not acquire tokens or start
+the microphone. The app-only browser launcher is not duplicated in a browser.
+
+Themes are **Gray**, **Purple** (purple accents on neutral gray surfaces), and
+**Blue / Yellow** (navy Dark or pale blue-gray Light surfaces with a yellow
+footer). Purple ESAF is removed. Appearance respects the system unless
+`?scoutTheme=light|dark` is supplied. Existing `palette=gray-blue|purple`
+fragment and `scoutPalette`/host-message contracts remain unchanged; Blue / Yellow
+is presentation-only and retained as `companionTheme=blue-yellow`. Old
+`companionTheme=purple-accent` links migrate to Purple. Error red remains reserved
+for errors, not normal action buttons.
+
+The thinking line is indeterminate, with a reduced-motion alternative. Current
+question and latest answer have local thumbs up/down, plain-text copy, and
+confirmed display-only deletion; these do not write feedback to a service or
+delete server operation history. The `esaif-maui-layout*` files are bundled in
+`aifactory_agent/static` for normal deployments, not injected by a development
+browser. They mirror the Config Wizard presentation resources; synchronize them
+with its `tools\Export-AgentChatPresentation.ps1` when changing the shared UX.
 
 Answers render Markdown headings, emphasis, nested lists, tables, blockquotes
 and code, with evidence markers linked to the corresponding source entries.
@@ -531,20 +625,468 @@ content and protect its container and deployment permissions.
   --python-version 312 --implementation cp --abi cp312 --only-binary ":all:" `
   -r requirements.lock.txt pip==25.3
 
-# Read-only deployment plan:
+# Privileged bootstrap plan (creates identities, scoped RBAC and app/job attachments):
 .\.venv\Scripts\python.exe deploy.py --config config.local.json `
-  --environment aif-mcp-project001-dev-env
+  --environment aif-mcp-project001-dev-env --mode bootstrap
 
-# Only after approval of the printed scope and grants:
+# Authorized deployment identity only, after approval of the scope and grants:
 .\.venv\Scripts\python.exe deploy.py --config config.local.json `
-  --environment aif-mcp-project001-dev-env --apply
+  --environment aif-mcp-project001-dev-env --mode bootstrap --apply
+
+# Later, using the ordinary project updater's own authorized context:
+.\.venv\Scripts\python.exe deploy.py --config config.local.json `
+  --environment aif-mcp-project001-dev-env --mode update
+.\.venv\Scripts\python.exe deploy.py --config config.local.json `
+  --environment aif-mcp-project001-dev-env --mode update --apply
 ```
+
+`bootstrap` is the explicit privileged initial/full deployment, including the
+refresh job and its separate identity. `full` (also the backwards-compatible
+default) retains that behavior; it is **not** a project-user update path.
+A precreated identity alone is insufficient: full deployment still creates
+role assignments and submits identity attachments.
+
+`update` reads the exact owned app, refresh job and named identities, checks the
+tenant, attached client/principal IDs, internal environment and existing required
+scoped roles, then patches only workload templates, schedule/scale and bundle
+tags. It submits **no** identity, role-assignment or identity-attachment writes,
+never invokes the identity/application/refresh Bicep templates, and verifies the
+persisted update. Use the same `--app-name`, `--identity-name`,
+`--refresh-job-name` and `--refresh-identity-name` overrides used at bootstrap.
+Missing grants/resources or mismatched identities stop the update; they are not
+silently repaired. Enabling voice or changing the approved service targets may
+require an authorized bootstrap to establish their roles first.
+
+The updater still needs workload write and metadata-read permissions, private
+connectivity and **separately approved Blob write access to the configured bundle
+container**. Resource-management rights are not data rights. `groups-v1` managed
+identity/access-administration exclusions remain deliberate; do not grant
+blanket Managed Identity Contributor or RBAC Administrator to make updates work.
+Web Entra registration, ACS prerequisites and consent remain explicit external
+administrative operations. This command never creates those Entra permissions.
 
 Application resources are tagged `managed-by: enterprise-scale-ai-factory-agent`.
 The bootstrap needs Blob-role propagation and private DNS. The startup probe
 allows bounded initialization time. `/health/live` means process alive;
 `/health/ready` includes prerequisites and must not be interpreted as operational
 readiness while sign-in or knowledge is blocked.
+
+## Teams meeting audio (attended preview)
+
+**Status (2026-11-20): bidirectional meeting audio demonstrated in the authorized
+Spider project001 development test.** The visibly admitted ACS participant
+received non-silent Teams audio, the existing private project001 backend returned
+an authoritative answer, and a participant confirmed hearing its speech clearly
+inside Teams. No audio or transcript was retained as evidence.
+
+This is not full lifecycle or production acceptance. The test also exposed an
+authorization-denied turn that ended the session, exact SDK origins absent from
+the initial CSP, and delayed local self-monitoring. The participant confirmed
+that local-speaker suppression removed the delayed copy of their voice.
+The initial half-duplex configuration also blocked spoken interruption and the
+inherited delegated answer chain added substantial response latency. Natural full-duplex
+barge-in, all lifecycle negative cases and managed Voice Agent hosted-conversation-
+engine integration are not established by this successful audio loop.
+Mock tests, deployment health and generated PCM remain insufficient evidence
+without actual remote playback confirmation.
+
+The transport follows the
+[Microsoft ACS meeting delegate sample](https://github.com/Azure-Samples/voicelive-webapp/tree/main/samples/teams-meeting-delegate):
+
+```text
+Teams meeting (visible external AI participant)
+    <-> ACS Calling SDK in attended Edge/Chrome
+    <-> authenticated private ESAF /api/voice/ws
+    <-> existing Voice Live + Conversation.answer/prepare
+    <-> existing exact-scope knowledge, grants and grounding
+```
+
+Only the remote Teams stream enters the relay. The outgoing `LocalAudioStream`
+contains generated audio, never the operator's microphone. No public reverse
+proxy, Windows media VM, Graph calling application permission, Teams-native bot
+registration, or Teams app package is required for this external ACS participant
+route. It is **not** an unattended bot: closing the tab, losing the connection,
+changing account/scope, or expiry ends the session. A Teams app manifest alone
+would not add media functionality.
+
+The [Voice Agent community hub](https://github.com/microsoft/voice-agent) also
+describes delegation, inline subagents and a hosted conversation engine. Those
+are different voice orchestration options, not Teams transports. This bridge
+reuses the existing ESAF voice orchestration; it does **not** deploy or prove the
+new managed Voice Agent hosted-conversation-engine feature. That separate PG
+experiment needs a compatible hosted adapter, supported private connectivity,
+authenticated session binding and an enabled regional
+[`voice_conversation_engine:1.0.0` route](https://learn.microsoft.com/azure/foundry/how-to/voice-first-with-hosted-agent).
+An arbitrary private HTTP endpoint cannot replace that protocol.
+
+### Prerequisites and authorization
+
+- An existing private Agent Chat deployment with working browser sign-in,
+  grounding, approved knowledge and enabled Voice Live. Ordinary chat remains
+  unchanged when `teams_meetings.enabled` is false.
+- A separately approved Azure Communication Services resource. Its trusted token
+  broker is the existing runtime managed identity; no connection string, key or
+  Foundry credential is sent to the browser. The browser receives a short-lived
+  ACS VoIP token, which is **not** itself meeting-bound.
+- A dedicated work/school Teams test meeting, explicitly approved meeting link,
+  informed consenting participants, and an organizer who controls admission.
+  The organizer's policy must allow ACS/anonymous participation and audio.
+  Do not disable tenant protections, E2EE, lobby rules or other policies silently.
+- A small, controlled roster in one explicitly approved meeting tenant: at most 32 approved remote users, one
+  endpoint each. Anonymous, PSTN, room/shared-device, other bots, unknown
+  identities, incomplete rosters and unapproved users are rejected.
+- By default the meeting and backend share a tenant, and every allowed listener
+  must already have the exact scope's `knowledge.read` grant. The application
+  rechecks those grants. An explicitly approved external audience instead needs
+  the meeting-only disclosure policy described below. A roster ID or a spoken name is
+  not an authenticated user token; this attended pilot relies additionally on
+  organizer-controlled admission in the approved meeting tenant and an explicitly meeting-safe
+  knowledge scope. It is not a general confidential multi-tenant meeting solution.
+
+For a meeting in another tenant, set both `meeting_tenant_id` to its independently
+verified tenant ID and `external_audience_disclosure_approved: true` in that exact
+meeting policy. The operator must explicitly approve the entire readable scope
+for the exact verified Teams object IDs in `allowed_participant_object_ids`.
+This is permission to hear answers in this one meeting, **not** an application
+grant, guest invitation, tenant-wide permission, or Azure role. Do not copy
+foreign object IDs into the backend tenant's `auth.grants` or invent guest mappings.
+The host still authenticates to the backend and retains its existing exact-scope
+grant; meeting tools remain knowledge-only. Tenant, audience-list or approval
+changes invalidate active sessions, including voice resets. Without this explicit
+opt-in, cross-tenant disclosure is denied. Long join links must contain matching
+tenant context; short links are bound to the exact operator-approved policy.
+
+The meeting principal has only `knowledge.read` for the one approved scope.
+Factory, costs, graph and write capabilities are excluded even when the host
+has broader permissions. Neither the voice model nor a participant can approve
+Factory changes. `meeting_safe_knowledge` explicitly approves **all knowledge
+readable in that scope** for this meeting, not merely a harmless example question.
+Do not set it for an unrestricted project corpus containing private material.
+
+**Admission race:** Teams roster notifications cannot recall audio already sent.
+Pause/leave **before** admitting anyone new. Any observed participant, endpoint
+or count uncertainty immediately closes processing/output and leaves; rejoining
+requires explicit approval again. This is not an atomic pre-admission guarantee.
+
+### Configuration and deployment
+
+Merge an explicitly reviewed block into the existing application configuration:
+
+```json
+{
+  "teams_meetings": {
+    "enabled": true,
+    "voice_mode": "inherit",
+    "full_duplex": false,
+    "acs_endpoint": "https://<acs-resource>.communication.azure.com",
+    "allowed_host_object_ids": ["<authenticated-operator-object-id>"],
+    "connect_origins": [
+      "https://<reviewed-acs-signaling-host>",
+      "wss://<reviewed-acs-signaling-host>"
+    ],
+    "policies": [{
+      "id": "approved-synthetic-test",
+      "scope_key": "project001-dev",
+      "meeting_url": "<exact-approved-https-Teams-meeting-link>",
+      "meeting_tenant_id": null,
+      "external_audience_disclosure_approved": false,
+      "meeting_safe_knowledge": true,
+      "allowed_participant_object_ids": ["<approved-listener-object-id>"]
+    }],
+    "display_name": "ESAF Agent",
+    "max_session_seconds": 900
+  }
+}
+```
+
+Replace every placeholder; the closed schema rejects arbitrary URLs, wildcard
+origins and missing policy. `connect_origins` is an exact operator-reviewed CSP
+allowlist for the selected ACS deployment, not a generic wildcard workaround.
+Use [ACS network requirements](https://learn.microsoft.com/azure/communication-services/concepts/voice-video-calling/network-requirements)
+and actual SDK connection diagnostics to resolve required origins; never make the
+private backend public to fix a browser signaling failure. The browser needs both
+its approved private ESAF route and ACS/Teams media connectivity.
+
+`infra/teams-meeting-acs.bicep` is a separate resource-group-scoped template for
+an approved new ACS resource. It disables local/key authentication and changes
+no existing app or network. Its optional `grantTokenBrokerContributor` flag is
+**false by default**. Contributor at the single ACS resource is a documented
+pilot option but grants resource-management rights and is **not a token-only
+least-privilege role**. Require explicit approval or an independently validated
+narrower role; never grant it at subscription scope for convenience.
+
+```powershell
+# Set these from the approved project's configuration and existing runtime identity.
+az deployment group what-if --subscription $subscriptionId --resource-group $resourceGroup `
+  --template-file .\infra\teams-meeting-acs.bicep `
+  --parameters communicationServiceName=$acsName runtimePrincipalId=$runtimePrincipalId `
+    dataLocation=Europe grantTokenBrokerContributor=false
+```
+
+Only after reviewing the exact resource and RBAC changes, deploy using the same
+parameters with `az deployment group create`. Existing ACS resources should be
+reviewed and reused rather than overwritten by this creation template. Use the
+returned host name in `acs_endpoint`. The configuration accepts both global
+(`<name>.communication.azure.com`) and regional
+(`<name>.<geography>.communication.azure.com`) ACS hosts; use the actual deployed
+host name rather than constructing one. The normal application `deploy.py --config`
+flow consumes the meeting settings and includes the browser bundle and locked
+identity SDK; it does not provision ACS or silently grant its roles.
+
+Meeting tickets and cleanup state are process-local. Enabled deployments enforce
+**one replica and one ASGI worker**; ordinary browser deployments keep their
+existing scale defaults. Restarts and deployments end active meetings. This is a
+non-HA pilot, not distributed session coordination.
+
+The ACS Calling SDK 1.46.1 and Communication Common 2.5.0 are locally bundled under
+`static/vendor`; supplier licenses are preserved in `static/teams-meeting-frontend`.
+No runtime CDN is needed. To rebuild with the locked development dependencies,
+run `npm ci` and `npm run build` in that frontend folder, then remove its
+`node_modules` after development. Application packaging excludes that directory
+while retaining the generated SDK and supplier notices.
+
+### Join, mute, stop and leave
+
+In supported desktop Edge/Chrome, sign in to the private Agent Chat page, select
+the approved scope, enter the exact approved meeting link and acknowledge consent.
+Select **Join with AI audio** and have the organizer admit **ESAF AI meeting
+assistant**. The tab must stay open and attended; use headphones if the operator
+also attends through a separate Teams client. WebView2 is not the supported host
+for this pilot.
+
+**Mute assistant** suppresses new capture/output, flushes queued speech and ends
+the current governed voice session while keeping the ACS participant connected.
+**Resume assistant** uses a fresh one-use ticket and a new voice-service
+connection, only while the roster remains approved. Generation checks prevent
+the previous session's cleanup or delayed output from affecting the new one;
+expiry is never extended. Already-submitted synchronous reads may finish, but
+their canceled output cannot resume playback.
+**Stop speaking** similarly replaces the voice session before listening again.
+This adds a new voice handshake, not another Teams participant. **Leave meeting**
+immediately tears down local media, closes the relay and attempts ACS identity
+cleanup. The bridge never calls `stopAudio()`, which can fall back to the device
+microphone. Failed remote cleanup is shown explicitly; token revocation alone
+does not instantly disconnect a participant.
+
+For delegated voice, audio metadata must match its following PCM frame and
+cannot cross a reset. Browser speaker playback receipts are preserved for the
+ordinary browser interface. The Teams bridge does not turn its sender's render
+position into a claim that remote attendees heard the audio: it sends no playback
+receipts, so interrupted native history is truncated conservatively. Human
+confirmation in a Teams client remains the playback acceptance evidence.
+
+The compatibility default `full_duplex: false` suppresses incoming audio while
+the assistant speaks; spoken interruption cannot work in that mode. With the
+explicit server-side `teams_meetings.full_duplex: true`, remote participant audio
+continues into the voice relay during playback, allowing Voice Live's speech
+detection to cancel the current response and flush unsent outgoing audio.
+The SDK local speaker remains muted; raw meeting input is never mixed with the
+assistant's outgoing speech. Pause, reset, consent and roster gates still apply.
+Remote acoustic echo conditions and interruption perceived by Teams participants
+require a live follow-up; this flag alone does not establish a latency guarantee.
+
+`teams_meetings.voice_mode: "inherit"` preserves ordinary browser voice behavior.
+An explicit `"realtime"` selects the existing governed native speech path for
+meeting tickets only: `Conversation.prepare` supplies scoped evidence and
+per-call authorization before native generation, and final citation validation
+still applies. It avoids waiting for a complete `Conversation.answer` from a
+second model before beginning speech. Model/voice/endpoint settings are inherited,
+not chosen by the browser; incompatible native model configuration fails closed.
+Ordinary browser voice remains unchanged. This is native Voice Live, not the
+separate managed Voice Agent hosted-conversation-engine feature.
+
+Use **Stop speaking** for explicit session-reset interruption. Reconnect is fail-closed:
+the assistant leaves and requires a fresh explicit join, rather than silently
+capturing again. These limitations must be included in the live test report.
+
+The ACS local speaker is muted separately with `muteIncomingAudio()`: otherwise
+an operator attending in Teams on the same computer can hear a delayed copy of
+their own speech from the assistant's browser. Raw remote capture and the
+assistant's outgoing speech remain active; this is not microphone mute, call
+hold, or evidence that AI processing has stopped. If local playback cannot be
+muted, the bridge leaves instead of introducing a second audible meeting path.
+
+For an independently authorized Windows Snipping Tool recording, enable its
+**microphone capture** and **system audio** separately, and choose the same
+working input device used by Teams in Snipping Tool's own recording toolbar.
+Changing Agent Chat's microphone affects browser-only voice, not Teams or the
+screen recorder. Do not restore local self-monitoring to make the recorder pick
+up your voice: that reintroduces echo and can create feedback. This application
+neither starts nor configures screen recordings.
+
+No recording, transcript storage or meeting recap is implemented by this bridge.
+It refuses or leaves when Teams recording/transcription or additional Teams
+consent is active, with a visible notice; it never grants consent automatically.
+Check downstream Voice Live/model tracing and retention independently. A muted
+incoming playback device does not mean the SDK stopped receiving audio.
+
+### Live acceptance and rollback
+
+In a subsequent synthetic comparison through the actual private meeting relay
+(no Teams join, microphone capture or recording), two identical generated
+questions took **16.84 s and 11.99 s** from speech end to first returned audio in
+inherited delegated mode. The explicit native meeting profile took **6.87 s and
+6.37 s**, with one completed exact-scope answer and three validated citations in
+each run. That is about a **54% mean reduction across these two samples**, not an
+instant-response guarantee. A grounding timing of 5.17 s accounted for most of
+the remaining delay; authorization and snapshot validation were not skipped.
+Additional interruption runs returned first audio in 6.37 s, 11.65 s and 6.25 s.
+The slow outlier shows that response latency remains variable and is not solved
+to a consistently near-instant target.
+
+A separate synthetic overlapping utterance received the native interruption
+acknowledgement in **513 ms**, with no further audio bytes during the remaining
+utterance after acknowledgement. A repeat acknowledged interruption in **495 ms**,
+returned zero audio bytes during the remainder of the overlapping input, then
+completed a replacement exact-scope answer with three validated citations.
+All synthetic sessions were closed and their ACS identities cleaned up.
+This establishes live relay/model behavior plus the
+client's automated capture/flush contract; it does not replace a follow-up test
+of interruption and audible latency inside real Teams clients.
+
+Use synthetic, non-sensitive questions and record only non-content evidence:
+approved call/session identifiers, configured backend/scope, nonzero inbound and
+outbound audio counts, response timing, lifecycle outcome and a participant's
+confirmation of hearing the expected answer **in Teams**. Do not save raw audio,
+transcripts, tokens, meeting links or content-bearing diagnostics by default.
+
+Demonstrate the visible roster entry, real inbound speech, grounding through the
+intended project001 backend, audible answer, mute/resume, Stop speaking, Leave,
+expiry, connection loss, duplicate-join rejection, denied host/scope/listener,
+recording-state changes and newcomer handling. Verify that stop/leave ends audio
+forwarding and that stale output cannot replay after rejoining. Browser-only
+playback and a green readiness endpoint do not pass these criteria.
+
+Rollback: leave active meetings, disable `teams_meetings`, redeploy the previous
+approved application revision/configuration, and remove only this pilot's
+explicitly created ACS resource/role assignment after confirming no consumers.
+The existing private browser chat and voice remain available. No Windows VM
+cost is required for this route; ACS usage, existing voice/model inference,
+Search and Container Apps still incur their applicable metered costs. No fixed
+price or measured latency is asserted here.
+
+## Source links in Teams meeting chat (opt-in)
+
+The attended bridge can prepare a **source-link message** from a completed,
+validated meeting answer. It does not post automatically when the model speaks
+or when somebody says "send the link". In the attended UI, eligible source links
+automatically open the exact preview, including any collapsed companion drawers.
+Preparing a preview does not obtain a chat token or send anything. The operator
+reviews the destination and text, checks the explicit approval box, and selects
+**Post approved links**. The client API retains manual **Preview source links**
+unless automatic preview is explicitly selected. This is not arbitrary message
+sending or a transcript/answer export.
+
+**Implementation is separate from live acceptance.** Delivery on a specific
+ACS resource and meeting requires an actual approved send and confirmation in
+Teams. An SDK import, chat token, prepared draft or mock send does not prove it.
+
+### Configure one approved persistent-chat destination
+
+Add these fields to the existing `teams_meetings` settings and the matching
+meeting policy, retaining the rest of that configuration:
+
+```json
+{
+  "teams_meetings": {
+    "chat_enabled": true,
+    "chat_allowed_link_hosts": ["learn.microsoft.com", "github.com"],
+    "policies": [{
+      "id": "approved-test",
+      "chat_thread_id": "<verified-19:meeting-thread-id@thread.v2>",
+      "chat_disclosure_approved": true
+    }]
+  }
+}
+```
+
+This is a **configuration fragment**, not a complete configuration or a runnable
+placeholder. Defaults leave chat disabled. Obtain the actual thread ID from the
+connected call's `call.info.threadId`, independently verify it belongs to the
+approved meeting, and configure that exact value. A short meeting URL or a
+person's email is not a chat thread ID. The browser compares its connected call
+to the configured thread before previewing or sending; the backend enforces the
+same binding independently. There is no dynamic model-selected destination.
+
+Chat disclosure approval is separate from audio consent: Teams chat persists,
+may be accessible to absent members or later readers, and follows its own
+retention/DLP rules. The operator must approve the selected source URLs for
+**everyone with access to the chat**, not merely the current media roster.
+Do not add guest accounts, general Agent Chat grants or Azure roles to make this
+work. Sharing a URL does not grant permission to open a private document.
+
+### Server-side transport and safety
+
+The ordinary browser receives only its existing ACS **VoIP** token. On a
+confirmed send, the server's managed-identity token broker acquires a separate
+**chat-scoped token for the same admitted ACS identity**, and sends through the
+Python `azure-communication-chat==1.3.0` SDK. No chat token, connection string,
+Foundry credential or Chat SDK is added to the browser.
+
+Only `source_url` values from a completed answer's citations are candidates.
+URLs extracted from free-form model prose, transcripts or client-provided text
+are not accepted. The server applies the configured exact HTTPS host allowlist,
+bounds/deduplication and unsafe-URL restrictions. Query-bearing URLs are rejected
+instead of potentially disclosing signed credentials. Some otherwise legitimate
+links will therefore be unavailable for this deliberately narrow first version.
+
+The server keeps bounded, short-lived offer/preview state in memory, not complete
+meeting transcripts. Preview and send are bound to the authenticated host and
+client, meeting session, current voice generation, approved thread and current
+policy. Reset, expiry, audience/policy changes and leave invalidate stale work.
+Changing the preview text in the browser cannot change the server's exact draft.
+A later answer also replaces the offer and clears any unsubmitted approval; the
+UI explains when no replacement links are available. No preview survives an
+invalid session merely to keep the posting button enabled.
+
+Sending is single-flight. A repeated request cannot silently send another copy.
+If delivery is uncertain after a timeout, the UI says so and does not retry
+automatically; check Teams before asking for a new post. Already transmitted
+messages cannot be recalled merely because the meeting later ends. Chat failure
+is surfaced separately and does not intentionally terminate the working voice
+connection.
+
+When diagnosing a missing post, distinguish the completed answer's link offer,
+the `/links/preview` request, the explicit operator confirmation, and the
+`/links/send` response. No preview/send request means delivery was never attempted,
+not that Teams rejected the message. The UI distinguishes expired/replaced
+offers, sign-in, denied access, rate limits and uncertain delivery using bounded
+server-owned error codes; it never displays raw service errors. Even a successful
+send response still needs confirmation that the intended meeting chat displays
+the message and that its links are usable.
+
+The endpoints are:
+
+```text
+POST /api/teams-meetings/sessions/{id}/links/preview
+POST /api/teams-meetings/sessions/{id}/links/send
+```
+
+Both require the existing authenticated host. The send request contains a
+server-owned draft identifier and explicit confirmation, never arbitrary text
+or arbitrary URLs.
+
+### Platform limits and live test
+
+Microsoft documents ACS meeting chat in
+[Add Teams meeting chat to your app](https://learn.microsoft.com/azure/communication-services/quickstarts/chat/meeting-interop).
+The same admitted ACS identity participates in chat while allowed by the meeting
+and service. This implementation neither creates an unrelated chat nor uses
+Graph migration permissions to impersonate a user.
+
+**ACS Chat, including Teams meeting interop chat, retires September 30, 2028.**
+The [current retirement guide](https://learn.microsoft.com/azure/communication-services/acs-retirement-and-breaking-changes-guide)
+also warns about restrictions on retiring services. A newly created resource's
+chat eligibility must be verified; failures do not authorize using an unrelated
+older resource or changing tenant policies. A Teams-native messaging bot
+installed in the target meeting chat is the longer-term alternative, separate
+from the existing ACS audio transport.
+
+For acceptance, use one harmless public source link. Confirm the exact message
+in the preview, send once, verify its message ID and its appearance as the
+assistant in the intended Teams chat, and open the link. Also exercise wrong
+thread, expired preview, revoked policy and duplicate request cases. Verify
+voice remains functional and no chat message is sent before confirmation.
 
 ## Live voice (optional)
 
@@ -553,6 +1095,22 @@ pulsing circular orb that reflects what the agent is doing: *connecting*,
 *listening*, *thinking*, *speaking* or *error*. With reduced-motion preferences
 the orb stays still and the state is still announced as text. Typing keeps
 working when voice is disabled, unavailable or blocked.
+
+**Audio settings** in the voice panel selects a microphone or **System default**.
+The choice is kept only in memory for the current page; no device preference, audio,
+transcript or token is saved by these settings. **Refresh devices** only lists devices.
+**Allow microphone** explicitly requests browser/app permission, briefly opens a local
+stream to reveal labels, and immediately stops every track without transmitting audio.
+Device names may remain generic until permission is granted. Browser/app, OS privacy
+restrictions and the page's Permissions-Policy still apply; settings cannot bypass them.
+Changing inputs or losing the selected device stops voice and requires **Start talking**
+again. An unavailable selection stays visible; another microphone is never silently selected.
+
+The optional `audio-input.js` controller takes injected browser APIs and supplies exact
+device constraints to the existing voice capture path, before its first `await`.
+`audio-input-ui.js` binds only `voice-*` nodes inside the original voice card, with labels
+from `audio-input.en.js`; it does not depend on the three-panel layout or native host privileges.
+Legacy embeds without these assets keep their existing default-input behavior.
 
 Enable it with `"voice": {"enabled": true}` in the configuration. The project
 pipeline sets this when `enableAIFactoryAgentLiveVoice` is `true` next to
@@ -565,7 +1123,7 @@ deployed by hand, add the `voice` block to your own `config.local.json` and run 
 
 **Which voice technology does it use?**
 
-Both modes use the **Azure Voice Live API** (`wss://<foundry-account>.services.ai.azure.com/voice-live/realtime`,
+All three modes use the **Azure Voice Live API** (`wss://<foundry-account>.services.ai.azure.com/voice-live/realtime`,
 `api-version` `2026-04-10`) on the project Foundry account. No separate Azure Speech resource or Speech SDK
 pipeline (speech to text, then chat, then text to speech) is used. The mode decides who writes the answer and
 whose voice speaks it:
@@ -573,12 +1131,22 @@ whose voice speaks it:
 | `voice.mode` | Speech in | Who writes the answer | Voice out |
 |---|---|---|---|
 | `speech_shell` (default; the pipeline baseline) | Voice Live transcription and turn detection | The same `Conversation.answer()` as typed chat (grounded, cited) | An Azure neural voice through Voice Live (`voice_type: "azure-standard"`, default `en-US-Ava:DragonHDLatestNeural`) |
-| `realtime` (opt-in, e.g. Spider project001 Dev) | The GPT realtime model hears the audio itself (`gpt-realtime-mini`, `gpt-realtime` or `gpt-realtime-datazone`) | The realtime model, with the evidence, read tools and citation checks from `Conversation.prepare` | The realtime model's own voice (`voice_type: "openai"`, for example `coral`) |
+| `realtime` (opt-in) | The GPT realtime model hears the audio itself (`gpt-realtime-mini`, `gpt-realtime` or `gpt-realtime-datazone`) | The realtime model, with the evidence, read tools and citation checks from `Conversation.prepare` | The realtime model's own voice (`voice_type: "openai"`, for example `coral`) |
+| `delegated` (opt-in; preserves the existing Spider browser deployment) | Voice Live audio and final transcription | The same authenticated `Conversation.answer()` as typed chat; the voice model is only a presentation layer | Native speech of the authoritative specialist result; spoken rephrasing remains provisional |
 
 Choose the mode in your configuration (or in the customer overlay named by `aifactoryAgentConfigFile`), for
 example `"voice": {"mode": "realtime", "model": "gpt-realtime-mini", "voice_type": "openai", "voice_name": "coral"}`.
 `speech_shell` keeps typed and spoken answers identical; `realtime` answers faster and sounds more natural, with
 the verification trade-off described below.
+
+For `delegated`, `delegation_trigger: "model_tool"` forces the transcribed question
+through `ask_specialist` before speech; `"transcript"` calls the same specialist
+directly after transcription, avoiding that preliminary model-tool response.
+Neither trigger grants permissions or delegates business reasoning to the voice
+model. Preserve the deployed mode and trigger during a Teams rollout rather than
+silently switching an existing browser to `speech_shell` or `realtime`.
+This compatibility mode is direct Voice Live orchestration, **not** a managed
+Foundry Voice Agent or the hosted conversation-engine protocol.
 
 **How it works**
 
@@ -663,6 +1231,7 @@ reuse the current text session rather than acquiring a separate token.
 |---|---|---|
 | `enabled` | `false` | Registers the voice routes and shows the voice card. |
 | `mode` | `speech_shell` | Set `realtime` with a supported native model to remove the external answer-model/TTS chain. |
+| `delegation_trigger` | `model_tool` | In `delegated` mode, `transcript` invokes the authenticated specialist directly from the final transcript. Other modes reject this override. |
 | `endpoint` | derived | `https://<foundry-account>.services.ai.azure.com` from `azure.foundry_account`; only Foundry/Cognitive Services hosts are accepted. |
 | `model` | `gpt-4.1-nano` | Shell billing tier; native mode requires `gpt-realtime-mini`, `gpt-realtime` or `gpt-realtime-datazone`. Approve regional availability and processing scope separately. |
 | `voice_name` | `en-US-Ava:DragonHDLatestNeural` | Fixed for the whole session. |
@@ -855,7 +1424,10 @@ Configure `auth.client_id`, `auth.audience`, `required_scope` and exact object-I
 grants before web use. Entra tokens are checked for the configured tenant,
 issuer, audience, validity and delegated scope. No browser-provided user ID,
 audience toggle, model argument or managed identity establishes user authority.
-Tokens stay in browser memory; the frontend uses authorization-code PKCE.
+Tokens stay in browser memory; the frontend uses authorization-code PKCE. After
+the backend validates a browser principal, tab-scoped session storage retains
+only a versioned SHA-256 binding of that principal and the configured public
+client/audience. It stores no token, refresh secret, email or raw object ID.
 
 The operator can plan and configure a **dedicated** single-tenant browser identity:
 
@@ -876,13 +1448,30 @@ This creates an owned application and service principal with only the Agent's
 `access_as_user` delegated scope, an exact SPA redirect, v2 tokens and that
 user's app assignment. No client secret, Microsoft Graph permission, Azure
 resource role, MAUI registration edit or Factory write enablement is included.
-Registration drift is a blocker, not silently reset. Settings are saved to ignored
+Registration drift is a blocker, not silently reset.
+
+Each Agent gets its own registration, named after the redirect URI host:
+`Enterprise Scale AI Factory Agent (<app>.<environment>)`, for example
+`Enterprise Scale AI Factory Agent (aifactory-agent-project001-dev.nicegrass-1a2b3c4d)`
+(the Container App name and the first label of the environment's default
+domain). So several Factories and projects in one tenant never share or fight
+over one application. `--display-name "<name>"` sets another name; pass the same
+value on every later run. The plan and result show it as `display_name`.
+A legacy registration with the fixed name `Enterprise Scale AI Factory Agent`
+(before 2026-11) is still reused, but only for the same redirect URI; another
+Factory's legacy registration is left untouched and a new, named one is created.
+The owner tag, exclusive directory ownership and drift checks apply to both. Settings are saved to ignored
 `config.local.json`; use it for the next approved `deploy.py --apply`.
 
 The standalone browser may reuse the Microsoft sign-in session already on the
-machine. It never borrows ARM or other Azure CLI tokens: those target different
-APIs. The embedded MAUI host below requests a separate Azure CLI token for this
-Agent API's own audience only, after the explicit pre-authorization it describes.
+machine. On page refresh it may request a new PKCE code with `prompt=none`, but
+publishes the restored session only after `/api/context` matches the prior
+principal/configuration binding. Account changes, missing/corrupt bindings,
+explicit sign-out and recovery failures clear the marker and require interactive
+sign-in; tenant or consent policy may also require interaction. It never borrows
+ARM or other Azure CLI tokens: those target different APIs. The embedded MAUI
+host below requests a separate Azure CLI token for this Agent API's own audience
+only, after the explicit pre-authorization it describes.
 For v2 access tokens the backend `auth.audience` is the API's client-ID UUID;
 the requested scope remains `api://<client-id>/access_as_user`. Your tenant may
 require an administrator to approve consent to this Agent-specific permission.
@@ -1125,6 +1714,21 @@ Closing a progress feed does not cancel a job.
   `azure.application_insights_connection_string`. Capture health, retrieval/tool
   errors, latency and model token usage without prompt bodies or credentials.
   Container Apps startup/application logs remain available in Azure.
+- **Chat usage events (`aifactory.chat`)** feed the My Project **Usage & outcomes** report. With
+  `azure.application_insights_connection_string` set (deploy.py resolves it from `azure.application_insights_name`),
+  the app sends one Application Insights custom event per authorized question (text chat and each spoken turn),
+  emitted in one place: `aifactory_agent/chat_events.py`. Properties are strings only:
+  `event_id`, `factory`, `scaleset`, `project`, `environment`, `kind`, optional `store`, and for
+  `kind=question` `conversation_id` and `question_id` (optional pseudonymous `device_id`, not sent today).
+  `kind=feedback` (`conversation_id`, `question_id`, `rating` = `up`/`down`) is supported by the emitter but not
+  sent: the chat's thumbs are local only. IDs are random 32-hex values; question/answer text, names, emails, IPs
+  and Entra object IDs are never sent. The placement comes from the `telemetry` settings section:
+  `factory_id` and `scale_set_id` (registered catalog IDs; default `factory.factory_id`/`factory.scale_set_id`),
+  `project_number` (1-3 digits), `environment` (`dev`/`stage`/`prod`) and optional `store`. The live voice pipeline
+  writes `project_number` and `environment`, and the catalog IDs from `aifactoryAgentFactoryId` /
+  `aifactoryAgentScaleSetId`. If any of the four is missing, no event is sent and one warning is logged.
+  Events are never sampled (log records carry no sample rate; `enable_trace_based_sampling_for_logs=False`), so
+  each row has `ItemCount` 1. Keep ingestion sampling off on the Application Insights resource.
 - For access failures, inspect the exact requesting user grant, token audience,
   service-role propagation, private DNS and the active scope. Do not enable
   public access or grant Contributor as a shortcut.

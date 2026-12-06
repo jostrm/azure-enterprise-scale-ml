@@ -78,8 +78,19 @@ def discover(project_file: Path) -> dict:
         **{key: project[key] for key in (
             "input_data", "input_path", "gpu_compute", "datastore", "serving", "credential",
             "managed_identity_client_id", "use_common_datalake_storage", "storage_targets", "common_resource_group",
+            "output_storage", "artifact_storage", "job_identity", "managed_identity_resource_id", "persona_access_mode",
         ) if key in project},
     }
+    if "enablePersonas" in values:
+        deployment_mode = "groups-v1" if boolean(values["enablePersonas"]) else "legacy"
+    else:
+        deployment_mode = values.get("persona_access_mode", "legacy")
+    if deployment_mode == "groups-v1":
+        if runtime.get("persona_access_mode", "groups-v1") != "groups-v1":
+            raise ValueError("Project runtime cannot downgrade the deployment's groups-v1 access mode")
+        runtime["persona_access_mode"] = "groups-v1"
+    elif deployment_mode != "legacy":
+        raise ValueError("Unsupported deployment persona_access_mode")
     if project.get("lake"):
         runtime["lake"] = project["lake"]
     if project.get("environment_asset"):

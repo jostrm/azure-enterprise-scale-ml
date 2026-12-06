@@ -54,11 +54,9 @@ endpoints through the Factory API or `azurefactory request`. Resolve version
 incompatibilities before continuing; do not bypass them by switching to a legacy
 deployment route.
 
-Choose the network topology using the
-[setup guide](24-end-2-end-setup.md#choose-the-setup-path), including its
-[integrated-hub limitation](24-end-2-end-setup.md#current-integrated-hub-limitation).
-`access_hub_mode:"integrated"` with `setup_hub_access:true` describes an owned
-hub, but support depends on the selected release and workflow.
+Choose the network topology using
+[hub and network modes](../concepts/hub-and-network-modes.md).
+`access_hub_mode:"integrated"` with `setup_hub_access:true` describes an owned hub.
 `setup_hub_access:false` means **no owned hub**. Review non-overlapping factory,
 hub and VPN-client address ranges, and resolve all coordination and network
 blockers in the stage preview before execution.
@@ -175,12 +173,11 @@ correct workflow owner before changing the submodule.
 
 ### Source compatibility and stopped bootstrap runs
 
-Use compatible, published backend and accelerator revisions. The runtime checks
-helper contents as well as source references.
-For example,
-`published-prefix-bootstrap-helper-mismatch:lib/common_network_preservation.py`
-means the API's reviewed helper differs from the requested published accelerator.
-Install compatible published versions through your normal update process.
+Use compatible, published backend and accelerator revisions. The runtime compares
+helper contents and source references, and a difference is a warning, never a stop:
+the published code runs. For example, the warning that `bootstrap/lib/factory_enrollment.py`
+differs from the helper the application reviewed means the accelerator was published after
+your app. Install the current app through your normal update process to remove the warning.
 Preserve local changes and the active workflow's source pin. Do not modify
 expected hashes, substitute unpublished helpers or disable verification.
 

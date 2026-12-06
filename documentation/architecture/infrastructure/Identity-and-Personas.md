@@ -22,6 +22,13 @@ sources:
   - environment_setup/aifactory/bicep/esml-common/main/11-rgCommon.bicep
   - environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep
   - environment_setup/aifactory/bicep/esml-project/22-main.bicep
+  - environment_setup/aifactory/bicep/esml-genai-1/08b-rbac-common-rg.bicep
+  - environment_setup/aifactory/bicep/modules/commonRGRbac.bicep
+  - environment_setup/aifactory/bicep/personas/project_data.py
+  - usecase_code/40-agent-factory/agent_factory/rag_sources.py
+  - usecase_code/40-agent-factory/agent_factory/subscription_audit.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/deploy.py
+  - usecase_code/50-ml-model-factory/accelerator/src/ml_model_factory/storage_selection.py
 tests:
   - environment_setup/unit-tests/test-bicep/unit/test_persona_policy.py
   - environment_setup/unit-tests/test-bicep/unit/test_persona_lake.py
@@ -33,6 +40,11 @@ tests:
   - environment_setup/unit-tests/test-bicep/unit/test_kv_principal_preflight.py
   - environment_setup/unit-tests/test-bicep/unit/test_admin_object_ids.py
   - environment_setup/unit-tests/test-bicep/unit/test_key_vault_security_defaults.py
+  - environment_setup/unit-tests/test-bicep/unit/test_common_acr_access.py
+  - environment_setup/unit-tests/test-bicep/unit/test_persona_project_data.py
+  - usecase_code/40-agent-factory/tests/test_subscription_audit.py
+  - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_deployment_modes.py
+  - usecase_code/50-ml-model-factory/accelerator/tests/test_project_outputs.py
 graph_symbols:
   - bootstrap/lib/registered_personas.py
 reviewed_source: '3e9102ee + working tree; observed 2026-10-07; Key Vault principals 427b850f + working tree, 2026-10-20; admin object IDs 32458a63 + working tree, 2026-10-20; GitHub federation subject 98711370 + working tree, 2026-10-22; Key Vault RBAC and secret expiry 3f0711f0 + working tree, 2026-10-23'
@@ -178,6 +190,93 @@ review's `federation`, which the Factory API's ownership handoff checks the cred
 (`create-new-aifactory-scaleset.sh`) uses the same rule. A credential with another subject is never replaced: a
 factory federated with the classic subject on a newer repository fails `azure/login` with `AADSTS700213` until its
 credential is migrated explicitly.
+
+## Common container registry access
+
+Observed in source, 2026-12-03: both classic `esml-project/22-main.bicep` and
+GenAI `08b-rbac-common-rg.bicep` use `commonRGRbac.bicep`. With `useCommonACR=true`,
+configured project users/groups and the project SP/managed identity receive
+`AcrPush` (which includes pull) and registry-scoped `Reader`. Existing RG-scoped
+AcrPush assignments retain their names and skip-existing behavior. Reader uses
+the full principal lists, so a prior push grant cannot suppress the missing read grant.
+No Reader or Contributor access to the whole common RG is added.
+
+Users/groups also receive the custom `AI Factory ACR Credential Reader` role,
+assigned only on this registry, with the single action
+`Microsoft.ContainerRegistry/registries/listCredentials/action`. It addresses
+credential-list authorization failures without granting registry administration.
+The deployment identity needs `Microsoft.Authorization/roleDefinitions/write`
+in addition to role-assignment write permission. Managed identities do not receive
+this credential role; they use Entra authentication. `groups-v1` continues to clear
+the legacy human channel: this change does not bypass reviewed persona policy.
+
+`enablePushOnACR` is an opt-in ADO project access-repair switch in YAML/JSON
+(default false). The shared services job evaluates the JSON-exported runtime
+value in its Foundry phase, after persona reconciliation and before firewall
+cleanup, then runs the existing access patch with the original project connection.
+It requires the full JSON and both Common ACR selectors, and skips deletion.
+False skips only the extra repair; it neither revokes grants nor disables the
+normal deployment's ACR assignments. The usual project deployment still runs;
+the standalone access pipeline remains available for an access-only operation.
+`useCommonACR` selects the shared registry; `updateCommonACR=false` skips rewriting
+its settings but does not disable these access assignments. `acr_adminUserEnabled`
+remains false by default. This fix does not enable admin credentials: clients must
+use Entra/managed identity when the admin account is disabled. If enabled separately,
+the credential-reader grant exposes registry-wide shared admin credentials.
+Do not treat that access as repository-isolated.
+
+Existing deployments need the updated project pipeline (GenAI task
+`101-rbac-common-rg`, or the classic project deployment) rerun, followed by RBAC
+propagation and a credential refresh. This is a source contract, not evidence that
+any live registry or user has received the grants.
+
+## Use-case data and deployment boundaries
+
+Observed in source, 2026-12-03: project management access is not permission to
+upload blobs, write Common source data, assign roles or audit a subscription.
+The use-case workflows separate these operations instead of expanding project
+personas to Common-lake Contributor or access administrator.
+
+- Persona `project_data` selects exact project upload/output containers and AML
+  workspaces. AML upload authorization covers the actual default Blob datastore
+  and `workspaceblobstore`, not an assumed `LocalUpload` directory. Application
+  source-bundle uploads need their configured container included explicitly.
+- ML `output_storage` separates writable artifacts/checkpoints from the selected
+  read-only input source. `groups-v1` requires explicit project output and artifact
+  bindings, the actual managed identity, credentialless datastores and matching
+  compute attachment. Optional source access remains read-only; the trusted
+  source-writer attachment guard is retained.
+- RAG ingestion from Common storage requires an explicit project-storage staging
+  binding. The staging account/container, ADF writes and Search reads must refer
+  to the same project resource. Common source selection is not permission to
+  write arbitrary Common `sources/` paths.
+- Examples 48/49 distinguish consumption of approved, already-published project
+  data from shared/master publication. Publication is an explicit approved
+  ingestion/administrator operation, not a hosted agent tool or routine update.
+- Private application and MCP deployment retain the legacy full mode and expose
+  privileged `bootstrap` separately from `update`. Updates verify preattached
+  identities and existing grants, then update application templates without
+  identity attachment or RBAC creation. Owned MCP updates use exact approved
+  registry IDs instead of subscription-wide registry discovery.
+- MCP verification still audits subscription role assignments. An optional
+  approved audit configuration pins tenant, subscription, auditor principal and
+  isolated Azure CLI cache; it changes only the audit credential, not the
+  project's runtime identity. Forbidden audit reads remain failures.
+
+The persona and template READMEs define the concrete approved configuration and
+operator commands. Notebook/local-launcher defaults are offline inspection;
+installation, execution and cloud actions require separate opt-ins. These source
+contracts do not prove deployed grants, private-network reachability or working
+cloud workloads. Existing deployments need their separately approved access
+reconciliation/bootstrap before project users can exercise the live workflows.
+
+Existing deployments can use `scripts/patch-project-access.sh` with their full
+`variables.json`: a read-only plan precedes explicit apply, using the existing
+`commonRGRbac.bicep` and, in groups-v1, the reviewed persona reconciler. The manual
+`infra-project-access.yaml` selects the original environment service connection.
+It does not enable registry admin authentication, redeploy services, migrate
+personas or infer missing runtime/storage configuration. Apply checks the actual
+ACR assignments after deployment; propagation failures remain explicit.
 
 ## Intended constraints
 

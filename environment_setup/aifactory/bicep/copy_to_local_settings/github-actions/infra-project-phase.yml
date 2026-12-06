@@ -242,6 +242,8 @@ jobs:
       centralDnsZoneByPolicyInHub: ${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB || 'false' }}
       privDnsSubscription_param: ${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM || '' }}
       privDnsResourceGroup_param: ${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM || '' }}
+      own_hub_vnet_id: "${{ vars.OWN_HUB_VNET_ID || '' }}"
+      own_hub_private_dns_resource_group_id: "${{ vars.OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID || '' }}"
       commonResourceGroup_param: ${{ vars.COMMON_RESOURCE_GROUP_PARAM || '' }}
       datalakeName_param: ${{ vars.DATALAKE_NAME_PARAM || '' }}
       enableProjectLakeAccess: ${{ vars.ENABLE_PROJECT_LAKE_ACCESS || 'true' }}
@@ -346,6 +348,8 @@ jobs:
       aifactoryAgentVoiceLanguages: ${{ vars.AIFACTORY_AGENT_VOICE_LANGUAGES || '' }}
       aifactoryAgentConfigFile: ${{ vars.AIFACTORY_AGENT_CONFIG_FILE || '' }}
       aifactoryAgentModelDeployment: ${{ vars.AIFACTORY_AGENT_MODEL_DEPLOYMENT || '' }}
+      aifactoryAgentFactoryId: ${{ vars.AIFACTORY_AGENT_FACTORY_ID || '' }}
+      aifactoryAgentScaleSetId: ${{ vars.AIFACTORY_AGENT_SCALE_SET_ID || '' }}
       enableAppInsightsDashboard: ${{ vars.ENABLE_APPINSIGHTS_DASHBOARD || 'false' }}
       enableApplicationInsights: ${{ vars.ENABLE_APPLICATION_INSIGHTS || 'true' }}
       enableFunction: ${{ vars.ENABLE_FUNCTION || 'false' }}
@@ -361,10 +365,20 @@ jobs:
       logicAppType: ${{ vars.LOGIC_APP_TYPE || 'Standard' }}
       enableEventHubs: ${{ vars.ENABLE_EVENT_HUBS || 'false' }}
       enableBotService: ${{ vars.ENABLE_BOT_SERVICE || 'true' }}
+      # Native publishing preparation is configured per project through variables.json.
+      botFoundryProjectResourceId: ''
+      botFoundryAgentName: ''
+      botEnableM365PublicEndpoint: 'false'
       enableCosmosDB: ${{ vars.ENABLE_COSMOS_DB || 'true' }}
       cosmosKind: ${{ vars.COSMOS_KIND || 'GlobalDocumentDB' }}
       enablePostgreSQL: ${{ vars.ENABLE_POSTGRESQL || 'false' }}
       enableRedisCache: ${{ vars.ENABLE_REDIS_CACHE || 'false' }}
+      enableRedisManaged: ${{ vars.ENABLE_REDIS_MANAGED || 'false' }}
+      skuRedisManagedDev: ${{ vars.SKU_REDIS_MANAGED_DEV || 'Balanced_B1' }}
+      skuRedisManagedStageProd: ${{ vars.SKU_REDIS_MANAGED_STAGEPROD || 'Balanced_B5' }}
+      highAvailabilityRedisManaged: ${{ vars.HIGH_AVAILABILITY_REDIS_MANAGED || 'Enabled' }}
+      evictionPolicyRedisManaged: ${{ vars.EVICTION_POLICY_REDIS_MANAGED || 'NoEviction' }}
+      clusteringPolicyRedisManaged: ${{ vars.CLUSTERING_POLICY_REDIS_MANAGED || 'OSSCluster' }}
       enableSQLDatabase: ${{ vars.ENABLE_SQL_DATABASE || 'false' }}
       enableElasticsearch: ${{ vars.ENABLE_ELASTICSEARCH || 'false' }}
       elasticType: ${{ vars.ELASTIC_TYPE || 'ElasticCloud' }}
@@ -399,6 +413,8 @@ jobs:
       # DNS zone existence flags (for parity with ADO debug params)
       zoneAzurecontainerappsExists: ${{ vars.ZONE_AZURECONTAINERAPPS_EXISTS || 'false' }}
       zoneRedisExists: ${{ vars.ZONE_REDIS_EXISTS || 'false' }}
+      zoneRedisManagedExists: 'false'
+      zoneRedisManagedLinkExists: 'false'
       zonePostgresExists: ${{ vars.ZONE_POSTGRES_EXISTS || 'false' }}
       zoneSqlExists: ${{ vars.ZONE_SQL_EXISTS || 'false' }}
       zoneMongoExists: ${{ vars.ZONE_MONGO_EXISTS || 'false' }}
@@ -655,13 +671,37 @@ jobs:
           python "./azure-enterprise-scale-ml/environment_setup/aifactory/bicep/personas/pipeline.py" --config "${{ inputs.config_file }}" --environment "${{ inputs.environment }}" --scope project --phase preflight --format github
           if ($LASTEXITCODE -ne 0) { throw "Persona access prerequisites failed; legacy fallback is prohibited." }
 
+      - name: 00_Validate_RedisManaged
+        if: ${{ inputs.phase == 'infra' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          enabled="${enableRedisManaged:-false}"
+          validator="azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/redis_managed_config.py"
+          # The workflow copy can be newer than the pinned submodule: call only what the checkout ships.
+          if [ ! -f "$validator" ]; then
+            if [ "${enabled,,}" = "true" ]; then
+              echo "::error::enableRedisManaged=true needs redis_managed_config.py, which the checked-out azure-enterprise-scale-ml submodule lacks. Update the submodule to a release with Azure Managed Redis."
+              exit 1
+            fi
+            echo "::warning::The checked-out azure-enterprise-scale-ml submodule predates Azure Managed Redis; validation skipped (enableRedisManaged is not true)."
+            exit 0
+          fi
+          cloud=""
+          if [ "${enabled,,}" = "true" ]; then
+            cloud="$(az cloud show --query name -o tsv)"
+            cloud="${cloud%$'\r'}"
+          fi
+          python "$validator" \
+            --environment "${{ env.dev_test_prod }}" --cloud "$cloud"
+
       - name: 00_Preflight_Quota_Policy_Checks
         if: ${{ inputs.phase == 'infra' && (vars.PREFLIGHT_SKIP != 'true') }}
         shell: bash
         env:
           PREFLIGHT_SKIP: ${{ vars.PREFLIGHT_SKIP || 'false' }}
           PREFLIGHT_REPORT_DIR: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/deploy-project-${{ inputs.phase }}
-          admin_aiSearchTier: ${{ vars.ADMIN_AISEARCH_TIER || 'basic' }}
+          admin_aiSearchTier: ${{ env.admin_aiSearchTier || vars.ADMIN_AISEARCH_TIER || 'basic' }}
         run: |
           set -uo pipefail
           PF="azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/preflight.sh"
@@ -894,6 +934,7 @@ jobs:
         shell: pwsh
         env:
           DNS_MANAGED_BY_POLICY: ${{ env.centralDnsZoneByPolicyInHub }}
+          AIF_DELETE_RUN: ${{ env.deleteAllForProject == 'true' || env.deleteAllServicesForProject == 'true' }}
         run: |
           $dnsZoneSubscription = if ('${{ env.centralDnsZoneByPolicyInHub }}' -eq 'true') {
             '${{ env.privDnsSubscription_param }}'
@@ -914,7 +955,8 @@ jobs:
             -VnetName "${{ env.vnetNameFull_resolved }}" `
             -DnsZoneSubscription $dnsZoneSubscription `
             -DnsZoneResourceGroup $dnsZoneResourceGroup `
-            -DnsManagedByPolicy:($env:DNS_MANAGED_BY_POLICY -eq 'true')
+            -DnsManagedByPolicy:($env:DNS_MANAGED_BY_POLICY -eq 'true') `
+            -AllowMissingZone:($env:AIF_DELETE_RUN -eq 'true')
 
       - name: 03_Download_Secrets_From_Seeding_KeyVault
         shell: bash
@@ -1304,11 +1346,12 @@ jobs:
         shell: bash
         env:
           DNS_MANAGED_BY_POLICY: ${{ env.centralDnsZoneByPolicyInHub }}
+          OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID: ${{ env.own_hub_private_dns_resource_group_id }}
         run: |
             set -e
             if [ "${DNS_MANAGED_BY_POLICY,,}" = "true" ]; then
               echo "Central DNS is policy-managed; skipping DNS subscription/zone/link inspection."
-              for key in zoneazurecontainerapps zoneredis zonepostgres zonesql zoneMongo zoneServicesAi zoneAPIM; do
+              for key in zoneazurecontainerapps zoneredis zoneRedisManaged zoneRedisManagedLink zonepostgres zonesql zoneMongo zoneServicesAi zoneAPIM; do
                 echo "${key}Exists=false" >> "$GITHUB_ENV"
               done
               exit 0
@@ -1316,6 +1359,10 @@ jobs:
             if [ "${{ env.centralDnsZoneByPolicyInHub }}" = "true" ]; then
               privDnsSubscription="${{ env.privDnsSubscription_param }}"
               privDnsRg="${{ env.privDnsResourceGroup_param }}"
+            elif [[ "${OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID,,}" == /subscriptions/* ]]; then
+              # Own access hub, added scale set: the bootstrap's zones, linked to this VNet by 13-rgLevel.
+              privDnsSubscription="$(cut -d/ -f3 <<< "$OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID")"
+              privDnsRg="$(cut -d/ -f5 <<< "$OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID")"
             else
               privDnsSubscription="${{ env.dev_test_prod_sub_id }}"
               privDnsRg="${{ env.vnetResourceGroup_resolved }}"
@@ -1324,6 +1371,7 @@ jobs:
             declare -A zones=(
               [zoneazurecontainerapps]="privatelink.${{ env.admin_location }}.azurecontainerapps.io"
               [zoneredis]="privatelink.redis.cache.windows.net"
+              [zoneRedisManaged]="privatelink.redis.azure.net"
               [zonepostgres]="privatelink.postgres.database.azure.com"
               [zonesql]="privatelink.database.windows.net"
               [zoneMongo]="privatelink.mongo.cosmos.azure.com"
@@ -1332,8 +1380,28 @@ jobs:
             )
             for key in "${!zones[@]}"; do
               dnsZoneName="${zones[$key]}"
-              exists=$(az network private-dns zone show --subscription "$privDnsSubscription" --resource-group "$privDnsRg" --name "$dnsZoneName" >/dev/null 2>&1 && echo true || echo false)
-              echo "${key}Exists=$exists" >> $GITHUB_ENV
+              if [ "$key" = "zoneRedisManaged" ]; then
+                count=$(az network private-dns zone list --subscription "$privDnsSubscription" --resource-group "$privDnsRg" --query "length([?name=='$dnsZoneName'])" -o tsv)
+                count="${count%$'\r'}"
+                case "$count" in
+                  0) exists=false ;;
+                  1) exists=true ;;
+                  *) echo "::error::Cannot determine Managed Redis DNS zone ownership in $privDnsRg."; exit 1 ;;
+                esac
+                linked=false
+                if [ "$exists" = "true" ]; then
+                  vnetId="/subscriptions/${{ env.dev_test_prod_sub_id }}/resourceGroups/${{ env.vnetResourceGroup_resolved }}/providers/Microsoft.Network/virtualNetworks/${{ env.vnetNameFull_resolved }}"
+                  links=$(az network private-dns link vnet list --subscription "$privDnsSubscription" --resource-group "$privDnsRg" --zone-name "$dnsZoneName" --query "[].virtualNetwork.id" -o tsv)
+                  while IFS= read -r link; do
+                    link="${link%$'\r'}"
+                    if [ "${link,,}" = "${vnetId,,}" ]; then linked=true; fi
+                  done <<< "$links"
+                fi
+                echo "zoneRedisManagedLinkExists=$linked" >> "$GITHUB_ENV"
+              else
+                exists=$(az network private-dns zone show --subscription "$privDnsSubscription" --resource-group "$privDnsRg" --name "$dnsZoneName" >/dev/null 2>&1 && echo true || echo false)
+              fi
+              echo "${key}Exists=$exists" >> "$GITHUB_ENV"
             done
 
       - name: 16_Check_Resource_Existence
@@ -1932,8 +2000,11 @@ jobs:
               --parameters vnetNameFull_param="${{ env.vnetNameFull_resolved }}" \
               --parameters network_env="${{ env.network_env }}" \
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
+              --parameters access_hub_mode="${{ env.access_hub_mode }}" \
+              --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters miACAExists="${{ env.miACAExists }}" \
               --parameters miPrjExists="${{ env.miPrjExists }}" \
@@ -1950,6 +2021,8 @@ jobs:
               --parameters privateDnsAndVnetLinkAllGlobalLocation="${{ env.privateDnsAndVnetLinkAllGlobalLocation }}" \
               --parameters zoneAzurecontainerappsExists="${{ env.zoneAzurecontainerappsExists }}" \
               --parameters zoneRedisExists="${{ env.zoneRedisExists }}" \
+              --parameters zoneRedisManagedExists="${{ env.zoneRedisManagedExists }}" \
+              --parameters zoneRedisManagedLinkExists="${{ env.zoneRedisManagedLinkExists }}" \
               --parameters zonePostgresExists="${{ env.zonePostgresExists }}" \
               --parameters zoneSqlExists="${{ env.zoneSqlExists }}" \
               --parameters zoneMongoExists="${{ env.zoneMongoExists }}" \
@@ -2116,6 +2189,7 @@ jobs:
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -2185,6 +2259,7 @@ jobs:
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -2343,6 +2418,7 @@ jobs:
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -2364,6 +2440,12 @@ jobs:
               --parameters cosmosKind="${{ env.cosmosKind }}" \
               --parameters enablePostgreSQL=false \
               --parameters enableRedisCache="${{ env.enableRedisCache }}" \
+              --parameters enableRedisManaged="${{ env.enableRedisManaged }}" \
+              --parameters skuRedisManagedDev="${{ env.skuRedisManagedDev }}" \
+              --parameters skuRedisManagedStageProd="${{ env.skuRedisManagedStageProd }}" \
+              --parameters highAvailabilityRedisManaged="${{ env.highAvailabilityRedisManaged }}" \
+              --parameters evictionPolicyRedisManaged="${{ env.evictionPolicyRedisManaged }}" \
+              --parameters clusteringPolicyRedisManaged="${{ env.clusteringPolicyRedisManaged }}" \
               --parameters enableSQLDatabase="${{ env.enableSQLDatabase }}" \
               --parameters enableElasticsearch="${{ env.enableElasticsearch }}" \
               --parameters elasticExists="${{ env.elasticExists }}" \
@@ -2468,6 +2550,7 @@ jobs:
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -2594,6 +2677,7 @@ jobs:
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -2720,6 +2804,7 @@ jobs:
               --parameters skuDatabricksDev="${{ env.skuDatabricksDev }}" \
               --parameters skuDatabricksStageProd="${{ env.skuDatabricksStageProd }}" \
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters useCommonACR="${{ env.useCommonACR_override }}" \
               --parameters useAdGroups="${{ env.use_groups }}" \
               --parameters IPwhiteList="${{ env.project_IP_whitelist }}" \
@@ -2832,6 +2917,7 @@ jobs:
               --parameters projectPrefix="${{ env.projectPrefix }}" \
               --parameters projectSuffix="${{ env.projectSuffix }}" \
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters useCommonACR="${{ env.useCommonACR_override }}" \
               --parameters useAdGroups="${{ env.use_groups }}" \
               --parameters IPwhiteList="${{ env.project_IP_whitelist }}" \
@@ -2856,6 +2942,7 @@ jobs:
               --parameters enableBotService="${{ env.enableBotService }}" \
               --parameters addAIFoundry="${{ env.addAIFoundry }}" \
               --parameters botServiceExists="${{ env.botServiceExists }}" \
+              --parameters botFoundryAgentName="$botFoundryAgentName" \
               --parameters logiAppType="${{ env.logicAppType }}" \
               --parameters byoASEv3="${{ env.byoASEv3 }}" \
               --parameters byoAseFullResourceId="${{ env.byoAseFullResourceId }}" \
@@ -2933,6 +3020,7 @@ jobs:
               --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -3551,6 +3639,7 @@ jobs:
               --parameters subnetCommon="${{ env.subnetCommon }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters tagsProject='${{ env.tagsProject }}' \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -3808,6 +3897,10 @@ jobs:
         shell: bash
         run: |
             az account set --subscription "${{ env.dev_test_prod_sub_id }}"
+            # A transient ARM RequestConflict ("Another operation is in progress on the resource") is retried here: 69a
+            # only warns when the capability host is still provisioning, and GHA has no step retry (ADO uses
+            # retryCountOnTaskFailure). aif-151 (2026-11-06) lost an infra-project attempt to it.
+            deploy_69b() {
             az deployment sub create \
               --name "esml-p${{ env.project_number_000 }}-${{ env.dev_test_prod }}-${{ env.admin_locationSuffix }}-${{ env.admin_prjResourceSuffix }}${{ env.admin_commonResourceSuffix }}PrjDepl-69-aif-b" \
               --subscription "${{ env.dev_test_prod_sub_id }}" \
@@ -3852,6 +3945,7 @@ jobs:
               --parameters subnetCommon="${{ env.subnetCommon }}" \
               --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
               --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+              --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
               --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
               --parameters tagsProject='${{ env.tagsProject }}' \
               --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
@@ -3888,6 +3982,29 @@ jobs:
               --parameters enableDefenderforAIResourceLevel="${{ env.enableDefenderforAIResourceLevel }}" \
               --parameters disableLocalAuth="${{ env.disableLocalAuth }}" \
               --parameters addAIFoundry="${{ env.addAIFoundry }}"
+            }
+            err_69b=$(mktemp)
+            for attempt in 1 2 3 4 5 6; do
+              if deploy_69b 2>"$err_69b"; then cat "$err_69b" >&2; exit 0; else rc=$?; fi
+              cat "$err_69b" >&2
+              if ! grep -qE 'RequestConflict|Another operation is in progress' "$err_69b"; then exit "$rc"; fi
+              if [ "$attempt" -eq 6 ]; then
+                echo "::error::69b: the Foundry account stayed busy (RequestConflict) through 6 attempts."
+                exit "$rc"
+              fi
+              busy=$(grep -oE "/subscriptions/[^'\" ]+/providers/Microsoft\.CognitiveServices/accounts/[A-Za-z0-9-]+" "$err_69b" | head -1 || true)
+              echo "::warning::69b attempt $attempt/6: another operation is in progress on ${busy:-the Foundry account}; waiting for it to finish before redeploying."
+              if [ -n "$busy" ]; then
+                # Bounded wait (10 min, 2 s polls) for the account's own operation to finish.
+                for poll in $(seq 1 300); do
+                  state=$(az resource show --ids "$busy" --query properties.provisioningState -o tsv 2>/dev/null || true)
+                  case "$state" in Succeeded|Failed|Canceled) echo "69b: $busy is $state."; break ;; esac
+                  sleep 2
+                done
+              fi
+              # Failure backoff: a child operation (capability host) can still hold the lock after the account settles.
+              sleep $((attempt * 10))
+            done
 
       - name: 69c_cosmosdb_data_contributor_for_foundry_project
         if: inputs.phase == 'foundry' && (success() && env.enableAIFoundry == 'true' && env.enableCosmosDB == 'true' && env.deleteAllServicesForProject != 'true')
@@ -4547,6 +4664,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # The Foundry add-on steps below run last, long after the job's login; GitHub OIDC client assertions live five
+      # minutes, so their data-plane tokens failed with AADSTS700024 (byor-159 runs 43175705193, 43188010696).
+      # Log in again right before them, like the refresh before project lake access.
+      - name: Refresh Azure OIDC login before Foundry add-ons
+        if: ${{ success() && inputs.phase == 'foundry' && inputs.json_identity_auth && (env.enableFactoryChatAgent == 'true' || env.enableAIFactoryMCP == 'true' || env.enableAIGatewaySKU == 'true' || env.addAIFactoryMCP2AIGatewaySKU == 'true' || env.enableAIFactoryAgentLiveVoice == 'true' || env.enableBotService == 'true') && env.deleteAllServicesForProject != 'true' && env.deleteAllForProject != 'true' }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ inputs.azure_client_id }}
+          tenant-id: ${{ inputs.azure_tenant_id }}
+          subscription-id: ${{ inputs.azure_subscription_id }}
+
+      - name: Refresh Azure OIDC login before Foundry add-ons (environment identity)
+        if: ${{ success() && inputs.phase == 'foundry' && !inputs.json_identity_auth && env.AZURE_CLIENT_ID != '' && (env.enableFactoryChatAgent == 'true' || env.enableAIFactoryMCP == 'true' || env.enableAIGatewaySKU == 'true' || env.addAIFactoryMCP2AIGatewaySKU == 'true' || env.enableAIFactoryAgentLiveVoice == 'true' || env.enableBotService == 'true') && env.deleteAllServicesForProject != 'true' && env.deleteAllForProject != 'true' }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
       - name: Deploy Factory Chat Agent in Foundry
         if: success() && inputs.phase == 'foundry' && env.enableFactoryChatAgent == 'true' && env.deleteAllServicesForProject != 'true' && env.deleteAllForProject != 'true'
         shell: bash
@@ -4573,6 +4709,20 @@ jobs:
         run: |
           set -euo pipefail
           python3 "$AIFACTORY_AGENT_REPOSITORY/usecase_code/40-agent-factory/47-aifactory-agent-live-voice/deploy.py" apply --apply
+
+      - name: Prepare Foundry agent for Microsoft 365
+        if: success() && inputs.phase == 'foundry' && env.enableBotService == 'true' && env.deleteAllServicesForProject != 'true' && env.deleteAllForProject != 'true'
+        shell: bash
+        env:
+          FOUNDRY_PUBLISHING_REPOSITORY: ${{ github.workspace }}/azure-enterprise-scale-ml
+        run: |
+          set -euo pipefail
+          plan=$(mktemp)
+          trap 'rm -f "$plan"' EXIT
+          launcher="$FOUNDRY_PUBLISHING_REPOSITORY/environment_setup/aifactory/bicep/scripts/prepare-foundry-publishing.py"
+          python3 "$launcher" plan > "$plan"
+          cat "$plan"
+          python3 "$launcher" apply --apply --reviewed-plan "$plan"
 
       - name: Remove run-specific reviewed configuration
         if: ${{ always() && inputs.deployment_id != '' }}

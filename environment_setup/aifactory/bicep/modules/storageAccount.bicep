@@ -304,6 +304,8 @@ resource sacc 'Microsoft.Storage/storageAccounts@2025-06-01' = if(!enablePublicS
   
 }
 
+// Storage serializes private endpoint connections on one account: parallel endpoints fail with
+// StorageAccountOperationInProgress (aif-157 Scenario 3, 2026-12-03), so blob, file, queue and table deploy in turn.
 resource pendSaccBlob 'Microsoft.Network/privateEndpoints@2023-04-01' =  {
   name: blobPrivateEndpointName
   location: location
@@ -333,6 +335,9 @@ resource pendSaccBlob 'Microsoft.Network/privateEndpoints@2023-04-01' =  {
 }
 resource pendSaccFile 'Microsoft.Network/privateEndpoints@2023-04-01' =  {
   name: filePrivateEndpointName
+  dependsOn: [
+    pendSaccBlob
+  ]
   location: location
   tags: tags
   properties: {
@@ -360,6 +365,9 @@ resource pendSaccFile 'Microsoft.Network/privateEndpoints@2023-04-01' =  {
 }
 resource pendSaccQ 'Microsoft.Network/privateEndpoints@2023-04-01' =  {
   name: queuePrivateEndpointName
+  dependsOn: [
+    pendSaccFile
+  ]
   location: location
   tags: tags
   properties: {
@@ -387,6 +395,9 @@ resource pendSaccQ 'Microsoft.Network/privateEndpoints@2023-04-01' =  {
 }
 resource pendSaccTable 'Microsoft.Network/privateEndpoints@2023-04-01' =  {
   name: tablePrivateEndpointName
+  dependsOn: [
+    pendSaccQ
+  ]
   location: location
   tags: tags
   properties: {

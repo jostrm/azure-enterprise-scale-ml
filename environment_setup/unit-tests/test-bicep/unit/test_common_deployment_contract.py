@@ -38,6 +38,48 @@ def steps(document, job):
     return {step.get("name"): step for step in document["jobs"][job]["steps"]}
 
 
+def runs(document, job, *, dev="false", stage="false", prod="false", dev_result="skipped", stage_result="skipped"):
+    """Evaluate a job's `if` as GitHub does for these inputs and needs results (&&, ||, ==, !=, always())."""
+    expression = document["jobs"][job]["if"].strip().removeprefix("${{").removesuffix("}}")
+    values = {"github.event.inputs.deploy_dev": dev, "github.event.inputs.deploy_stage": stage,
+              "github.event.inputs.deploy_prod": prod, "needs.common-dev.result": dev_result,
+              "needs.common-stage.result": stage_result}
+    for name, value in values.items():
+        expression = expression.replace(name, repr(value))
+    expression = expression.replace("&&", " and ").replace("||", " or ").replace("always()", "True")
+    return bool(eval(expression, {"__builtins__": {}}))  # noqa: S307 - the repository's own workflow text
+
+
+def test_stage_and_prod_can_run_alone_for_one_scale_set_and_still_stop_after_a_failed_earlier_stage():
+    """The Factory API deploys one scale set per run (2026-12-03): a Stage or Prod common runs without Dev in the
+    same run, because the Dev job would deploy the dev common with another scale set's configuration."""
+    text, document, _ = workflow()
+    assert "# AIFACTORY_COMMON_SINGLE_ENVIRONMENT=1" in text.splitlines()[:6]
+    for job in ("common-stage", "common-prod"):
+        assert "always()" in document["jobs"][job]["if"]  # a skipped need must not skip the job by itself
+    assert runs(document, "common-stage", stage="true")
+    assert runs(document, "common-prod", prod="true")
+    assert runs(document, "common-stage", dev="true", stage="true", dev_result="success")
+    assert runs(document, "common-prod", dev="true", stage="true", prod="true", dev_result="success", stage_result="success")
+    assert runs(document, "common-prod", dev="true", prod="true", dev_result="success")
+    assert runs(document, "common-prod", stage="true", prod="true", stage_result="success")
+    assert not runs(document, "common-stage", dev="true", stage="true", dev_result="failure")
+    assert not runs(document, "common-stage", dev="true", stage="true", dev_result="cancelled")
+    assert not runs(document, "common-stage", dev="true", dev_result="success")
+    assert not runs(document, "common-prod", dev="true", stage="true", prod="true", dev_result="success", stage_result="failure")
+    assert not runs(document, "common-prod", dev="true", stage="true", prod="true", dev_result="failure", stage_result="skipped")
+    assert not runs(document, "common-prod", dev="true", prod="true", dev_result="failure")
+    assert not runs(document, "common-prod", stage="true", stage_result="success")
+
+
+def test_no_line_continuation_is_followed_by_whitespace():
+    """aif-220, 2026-12-04: the Stage job's 02_az_bicep_private_networking had `... \\ ` on one line. Bash then passes
+    a lone space to az ("Unable to parse parameter") and ends the command there; Dev's copy of the line was clean."""
+    text, _, _ = workflow()
+    broken = [number for number, line in enumerate(text.splitlines(), 1) if line.rstrip() != line and line.rstrip().endswith("\\")]
+    assert broken == []
+
+
 def test_header_run_name_and_inputs_carry_the_contract():
     text, document, trigger = workflow()
     assert "# AIFACTORY_COMMON_DEPLOYMENT_CONTRACT=1" in text.splitlines()[:3]

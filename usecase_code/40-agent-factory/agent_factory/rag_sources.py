@@ -6,7 +6,7 @@ enforcement. Operator OAuth reads validate inputs; Search uses its own identity.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import re
 from urllib.error import HTTPError, URLError
@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .azure import AzureSession
-from .config import FactoryConfig, Target
+from .config import FactoryConfig, Target, container_name
 from .data import json_bytes, require_private_endpoint, sha256
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -120,6 +120,8 @@ class RagSource:
     manifest_sha256: str = ""
     source_key: str = ""
     aifactory: str = ""
+    staging_storage_account_resource_id: str = ""
+    staging_container: str = ""
 
     @classmethod
     def from_binding(cls, binding: dict, config: FactoryConfig, target: Target, *,
@@ -139,7 +141,8 @@ class RagSource:
                     raise ValueError(f"RAG binding {name} contradicts the selected storage profile.")
                 binding[name] = value
         allowed = set(cls.__dataclass_fields__) - {"config", "target", "source_key"}
-        required = allowed - {"provenance", "manifest_path", "manifest_sha256", "aifactory"}
+        required = allowed - {"provenance", "manifest_path", "manifest_sha256", "aifactory",
+                              "staging_storage_account_resource_id", "staging_container"}
         if set(binding) - allowed or required - set(binding):
             raise ValueError("RAG source binding has unknown fields or missing required fields.")
         return cls(config=config, target=target, source_key=source_key, **binding)
@@ -225,6 +228,30 @@ class RagSource:
                 raise ValueError("Knowledge arrays use the mandatory blob hash pin, not a snapshot manifest.")
         else:
             raise ValueError("Only shared-lake-jsonl and knowledge-json-array text sources are supported.")
+        if not isinstance(self.staging_storage_account_resource_id, str) or not isinstance(self.staging_container, str):
+            raise ValueError("Staging account resource ID and container must be strings.")
+        if self.staging_storage_account_resource_id or self.staging_container:
+            self.staging_target()
+
+    def staging_target(self) -> Target:
+        """Resolve only project-owned staging; never fall back to the Common source lake."""
+        if not self.staging_storage_account_resource_id:
+            if (self.target.use_common_datalake_storage is True or self.staging_container
+                    or (self.location == "common" and self.target.storage_id.lower() == self.storage_id.lower())):
+                raise ValueError("Set staging_storage_account_resource_id and staging_container to an existing "
+                                 "private project data account/container; Common-lake staging is not supported.")
+            return self.target
+        match = (_STORAGE_ID.fullmatch(self.staging_storage_account_resource_id)
+                 if isinstance(self.staging_storage_account_resource_id, str) else None)
+        if (not match or match[1].lower() != self.config.subscription_id.lower()
+                or match[2].lower() != self.config.resource_group.lower()
+                or match[3] != match[3].lower() or "1001" in match[3]
+                or (self.location == "common"
+                    and self.staging_storage_account_resource_id.lower() == self.storage_id.lower())):
+            raise ValueError("Staging must be an exact project data account in the selected subscription/group, "
+                             "never Common, a foreign project or the 1001 artifact account.")
+        return replace(self.target, storage_name=match[3], storage_resource_group=match[2],
+                       storage_container=container_name(self.staging_container), use_common_datalake_storage=False)
 
     @property
     def storage_id(self) -> str:
@@ -241,6 +268,8 @@ class RagSource:
     def as_dict(self) -> dict:
         """A fresh JSON-compatible journal record; never includes credentials."""
         names = set(self.__dataclass_fields__) - {"config", "target"}
+        if not self.staging_storage_account_resource_id:
+            names -= {"staging_storage_account_resource_id", "staging_container"}
         result = {name: getattr(self, name) for name in sorted(names)}
         result["provenance"] = list(self.provenance)
         result.update(tenant_id=self.config.tenant_id, subscription_id=self.config.subscription_id,

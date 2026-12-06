@@ -1,0 +1,66 @@
+name: MLOps Setup - workspace and lake of one environment
+# One-time preparation per environment, run by an operator: bind the lake datastore, create the pinned Azure ML
+# environment and publish the scenario's verified data to the lake as the rollout configuration's data_version.
+# It runs on a runner inside that environment's network, because a private workspace and lake are reachable only there.
+'on':
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to prepare
+        type: choice
+        options: [dev, test, prod]
+        default: dev
+      scenario:
+        description: Scenario file name in mlops/scenarios (without .json)
+        type: string
+        default: air-passengers
+      seed_lake:
+        description: Publish mlops/data/in to the lake (create-only; an identical release is reused)
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: mlops-setup-${{ inputs.environment }}
+  cancel-in-progress: false
+env:
+  ENVIRONMENT: ${{ inputs.environment }}
+  SCENARIO: ${{ inputs.scenario }}
+  ESML_REF: ${{ vars.MLOPS_ESML_REF || 'main' }}
+jobs:
+  setup:
+    name: Prepare ${{ inputs.environment }}
+    runs-on: ${{ fromJSON(vars[format('MLOPS_RUNNER_{0}', inputs.environment)] || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ fromJSON(vars.MLOPS_GITHUB_ENVIRONMENTS || '{"dev":"Dev","test":"Stage","prod":"Prod"}')[inputs.environment] }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Bind the lake datastore and create the pinned environment
+        run: |
+          set -euo pipefail
+          esml mlops-setup --config "mlops/config/esml-rollout.${ENVIRONMENT}.json" --scenarios mlops/scenarios \
+            --scenario "$SCENARIO" --output receipts \
+            --environment-file .esml/esml-v2/examples/app_layer/esml-v2-cpu.environment.yml | tee setup.json
+          echo "Workspace \`$(jq -r .workspace setup.json)\`: datastore \`$(jq -r .datastore.name setup.json)\`, environment \`$(jq -r .environment.reference setup.json)\` (created: $(jq -r .environment.created setup.json))" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the verified data to the lake
+        if: inputs.seed_lake
+        env:
+          TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          VERSION="$(jq -r --arg s "$SCENARIO" '.scenarios[$s].data_version' "mlops/config/esml-rollout.${ENVIRONMENT}.json")"
+          esml lake-seed --settings "mlops/config/shared-lake.${ENVIRONMENT}.json" --source-root mlops/data/in \
+            --scenario-root mlops/scenarios --root lake-staging --version "$VERSION" > seed.json
+          esml lake-publish --root lake-staging --plan lake-staging/publication-plan.json \
+            --tenant-id "$TENANT_ID" --subscription-id "$SUBSCRIPTION_ID" --execute > publish.json
+          echo "Lake version \`$VERSION\`: $(jq -r .files seed.json) files staged, published to \`$(jq -r .target seed.json)\`" >> "$GITHUB_STEP_SUMMARY"

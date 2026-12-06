@@ -1,0 +1,18 @@
+# Conda definition of the Azure ML environment that the ESML v2 pipelines run in (runtime.environment in the
+# rollout configuration, for example azureml:esml-v2-cpu:20260928). deltalake is required: the lake's default
+# table format is delta. Create it once per workspace with esml-v2-cpu.environment.yml.
+name: esml-v2-cpu
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - numpy==1.26.4
+      - pandas==2.2.3
+      - scikit-learn==1.5.2
+      - pyarrow==23.0.1
+      - deltalake==1.6.3
+      - mlflow-skinny==2.22.5
+      - azureml-mlflow==1.62.0.post6
+      - PyYAML==6.0.2

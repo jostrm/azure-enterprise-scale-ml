@@ -1,0 +1,83 @@
+Existing-project access patch
+=============================
+
+Prerequisites: Bash, Python 3.10+, authenticated Azure CLI with Bicep available.
+No packages/extensions are installed by the script. Use the same Azure identity,
+tenant/subscription and private-network runner as the original project pipeline.
+
+From the customer/consumer repository root (Git Bash on Windows is supported):
+
+bash azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/patch-project-access.sh --variables-json aifactory/variables.json --environment dev
+
+Review the read-only plan, then repeat with --mode apply.
+The full existing JSON is used, unchanged: dev baseline, stage_prod overlay and
+exact test/prod overrides. stage maps to Azure test. Paths with spaces must be
+quoted. --consumer-root selects the repository root for persona manifest paths
+when invoking from another directory. Plan performs authenticated Azure reads,
+including the configured project-SP object-ID seeding secret (not credentials).
+
+Azure DevOps
+------------
+Preferred: update the existing infra-project-genai.yaml job templates and the
+accelerator submodule, then set "enablePushOnACR": "true" in the selected section
+of your full variables.json. Keep useJsonConfigOverride=true and configFile set
+to that file. The existing project job reads the flag at runtime and runs an
+extra access-only apply after Foundry/persona setup, before firewall cleanup.
+It uses that environment's original project service connection. It skips during
+deletion and when either useCommonACR or useCommonACR_override is false.
+The default false (or absent flag) only skips this extra repair: it never revokes
+permissions or disables the normal deployment's existing ACR grants. This switch
+is for the ADO project pipeline, not the GitHub workflow. The normal project
+pipeline still deploys its usual services; the new step itself changes access only.
+
+Optional standalone alternative, when you do not want a full project deployment:
+Copy copy_to_local_settings/azure-devops/esml-yaml-pipelines/esml-infra-project/
+infra-project-access.yaml beside the existing infra-project-genai.yaml.
+Create a manually triggered pipeline pointing at that file. Keep its existing
+../variables/variables.yaml template and the azure-enterprise-scale-ml submodule.
+Choose configFile, environment and plan; inspect the plan; run again with apply.
+No new service connection is needed: the pipeline uses dev_service_connection,
+test_service_connection or prod_service_connection from the original template,
+and verifies that it matches the selected full JSON before any Azure changes.
+ADO authorizes connections before reading files, so they cannot be selected
+solely from JSON at task runtime. Keep those existing connection names aligned.
+Runner selection uses the same variables.yaml pool settings as the original
+project pipeline. Choose self-hosted when the seeding vault or persona lake has
+private endpoints; the patch does not start/provision an agent.
+
+Scope and permissions
+---------------------
+Reuses modules/commonRGRbac.bicep: historical Common-RG AcrPush (includes pull),
+registry-scoped Reader for the project MI/SP and configured legacy users/groups,
+and registry-scoped listCredentials for humans/groups only. Existing push grants
+are retained. updateCommonACR=false does not disable access repair. No ACR admin
+authentication, credentials, registry settings or infrastructure are changed.
+ABAC-enabled registries require a separately reviewed repository-role policy.
+
+The existing project MI is discovered by configured project, environment,
+location and suffix in the exact project RG. Missing/ambiguous resources fail;
+no name is guessed and no identity is created. Optional project SP is read only
+when project_service_principal_OID_seeding_kv_name is configured, just as phase
+08b does. Empty/<optional>/<todo> secret names mean MI-only deployments.
+
+With groups-v1, legacy human arrays stay suppressed. The existing persona engine
+previews and reconciles the already reviewed persona_access_manifest, including
+project_data artifact/default-upload containers, runtime output and Event Hub
+grants when explicitly present in that manifest. It does not create Entra groups
+or invent project_data entries. Migration/removal is not permitted by this patch.
+Release v1.24 supports its legacy mode only, not a new persona subsystem.
+
+Executor needs resource reads, Microsoft.Resources/deployments/write and
+Microsoft.Authorization/roleAssignments/write at the existing Common RG, plus
+roleDefinitions/write for the narrow credential-reader role. Persona mode also
+requires the existing reviewed persona executor's project/data-plane permissions.
+Contributor alone cannot create roles/assignments. No extra Owner grant is made
+to the executor. Errors stop the run; an apply is not transactional across the
+ACR and persona phases. Fix the reported problem and rerun idempotently.
+
+This is not a universal use-case bootstrap: staging/output configuration,
+credentialless datastores, compute identity attachments, approved shared-data
+publication, application/MCP bootstrap, separate subscription auditors, Entra,
+quota and private connectivity remain their existing reviewed workflows.
+After apply, allow RBAC propagation and refresh user credentials before retrying.
+No successful source/pipeline run alone proves end-to-end workload access.

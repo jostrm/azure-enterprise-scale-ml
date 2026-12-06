@@ -120,6 +120,25 @@ def test_factory_rollout_example_compiles_to_esml_settings_offline():
     assert {row["status"] for row in catalog if not row["selected"]} == {"not_selected"}
 
 
+def test_a_consumer_keeps_only_the_scenario_files_it_uses(tmp_path):
+    """A consumer repository holds its own scenarios, not the whole built-in catalog."""
+    import shutil
+    from azure_esml.domain_layer.rollout import settings_from_rollout_config
+    own = tmp_path / "scenarios"
+    own.mkdir()
+    shutil.copyfile(SCENARIOS / "air-passengers.json", own / "air-passengers.json")
+    binding = {"mode": "custom", "compute": "cpu-cluster", "data_version": "v1", "run_id": "r1",
+               "input_path": "mlops/v1/projects/project001/environments/dev/datasets/air-passengers/versions/v1/in"}
+    settings, catalog = settings_from_rollout_config(rollout_config(**{"air-passengers": binding}), own)
+    assert [model["model_name"] for model in settings["models"]] == ["M05_air_passengers"]
+    rows = {row["scenario"]: row for row in catalog}
+    assert rows["air-passengers"]["selected"] is True and rows["air-passengers"]["status"] == "prepared_not_submitted"
+    assert rows["titanic"] == {"scenario": "titanic", "model_number": 1, "model_alias": "M01", "task": None,
+                               "dataset_status": None, "selected": False, "status": "not_installed"}
+    with pytest.raises(ValueError, match="diabetes.json"):
+        settings_from_rollout_config(rollout_config(diabetes={**binding, "mode": "custom"}), own)
+
+
 def test_rollout_bridge_selects_one_reviewed_binding_and_overrides_mode(tmp_path):
     from azure_esml.domain_layer.rollout import project_from_rollout_config
 

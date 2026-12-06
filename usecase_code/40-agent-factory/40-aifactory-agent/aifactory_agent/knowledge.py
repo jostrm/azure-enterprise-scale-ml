@@ -523,7 +523,7 @@ class Knowledge:
         self.embedding_client = embedding_client if embedding_client is not None else OpenAI(
             base_url=azure.openai_endpoint.rstrip("/") + "/",
             api_key=get_bearer_token_provider(self.cred, "https://cognitiveservices.azure.com/.default"),
-            timeout=60, max_retries=2,
+            timeout=60, max_retries=0 if settings.usage_tracking.enabled else 2,
         )
 
     def _index_definition(self, index_name=None) -> SearchIndex:
@@ -622,6 +622,23 @@ class Knowledge:
                     or manifest.get("snapshot_id") != name[len(prefix):]):
                 raise OwnershipError("Repository manifest active index is outside the owned generation namespace.")
         return name
+
+    def _prune_generations(self, keep):
+        """Delete owned generations other than `keep`; anything outside the namespace or unowned is left alone."""
+        prefix = self.settings.azure.search_index[:93] + "-g-"
+        for name in list(self.index_client.list_index_names()):
+            if name == keep or not name.startswith(prefix) or not re.fullmatch(r"[a-f0-9]{32}", name[len(prefix):]):
+                continue
+            try:
+                self._verify_index(self.index_client.get_index(name), name)
+                self.index_client.delete_index(name)
+            except ResourceNotFoundError:
+                continue
+            except OwnershipError:
+                _LOG.warning("knowledge_generation_not_pruned reason=ownership")
+            except AzureError as error:
+                # Best effort: creating the next generation reports a real quota problem.
+                _LOG.warning("knowledge_generation_not_pruned error=%s", type(error).__name__)
 
     def _client(self, name):
         if name not in self._clients:
@@ -822,10 +839,8 @@ class Knowledge:
     def _embeddings(self, texts: list[str]) -> list[list[float]]:
         if any(not text.strip() or len(text.encode("utf-8")) > _embedding_limit(self.settings) for text in texts):
             raise ValueError("Embedding input exceeds the configured safe token cap or is empty.")
-        response = self.embedding_client.embeddings.create(
-            model=self.settings.azure.embedding_deployment, input=texts,
-            dimensions=self.settings.azure.embedding_dimensions, encoding_format="float",
-        )
+        from .model_usage import embedding_request
+        response = embedding_request(self.settings, self.embedding_client, texts)
         rows = sorted(response.data, key=lambda item: item.index)
         if [row.index for row in rows] != list(range(len(texts))):
             raise IndexingError("Embedding response did not acknowledge every input.")
@@ -909,8 +924,11 @@ class Knowledge:
                 if not unchanged:
                     snapshot_id = uuid4().hex
                     active_index = self.settings.azure.search_index[:93] + "-g-" + snapshot_id
-                    # A generation is never reused, overwritten or automatically deleted.
-                    # Even failed staging leaves the committed index untouched.
+                    # A generation is never reused or overwritten, and failed staging leaves the committed index
+                    # untouched. Superseded generations are pruned first so a Search index quota never fills up;
+                    # the committed one stays for readers pinned to it.
+                    guard.check()
+                    self._prune_generations(keep=self._active_index(manifest))
                     self.index_client.create_index(self._index_definition(active_index))
                 index = self._verify_index(self.index_client.get_index(active_index), active_index)
                 client = self._client(active_index)

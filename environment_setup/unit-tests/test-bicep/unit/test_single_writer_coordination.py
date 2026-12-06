@@ -125,8 +125,14 @@ class Provider:
         if "/refs" in parsed.path:
             return 200, {}, {"value": [{"name": ps.STATE_REF, "objectId": self.head}] if self.head else []}
         if "/items" in parsed.path:
-            assert query["versionDescriptor.version"] == [self.head]
-            return 200, {}, {"content": ps.canonical(self.state()).decode()}
+            # Blob metadata only: Azure DevOps cuts inline content at 5 MiB with 206 (aif-172 run 2545).
+            assert query["versionDescriptor.version"] == [self.head] and "includeContent" not in query
+            return 200, {}, {"objectId": ps.git_blob_id(ps.canonical(self.state())), "gitObjectType": "blob",
+                             "commitId": self.head}
+        if "/blobs/" in parsed.path:
+            assert query["$format"] == ["octetStream"]
+            assert parsed.path.endswith("/blobs/" + ps.git_blob_id(ps.canonical(self.state())))
+            return 200, {}, self.state()
         if "/pushes" in parsed.path:
             if self.contender:
                 callback, self.contender = self.contender, None
@@ -741,8 +747,8 @@ def test_distinct_templates_scope_provider_credentials_and_keep_blob_permissions
     assert sum("GH_TOKEN" in step.get("env", {}) for step in steps) == 1
     assert next(step for step in steps if step.get("uses") == "actions/checkout@v4")["with"]["persist-credentials"] is False
     ado = yaml.safe_load((directory / "factory-lifecycle-single-writer-ado.yml").read_text())
-    assert ado["steps"][0]["persistCredentials"] is False
-    assert ado["steps"][-1]["env"]["AIFACTORY_STATE_TOKEN"] == "$(System.AccessToken)"
+    assert ado["jobs"][0]["steps"][0]["persistCredentials"] is False
+    assert ado["jobs"][0]["steps"][-1]["env"]["AIFACTORY_STATE_TOKEN"] == "$(System.AccessToken)"
 
 
 @pytest.mark.parametrize("kind", ["gha", "ado"])

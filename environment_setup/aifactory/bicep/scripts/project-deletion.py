@@ -29,6 +29,9 @@ API_VERSIONS = {
     "microsoft.search/searchservices": "2023-11-01",
     "microsoft.network/privateendpoints": "2024-05-01",
     "microsoft.network/networkinterfaces": "2024-05-01",
+    "microsoft.app/managedenvironments": "2024-03-01",
+    "microsoft.app/jobs": "2024-03-01",
+    "microsoft.app/containerapps": "2024-03-01",
 }
 GROUP_API = "2021-04-01"
 NETWORK_API = "2024-05-01"
@@ -37,6 +40,19 @@ ABSENT_CODES = {"ResourceNotFound", "ResourceGroupNotFound"}
 CONFLICT_CODES = {"RequestConflict", "AnotherOperationInProgress", "ApplianceBeingDeleted"}
 BUSY_STATES = {"creating", "updating", "accepted"}
 MAX_DELETE_ATTEMPTS = 3
+# A Foundry account DELETE can be refused with CannotDeleteResource for a project ARM still lists as nested although
+# its own GET already answers 404 (aif-157, 2026-11-10). Wait that out: about 5 minutes at the 15 s service poll.
+NESTED_DELETE_ATTEMPTS = 20
+MAX_READ_ATTEMPTS = 3
+FOUNDRY_TYPE = "Microsoft.CognitiveServices/accounts"
+# Child API proven live by the pipeline's Foundry V2 project and capability-host reads.
+FOUNDRY_CHILD_API = "2026-01-15-preview"
+# Nested Foundry deletes are short asynchronous operations: confirm them at ~1 s, bounded by the deadline.
+CHILD_POLL_SECONDS = 1.0
+ACA_ENVIRONMENT_TYPE = "Microsoft.App/managedEnvironments"
+# ARM refuses a managed environment DELETE while jobs or apps are bound to it (aif-160, 2026-11-14:
+# ManagedEnvironmentHasContainerAppsJobs for the AI Factory Agent knowledge refresh job). Jobs first: the live blocker.
+ACA_BOUND_TYPES = ("Microsoft.App/jobs", "Microsoft.App/containerApps")
 
 
 class DeletionError(Exception):
@@ -102,6 +118,12 @@ def azure_error(result, resource_id):
         if wrapper and wrapper.group(1).lower() in http_reasons:
             statuses.append(http_reasons[wrapper.group(1).lower()])
             candidate = wrapper.group(2)
+        else:
+            # Some providers put their message in the HTTP reason (aif-157, 2026-11-10: "CapabilityHost 'x' not
+            # found in workspace 'y'({...})"); the JSON body after it still carries the error code.
+            reasoned = re.fullmatch(r"([^({]*?)\((\{.*\})\)", candidate, re.S)
+            if reasoned:
+                candidate = reasoned.group(2)
         try:
             value = json_value(candidate)
         except ValueError:
@@ -145,6 +167,18 @@ def azure_error(result, resource_id):
     ):
         return DeletionError(errors[0][0], errors[0][1], resource_id)
     return DeletionError("AzureCLIError", " ".join(raw) or "Azure CLI command failed.", resource_id)
+
+
+def absent(error):
+    """ARM's not-found codes, plus the UserError a Foundry capability host answers once it is gone (aif-157,
+    2026-11-10: "CapabilityHost 'x' not found in workspace 'y'"). Only for capability hosts: absence is never
+    inferred from a UserError on any other resource."""
+    if error.code in ABSENT_CODES:
+        return True
+    return (
+        error.code == "UserError" and "/capabilityhosts/" in error.resource_id.lower()
+        and re.search(r"(?i)\bcapabilityhost\b.*\bnot found\b", error.message) is not None
+    )
 
 
 def valid_name(value, label="resource name", maximum=260):
@@ -259,6 +293,7 @@ class Deletion:
         self.active_id = self.group_id
         self.states = {}
         self.diagnostics = []
+        self.poll_cap = None
         self.az = shutil.which("az")
         if self.az is None:
             raise DeletionError("AzureCLIUnavailable", "Azure CLI is required; no extensions are needed.")
@@ -282,7 +317,7 @@ class Deletion:
         return remaining
 
     def pause(self):
-        self.sleep(min(self.args.poll_seconds, self.remaining()))
+        self.sleep(min(self.poll_cap or self.args.poll_seconds, self.args.poll_seconds, self.remaining()))
         self.remaining()
 
     def command(self, arguments, resource_id, *, read_json=True, timeout_cap=120):
@@ -297,7 +332,7 @@ class Deletion:
         except subprocess.TimeoutExpired:
             raise DeletionError(
                 "CommandTimeout",
-                "Azure CLI timed out; the operation outcome is uncertain. No delete will be resubmitted.",
+                "Azure CLI timed out; the outcome is uncertain until the resource state is re-read.",
                 resource_id, "timeout",
             ) from None
         except OSError as error:
@@ -385,14 +420,24 @@ class Deletion:
         self.state(item)
         return item
 
+    def note_timeout(self, resource_id, operation):
+        self.diagnostics.append({"code": "CommandTimeout", "operation": operation, "resource_id": resource_id})
+        print(f"Warning: Azure CLI timed out during {operation}; re-reading the live state of {resource_id}.",
+              file=sys.stderr)
+
     def get(self, resource_id, version):
-        try:
-            item = self.rest("get", resource_id, version)
-        except DeletionError as error:
-            if error.code in ABSENT_CODES:
-                self.states[resource_id] = "Absent"
-                return None
-            raise
+        for attempt in range(MAX_READ_ATTEMPTS):
+            try:
+                item = self.rest("get", resource_id, version)
+                break
+            except DeletionError as error:
+                if absent(error):
+                    self.states[resource_id] = "Absent"
+                    return None
+                # A read is safe to repeat; the deadline still bounds every attempt.
+                if error.code != "CommandTimeout" or attempt + 1 >= MAX_READ_ATTEMPTS:
+                    raise
+                self.note_timeout(resource_id, "read")
         if not isinstance(item, dict) or not isinstance(item.get("id"), str) or (
             item["id"].lower() != resource_id.lower()
         ):
@@ -515,15 +560,28 @@ class Deletion:
             if self.state(item) == "deleting":
                 self.wait_absent(resource_id, version, deleting=True)
                 return
-        for attempt in range(MAX_DELETE_ATTEMPTS):
+        for attempt in range(max(MAX_DELETE_ATTEMPTS, NESTED_DELETE_ATTEMPTS)):
             assert_group_allowed(self.args.subscription, resource_id, self.protected_patterns, item)
             try:
                 self.rest("delete", resource_id, version, read_json=False)
             except DeletionError as error:
-                if error.code in ABSENT_CODES:
+                if error.code == "CommandTimeout":
+                    # ARM DELETE is idempotent: re-read the live state and continue, wait or resubmit.
+                    self.note_timeout(resource_id, "delete")
+                    item = self.wait_ready(resource_id, version, self.get(resource_id, version))
+                    if item is None:
+                        return
+                    if self.state(item) == "deleting":
+                        self.wait_absent(resource_id, version, deleting=True)
+                        return
+                    if attempt + 1 >= MAX_DELETE_ATTEMPTS:
+                        raise error
+                    continue
+                if absent(error):
                     self.wait_absent(resource_id, version)
                     return
-                if error.code not in CONFLICT_CODES:
+                nested = error.code == "CannotDeleteResource" and FOUNDRY_TYPE.lower() in resource_id.lower()
+                if error.code not in CONFLICT_CODES and not nested:
                     raise
                 item = self.get(resource_id, version)
                 if item is None:
@@ -531,7 +589,7 @@ class Deletion:
                 if self.state(item) == "deleting":
                     self.wait_absent(resource_id, version, deleting=True)
                     return
-                if attempt + 1 >= MAX_DELETE_ATTEMPTS:
+                if attempt + 1 >= (NESTED_DELETE_ATTEMPTS if nested else MAX_DELETE_ATTEMPTS):
                     raise error
                 self.pause()
                 item = self.wait_ready(resource_id, version, self.get(resource_id, version))
@@ -550,6 +608,82 @@ class Deletion:
             resource_id, API_VERSIONS[self.args.resource_type.lower()],
             ml_workspace=self.args.resource_type.lower() == ML_TYPE,
         )
+
+    def children(self, collection):
+        try:
+            return self.collection(collection, FOUNDRY_CHILD_API, self.group_id)
+        except DeletionError as error:
+            if error.code in ABSENT_CODES:
+                return []
+            raise
+
+    def foundry_children(self):
+        """Delete Foundry V2 project hosts, account hosts and projects, confirming each is gone (404)."""
+        account_id = f"{self.group_id}/providers/{FOUNDRY_TYPE}/{self.args.name}"
+        account = self.get(account_id, API_VERSIONS[FOUNDRY_TYPE.lower()])
+        if account is None or self.state(account) == "deleting":
+            return
+        assert_group_allowed(self.args.subscription, account_id, self.protected_patterns, account)
+        previous, self.poll_cap = self.poll_cap, CHILD_POLL_SECONDS
+        try:
+            projects = self.children(account_id + "/projects")
+            for project in projects:
+                for host in self.children(project["id"] + "/capabilityHosts"):
+                    self.delete_resource(host["id"], FOUNDRY_CHILD_API)
+            for host in self.children(account_id + "/capabilityHosts"):
+                try:
+                    self.delete_resource(host["id"], FOUNDRY_CHILD_API)
+                except DeletionError as error:
+                    if error.status == "timeout":
+                        raise
+                    # Same tolerance as before: the account delete below is the live check.
+                    self.diagnostics.append({"code": error.code, "resource_id": host["id"]})
+                    print(f"Warning: account capability host was not deleted ({error.code}); "
+                          "the account delete decides.", file=sys.stderr)
+            for project in projects:
+                self.delete_resource(project["id"], FOUNDRY_CHILD_API)
+            left = self.children(account_id + "/projects")
+            if left:
+                raise DeletionError(
+                    "NestedResourcesRemain", "Foundry projects still exist; the account cannot be deleted yet.",
+                    left[0]["id"],
+                )
+        finally:
+            self.poll_cap = previous
+
+    def aca_bound(self, environment_id):
+        """Jobs and apps in the project group whose environment is this managed environment."""
+        bound = []
+        for kind in ACA_BOUND_TYPES:
+            try:
+                items = self.collection(f"{self.group_id}/providers/{kind}", API_VERSIONS[kind.lower()], self.group_id)
+            except DeletionError as error:
+                if error.code in ABSENT_CODES:
+                    continue
+                raise
+            for item in items:
+                properties = item.get("properties") or {}
+                links = {properties.get(key) for key in ("environmentId", "managedEnvironmentId")}
+                if any(isinstance(link, str) and link.lower() == environment_id.lower() for link in links):
+                    bound.append((kind, item["id"]))
+        return bound
+
+    def aca_environment_children(self):
+        """Delete the project group's Container Apps jobs and apps bound to a managed environment, each confirmed gone."""
+        environment_id = f"{self.group_id}/providers/{ACA_ENVIRONMENT_TYPE}/{self.args.name}"
+        environment = self.get(environment_id, API_VERSIONS[ACA_ENVIRONMENT_TYPE.lower()])
+        if environment is None or self.state(environment) == "deleting":
+            return
+        assert_group_allowed(self.args.subscription, environment_id, self.protected_patterns, environment)
+        for kind, resource_id in self.aca_bound(environment_id):
+            self.delete_resource(resource_id, API_VERSIONS[kind.lower()])
+        left = self.aca_bound(environment_id)
+        if left:
+            raise DeletionError(
+                "NestedResourcesRemain",
+                "Container Apps jobs or apps are still bound; the managed environment cannot be deleted yet.",
+                left[0][1],
+            )
 
     def query_state(self):
         resource_id = f"{self.group_id}/providers/{self.args.resource_type}/{self.args.name}"
@@ -701,6 +835,13 @@ def arguments(argv):
     resource = commands.add_parser("resource", help="Delete one supported resource and confirm absence.")
     resource.add_argument("--resource-type", required=True)
     resource.add_argument("--name", required=True)
+    children = commands.add_parser(
+        "foundry-children", help="Delete a Foundry V2 account's capability hosts and projects and confirm absence.")
+    children.add_argument("--name", required=True)
+    environment = commands.add_parser(
+        "aca-environment-children",
+        help="Delete the Container Apps jobs and apps bound to a managed environment and confirm absence.")
+    environment.add_argument("--name", required=True)
     state = commands.add_parser("state", help="Read one resource's lowercase provisioning state or confirmed absence.")
     state.add_argument("--resource-type", required=True)
     state.add_argument("--name", required=True)
@@ -718,7 +859,7 @@ def validate_arguments(args):
     if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", args.subscription):
         raise DeletionError("InvalidArgument", "--subscription must be a subscription GUID.")
     valid_name(args.resource_group, "resource group", 90)
-    if args.action in {"resource", "group", "guard"}:
+    if args.action in {"resource", "group", "guard", "foundry-children", "aca-environment-children"}:
         assert_group_allowed(args.subscription, resource_group_id(args.subscription, args.resource_group),
                              protected_group_patterns())
     if args.action == "guard":
@@ -734,6 +875,10 @@ def validate_arguments(args):
             valid_name(prefix, "name prefix")
     if args.action in {"resource", "state"}:
         valid_resource_name(args.resource_type, args.name)
+    if args.action == "foundry-children":
+        valid_name(args.name, "Foundry account name", 64)
+    if args.action == "aca-environment-children":
+        valid_name(args.name, "Container Apps environment name", 60)
     if args.action == "group" and args.confirm_resource_group != args.resource_group:
         raise DeletionError("ConfirmationMismatch", "--confirm-resource-group must exactly equal --resource-group.")
     if args.action == "verify-network":

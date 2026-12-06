@@ -65,6 +65,7 @@ ENABLE_CONTENT_SAFETY enableContentSafety
 ENABLE_COSMOS_DB enableCosmosDB
 ENABLE_POSTGRESQL enablePostgreSQL
 ENABLE_REDIS_CACHE enableRedisCache
+ENABLE_REDIS_MANAGED enableRedisManaged
 ENABLE_SQL_DATABASE enableSQLDatabase
 ENABLE_ELASTICSEARCH enableElasticsearch
 ENABLE_FUNCTION enableFunction
@@ -89,6 +90,8 @@ ENABLE_AI_FOUNDRY_HUB enableAIFoundryHub
 # Access mode is validated with manifests/marker guards by test_enable_personas,
 # not the service-flag matrix (true cannot be exercised without a manifest).
 ACCESS_FLAGS = {"ENABLE_PERSONAS": "enablePersonas"}
+# ADO-only repair, covered by test_project_access_pipeline_step rather than GHA service provisioning.
+ADO_ACCESS_FLAGS = {"enablePushOnACR"}
 
 # These flags are inventoried/default-checked, NOT claimed as deployable services.
 CONFIG_ONLY_EXCEPTIONS = {
@@ -115,7 +118,7 @@ PUBLIC_FLAGS = "enablePublicGenAIAccess enablePublicAccessWithPerimeter"
 MODULE_FLAGS = {
     "02-core-infrastructure.bicep": PUBLIC_FLAGS + " enableApplicationInsights enableLogicApps enableProjectVM enableEncryptionAtHost enableVmBackup",
     "03-cognitive-services.bicep": PUBLIC_FLAGS + " enableAIServices enableAISearch enableAzureOpenAI enableContentSafety enableAzureAIVision enableAzureSpeech enableAIDocIntelligence enableBingCustomSearch enableBing enableAFoundryCaphost enableAIFoundry enableAISearchSharedPrivateLink",
-    "04-databases.bicep": PUBLIC_FLAGS + " enableCosmosDB enablePostgreSQL enableRedisCache enableSQLDatabase enableElasticsearch enableAFoundryCaphost enableAIFoundry",
+    "04-databases.bicep": PUBLIC_FLAGS + " enableCosmosDB enablePostgreSQL enableRedisCache enableRedisManaged enableSQLDatabase enableElasticsearch enableAFoundryCaphost enableAIFoundry",
     "05-compute-services.bicep": PUBLIC_FLAGS + " enableContainerApps enableFunction enableWebApp enableBingSearch enableAzureOpenAI enableAISearch enableAIServices enableAppInsightsDashboard enableAIFoundry enableAKS enableEncryptionAtHost",
     "06-ai-platform.bicep": PUBLIC_FLAGS + " enableAIFoundryHub enableAISearch enableAIServices",
     "07-ml-data-platform.bicep": "enablePublicAccessWithPerimeter enableDatafactory enableAzureMachineLearning enableDatabricks enableAksForAzureML enableEncryptionAtHost",
@@ -155,10 +158,13 @@ def inventory_errors(env: dict, ado: dict) -> list[str]:
     errors = []
     inventory = {**FEATURES, **ACCESS_FLAGS}
     for label, values, expected in ((".env.template", env, set(inventory)),
-                                     ("variables.yaml", ado, set(inventory.values()))):
+                                     ("variables.yaml", ado, set(inventory.values()) | ADO_ACCESS_FLAGS)):
         actual = {key for key in values if key.lower().startswith("enable")}
         if actual != expected:
             errors.append(f"{label}: uncontracted={sorted(actual - expected)}, missing={sorted(expected - actual)}")
+    for key in ADO_ACCESS_FLAGS:
+        if ado.get(key) != "false":
+            errors.append(f"ADO {key}: access repair must default to false")
     for public, runtime in inventory.items():
         for label, values, key in (("GHA", env, public), ("ADO", ado, runtime)):
             if key in values and values[key] not in ("true", "false"):
@@ -236,7 +242,7 @@ def forwarding_errors(pipeline: dict, platform: str, required: dict[str, str] = 
     return errors
 
 
-_TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|([A-Za-z_][\w.-]*)|(&&|\|\||==|!=|[(),\[\]]))")
+_TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|([A-Za-z_][\w.-]*)|(&&|\|\||==|!=|!|[(),\[\]]))")
 
 
 def evaluate(expression: str, context: dict[str, Any]) -> Any:
@@ -282,6 +288,8 @@ def evaluate(expression: str, context: dict[str, Any]) -> Any:
 
     def atom():
         token = consume()
+        if token == "!":
+            return not atom()
         if token == "(":
             value = logical_or()
             consume(")")

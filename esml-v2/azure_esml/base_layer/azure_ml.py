@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
-from .contracts import MLBackend, WorkspaceTarget
+from .contracts import IModelRegistry, MLBackend, WorkspaceTarget
 
 
 def _name(value, field="name") -> str:
@@ -369,18 +369,29 @@ class AzureMLSDKBackend(MLBackend):
         if not isinstance(target, WorkspaceTarget):
             raise TypeError("target must be a WorkspaceTarget")
         self.target = target
+        self._credential = None
         if client is None:
             if credential is None:
                 raise ValueError("Provide an explicit credential or injected client")
-            from azure.ai.ml import MLClient
-
-            client = MLClient(
-                credential=credential,
-                subscription_id=target.subscription_id,
-                resource_group_name=target.resource_group,
-                workspace_name=target.workspace_name,
-            )
+            self._credential = credential
+            client = self._new_client()
         self.client = client
+
+    def _new_client(self):
+        from azure.ai.ml import MLClient
+
+        return MLClient(
+            credential=self._credential,
+            subscription_id=self.target.subscription_id,
+            resource_group_name=self.target.resource_group,
+            workspace_name=self.target.workspace_name,
+        )
+
+    def _download_client(self):
+        """A client with new connections for a download. A run-history connection that sat idle while a job ran can
+        be dropped on the way without a reset; reusing it stalls for the full read timeout. An injected client is
+        the caller's and is used as is."""
+        return self.client if self._credential is None else self._new_client()
 
     @classmethod
     def from_cli(cls, target: WorkspaceTarget, *, subscription_bound: bool = False):
@@ -390,8 +401,9 @@ class AzureMLSDKBackend(MLBackend):
             raise ValueError("subscription_bound must be a boolean")
         if subscription_bound:
             # Validate the subscription's tenant before avoiding CLI's mutually
-            # exclusive --tenant/--subscription token arguments.
-            AzureMLCLIBackend(target)._check()
+            # exclusive --tenant/--subscription token arguments. The SDK route needs az for sign-in only,
+            # never the CLI's ml extension.
+            AzureMLCLIBackend(target)._check_account()
             return cls(target, credential=AzureCliCredential(subscription=target.subscription_id, process_timeout=60))
         return cls(target, credential=AzureCliCredential(tenant_id=target.tenant_id, process_timeout=60))
 
@@ -417,10 +429,27 @@ class AzureMLSDKBackend(MLBackend):
         limit = _limit(limit)
         return [_job(job) for job in islice(self.client.jobs.list(), limit)]
 
-    def download_job(self, name: str, destination: Path, output_name: str) -> None:
+    def download_job(self, name: str, destination: Path, output_name: str, *, attempts: int = 3,
+                     sleep=None) -> None:
+        """Download one named job output. A transient transport failure (no answer, read timeout) is retried with a
+        short backoff into an emptied folder; a service refusal is never retried. Reading has no side effect."""
+        import time
+        from azure.core.exceptions import ServiceRequestError, ServiceResponseError
+
         name, output_name = _name(name), _name(output_name, "output_name")
         destination = _download_destination(destination)
-        self.client.jobs.download(name=name, download_path=str(destination), output_name=output_name)
+        sleep = time.sleep if sleep is None else sleep
+        for attempt in range(1, attempts + 1):
+            try:
+                self._download_client().jobs.download(name=name, download_path=str(destination),
+                                                      output_name=output_name)
+                break
+            except (ServiceRequestError, ServiceResponseError):
+                if attempt == attempts:
+                    raise
+                for path in sorted(destination.rglob("*"), reverse=True):
+                    path.unlink() if path.is_file() else path.rmdir()
+                sleep(5 * attempt)
         if not any(path.is_file() for path in destination.rglob("*")):
             raise RuntimeError(f"Azure ML SDK downloaded no files for named output {output_name!r}")
 
@@ -463,6 +492,21 @@ class AzureMLSDKBackend(MLBackend):
         from azure.ai.ml.entities import Model
 
         return _asset(self.client.models.create_or_update(Model(**_model_definition(definition))))
+
+    def ensure_environment(self, source: Path, version: str) -> dict:
+        """Create the pinned Azure ML environment of an environment YAML once; an existing version is kept as is."""
+        from azure.ai.ml import load_environment
+        from azure.core.exceptions import ResourceNotFoundError
+
+        entity = load_environment(source=str(Path(source).resolve()))
+        entity.version = _version(version)
+        name = _name(entity.name)
+        try:
+            found, created = self.client.environments.get(name=name, version=entity.version), False
+        except ResourceNotFoundError:
+            found, created = self.client.environments.create_or_update(entity), True
+        return {"name": found.name, "version": str(found.version), "id": found.id, "created": created,
+                "reference": f"azureml:{found.name}:{found.version}"}
 
     def register_component(self, definition: dict, base_path: Path) -> dict:
         from azure.ai.ml import load_component
@@ -515,6 +559,36 @@ class AzureMLSDKBackend(MLBackend):
         ))
 
 
+class AzureMLModelRegistry(IModelRegistry):
+    """Adapter: the model lifecycle's registry port on the SDK v2 client of a workspace backend."""
+
+    def __init__(self, client):
+        self.client = client
+
+    @classmethod
+    def for_backend(cls, backend: AzureMLSDKBackend):
+        return cls(backend.client)
+
+    def list_versions(self, name: str) -> list[dict]:
+        from azure.core.exceptions import ResourceNotFoundError
+
+        try:
+            return [_asset(model) for model in self.client.models.list(name=_name(name))]
+        except ResourceNotFoundError:
+            return []
+
+    def set_tags(self, name: str, version: str, tags: dict) -> dict:
+        model = self.client.models.get(name=_name(name), version=_version(version))
+        model.tags = _tags(tags)
+        return _asset(self.client.models.create_or_update(model))
+
+    def download(self, name: str, version: str, destination: Path) -> None:
+        destination = _download_destination(destination)
+        self.client.models.download(name=_name(name), version=_version(version), download_path=str(destination))
+        if not any(path.is_file() for path in destination.rglob("*")):
+            raise RuntimeError(f"Azure ML SDK downloaded no files for model {name}:{version}")
+
+
 class AzureMLCLIBackend(MLBackend):
     """CLI v2 adapter. Injected runners receive argv (including az) and return JSON."""
 
@@ -555,12 +629,16 @@ class AzureMLCLIBackend(MLBackend):
         version = _field(extension, "version")
         if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?(?:[a-zA-Z0-9.+-]*)", version) or int(version.split(".")[0]) < 2:
             raise ValueError("The installed Azure CLI ml extension must be version 2 or later")
+        self._check_account()
+        self._checked = True
+
+    def _check_account(self) -> None:
+        """The signed-in CLI's subscription and tenant are the explicit target's; needs no ml extension."""
         account = self._transport(["account", "show", "--subscription", self.target.subscription_id])
         if str(_field(account, "tenantId", "")).lower() != self.target.tenant_id:
             raise ValueError("Azure CLI subscription tenant differs from the explicit target")
         if str(_field(account, "id", "")).lower() != self.target.subscription_id:
             raise ValueError("Azure CLI account differs from the explicit subscription")
-        self._checked = True
 
     def _call(self, *arguments: str) -> dict | list:
         self._check()

@@ -55,6 +55,7 @@ variables:
   # ===========================================================================
   useCommonACR: "true" # <optional>Use shared ACR across projects<default>true<keep-as-is> <otherwise> false, each project gets its own ACR (higher cost).
   updateCommonACR: "true" # <optional>Redeploy shared ACR settings and private endpoint<default>true<otherwise> false reuses the existing registry without rewriting it; project access assignments remain enabled.
+  enablePushOnACR: "false" # <optional>ADO project pipeline extra access repair from full variables.json<default>false<otherwise> true reapplies push/pull, Reader and human credential-list access; false does not revoke existing grants.
   admin_hybridBenefit: "false" # <optional>Azure Hybrid Benefit for VMs<default>false <otherwise> true, if you have eligible Windows licenses with Software Assurance (pay-as-you-go avoided).
   admin_keyvaultSoftDeleteDays: 7 # <optional>Key Vault soft delete days<default>7<keep-as-is> <mandatory> if cmk:'true' (purge protection required). <otherwise> 90 days recommended; 0 to disable.
   azure_machinelearning_sp_oid: "<todo>_ObjectID" # <mandatory>Azure ML service principal OID<default><todo>_ObjectID<ensure> find in Entra ID as "Azure Machine Learning" app (AppId: 0736f41a-0425-4b46-bdb5-1563eff02385). <otherwise> optional if enableAIFoundry:'false'.
@@ -82,6 +83,8 @@ variables:
   enableAIFactoryHub: "false" # <optional>Own AI Factory Hub intent<default>false Both flags false: standalone; central DNS true: external Hub takes precedence. Configuration only, no deployment.
   privDnsSubscription_param: "<todo>_SubscriptionID" # <optional>Hub DNS subscription ID<default><todo>_SubscriptionID<mandatory> if centralDnsZoneByPolicyInHub:'true' <ensure> Hub connectivity subscription ID where central private DNS zones are deployed.
   privDnsResourceGroup_param: "<todo>_ResourceGroup_name" # <optional>Hub DNS resource group<default><todo>_ResourceGroup_name<mandatory> if centralDnsZoneByPolicyInHub:'true' <ensure> Hub connectivity resource group where central private DNS zones are deployed.
+  own_hub_vnet_id: "" # <optional>Own access hub: ARM id of the factory own-hub VNet<default>(empty)<keep-as-is> Set by the config wizard only for an added (non-bootstrap) scale set of a factory with its own access hub; peers this scale set with the hub.
+  own_hub_private_dns_resource_group_id: "" # <optional>Own access hub: ARM id of the resource group with the bootstrap private DNS zones<default>(empty)<keep-as-is> Set together with the own-hub VNet id; zone groups use these zones and the scale set VNet is linked to them.
   tenantId: "<todo>_TenantId" # <mandatory>Azure tenant ID<default><todo>_TenantId<ensure> find in Azure Portal > Entra ID > Overview (Directory ID).
   databricksOID: "<optional>_ObjectID" # <optional>Databricks object ID<default><todo>_ObjectID<mandatory> if enableDatabricks:'true' <ensure> find Databricks object ID in Entra ID.
   databricksPrivate: "true" # <optional>Databricks private control plane<default>true<keep-as-is> <otherwise> false, only data plane is private; control plane is public.
@@ -126,6 +129,11 @@ variables:
   addBastionHost: "false" # <optional>Add Bastion Host in common RG<default>false<keep-as-is>
   bastion_subscription_resource_group: "" # <optional>Bastion resource group override for common RG RBAC<default>''<keep-as-is> Empty uses the common resource group.
   bastion_custom_name: "" # <optional>Bastion name override for common RG RBAC<default>''<keep-as-is> Empty uses the standard Bastion naming convention.
+  iac: "bicep" # <optional>Infrastructure as code for the common foundation<default>bicep<keep-as-is> terraform needs accelerator release/v1.26+ and GitHub Actions (infra-common-terraform.yml).
+  tfstateResourceGroup: "" # <optional>Terraform state resource group (iac=terraform)<default>''
+  tfstateStorageAccount: "" # <optional>Terraform state storage account (iac=terraform)<default>''
+  tfstateContainer: "tfstate" # <optional>Terraform state container<default>tfstate<keep-as-is>
+  tfstateSubscriptionId: "" # <optional>Terraform state subscription<default>''<keep-as-is> Empty uses the target subscription.
   enableAdminVM: "false" # <optional>Enable Admin VM in common RG<default>false<keep-as-is>
   adminVMSize: "Standard_D2s_v5" # <optional>Admin VM size<default>Standard_D2s_v5<keep-as-is> Override when the regional SKU is unavailable.
   enableEncryptionAtHost: "true" # <optional>Defender for Cloud encryption at host on new VMs and AKS node pools<default>true<keep-as-is> Needs the subscription feature Microsoft.Compute/EncryptionAtHost (the bootstrap registers it). Existing VMs are never changed; false opts out.
@@ -335,6 +343,12 @@ variables:
   skuTierPostgreSQLStageProd: "Burstable" # PostgreSQL tier Stage/Prod
   skuRedisDev: "Standard" # Redis SKU Dev ['Basic','Standard','Premium']
   skuRedisStageProd: "Standard" # Redis SKU Stage/Prod
+  enableRedisManaged: "false" # Independent private, Entra-only Azure Managed Redis.
+  skuRedisManagedDev: "Balanced_B1" # Balanced_B0|Balanced_B1|Balanced_B5|Balanced_B10
+  skuRedisManagedStageProd: "Balanced_B5"
+  highAvailabilityRedisManaged: "Enabled" # Enabled|Disabled; Enabled -> Disabled is unsupported.
+  evictionPolicyRedisManaged: "NoEviction"
+  clusteringPolicyRedisManaged: "OSSCluster" # OSSCluster|EnterpriseCluster|NoCluster
   skuSQLDatabaseDev: "S0" # Azure SQL DB (DTU model) SKU Dev
   skuSQLDatabaseStageProd: "S0" # Azure SQL DB (DTU model) SKU Stage/Prod
   skuTierSQLDatabaseDev: "Standard" # Azure SQL DB tier Dev ['Basic','Standard','Premium']
@@ -437,6 +451,8 @@ variables:
   aifactoryAgentVoiceLanguages: "" # <optional>Comma-separated speech input languages (BCP-47) for live voice<default>""<keep-as-is> Empty uses en-US. Swedish needs an explicit entry such as sv-SE,en-US. Only read when enableAIFactoryAgentLiveVoice:'true'.
   aifactoryAgentConfigFile: "" # <optional>Your own AI Factory Agent configuration (JSON, relative to the repository root, e.g. aifactory/agent/project001-dev.json) merged over the generated one<default>""<keep-as-is> Tunes voice (realtime mode, languages), grants, costs and limits; never scopes, azure, location or the Entra client. Required to let the pipeline manage an app first deployed with 40-aifactory-agent/deploy.py. Only read when enableAIFactoryAgentLiveVoice:'true'.
   aifactoryAgentModelDeployment: "" # <optional>Foundry model deployment used by the AI Factory Agent (Foundry Agent and chat app)<default>""<keep-as-is> Empty uses modelGPTXName. Set it when the agent should keep its own model, independent of the project's model. Must be an existing, succeeded deployment in the project Foundry account. Read when enableFactoryChatAgent:'true' or enableAIFactoryAgentLiveVoice:'true'.
+  aifactoryAgentFactoryId: "" # <optional>Registered AI Factory catalog factory id stamped on the agent chat usage events (aifactory.chat) for My Project Usage & outcomes<default>""<keep-as-is> Set together with aifactoryAgentScaleSetId (azurefactory catalog). Empty sends no usage events: dimensions are never guessed. Only read when enableAIFactoryAgentLiveVoice:'true'.
+  aifactoryAgentScaleSetId: "" # <optional>Registered AI Factory catalog scale set id stamped on the agent chat usage events (aifactory.chat) for My Project Usage & outcomes<default>""<keep-as-is> Set together with aifactoryAgentFactoryId. Empty sends no usage events. Only read when enableAIFactoryAgentLiveVoice:'true'.
   enableAppInsightsDashboard: "false" # <optional>Deploy Application Insights dashboard<default>false<keep-as-is>
   enableApplicationInsights: "true" # <optional>Deploy project Application Insights<default>true<keep-as-is>
   # aca_a_registry_image: "containerapps-default:latest"

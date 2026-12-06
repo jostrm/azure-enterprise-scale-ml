@@ -98,6 +98,8 @@ class FakeIndex:
         self.name = None
         self.created = 0
         self.fail_create = False
+        self.quota = None
+        self.deleted = []
 
     @property
     def index(self):
@@ -113,8 +115,17 @@ class FakeIndex:
         self.name = name
         return self.indexes[name]
 
+    def list_index_names(self):
+        return list(self.indexes)
+
+    def delete_index(self, name):
+        if name not in self.indexes:
+            raise ResourceNotFoundError()
+        self.deleted.append(name)
+        del self.indexes[name]
+
     def create_index(self, index):
-        if self.fail_create:
+        if self.fail_create or (self.quota is not None and len(self.indexes) >= self.quota):
             raise HttpResponseError("quota exceeded")
         assert index.name not in self.indexes
         self.name = index.name
@@ -702,6 +713,38 @@ def test_failure_does_not_advance_manifest_and_retry_reconciles(knowledge, setti
     assert knowledge.refresh()["status"] == "ready"
     assert set(knowledge.search_client.docs) == set(state(knowledge)["entries"])
     assert not knowledge.status()["reconciliation_pending"]
+
+
+def test_a_new_generation_prunes_only_superseded_owned_generations_within_the_index_quota(knowledge, settings):
+    # Live 2026-11-28 (Spider run 2613): ten kept generations filled a Basic Search service (15 indexes).
+    write(settings, "guide.md", "# One\nFirst text.\n")
+    knowledge.refresh()
+    first = state(knowledge)["active_index"]
+    write(settings, "guide.md", "# Two\nSecond text.\n")
+    knowledge.refresh()
+    second = state(knowledge)["active_index"]
+    prefix = settings.azure.search_index[:93] + "-g-"
+    lookalike = prefix + "a" * 32
+    indexes = knowledge.index_client.indexes
+    indexes[lookalike] = SimpleNamespace(name=lookalike, fields=[SimpleNamespace(name="id")])
+    indexes["zava-retail-kb-index"] = SimpleNamespace(name="zava-retail-kb-index", fields=[])
+    knowledge.index_client.quota = len(indexes)
+    write(settings, "guide.md", "# Three\nThird text.\n")
+    assert knowledge.refresh()["status"] == "ready"
+    third = state(knowledge)["active_index"]
+    assert knowledge.index_client.deleted == [first]
+    assert {second, third, lookalike, "zava-retail-kb-index"} <= set(indexes)
+    assert first not in indexes
+    assert "Third" in next(iter(knowledge.snapshot().client.docs.values()))["content"]
+
+
+def test_an_unchanged_refresh_deletes_no_generation(knowledge, settings):
+    write(settings, "guide.md", "# One\nFirst text.\n")
+    knowledge.refresh()
+    write(settings, "guide.md", "# Two\nSecond text.\n")
+    knowledge.refresh()
+    knowledge.refresh()
+    assert knowledge.index_client.deleted == []
 
 
 def test_abandoned_partial_upload_is_isolated_and_not_deleted_when_retry_source_changes(knowledge, settings):

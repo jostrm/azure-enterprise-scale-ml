@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 from .layout import PACKAGE, bundle_metadata, source_root, write_bundle_metadata
 from .tags import build_tags, merge_registration_tags, scope_tags
-from .storage_selection import resolve_storage_selection, resolve_location, selected_profile, validate_job_storage, verify_datastore
+from .storage_selection import resolve_storage_selection, resolve_location, selected_profile, validate_job_storage, verify_datastore, output_runtime, verify_runtime_bindings
 
 
 SCHEMAS = "https://azuremlschemas.azureedge.net/latest/"
@@ -47,7 +47,7 @@ LAKE_LINEAGE_FIELDS = ("project", "environment", "use_case", "dataset", "data_ve
 
 def _lake_context(scenario: dict, runtime: dict) -> dict | None:
     """Resolve optional lake bindings without importing an Azure SDK or opening storage."""
-    runtime = resolve_storage_selection(runtime)
+    runtime = output_runtime(runtime)
     if "lake" not in runtime:
         return None
     from .lake import LakeLayout, lake_manifest
@@ -132,6 +132,16 @@ def _job_identity(runtime: dict) -> dict | None:
         from uuid import UUID
         UUID(str(identity["client_id"]))
     return copy.deepcopy(identity)
+
+
+def _endpoint_identity(runtime: dict) -> dict | None:
+    resource_id = runtime.get("managed_identity_resource_id")
+    if not resource_id:
+        return None
+    if not re.fullmatch(r"/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]+/providers/"
+                        r"Microsoft.ManagedIdentity/userAssignedIdentities/[A-Za-z0-9_-]+", resource_id, re.I):
+        raise ValueError("managed_identity_resource_id must be a managed identity ARM resource ID")
+    return {"type": "user_assigned", "user_assigned_identities": [{"resource_id": resource_id}]}
 
 
 def _raw_input(value: str, datastore: str | None = None) -> dict:
@@ -300,7 +310,7 @@ def render(
             raise ValueError("runtime.automl_vision_environment must be a pinned azureml:name:version environment for AutoML image evaluation")
         scenario.setdefault("vision", {})["image_base_uri"] = _workspace_datastore_uri(lake["bindings"]["prepared"], runtime)
     model_tags = build_tags(scenario, runtime, mode=mode, engine="azureml")
-    raw = _raw_input(str(runtime.get("input_data", "")), runtime.get("datastore"))
+    raw = _raw_input(str(runtime.get("input_data", "")), output_runtime(runtime).get("datastore"))
     if image:
         raw["type"] = "uri_folder"
     serving = runtime.get("serving", {})
@@ -340,6 +350,7 @@ def render(
         "environment_name", "target_environment",
         "aifactory", "job_identity",
         "use_common_datalake_storage", "storage_targets", "storage", "common_resource_group",
+        "output_storage", "artifact_storage", "persona_access_mode", "managed_identity_resource_id",
     ) if k in runtime}
     if image_automl_pipeline:
         safe_runtime["automl_vision_environment"] = runtime["automl_vision_environment"]
@@ -475,8 +486,9 @@ def render(
             },
         },
     }
-    if runtime.get("datastore"):
-        pipeline["settings"]["default_datastore"] = _asset(runtime["datastore"])
+    destination = output_runtime(runtime)
+    if destination.get("datastore"):
+        pipeline["settings"]["default_datastore"] = _asset(destination["datastore"])
     if lake is not None:
         for name in ("model", "report"):
             pipeline["outputs"][name]["path"] = lake["bindings"][name]
@@ -489,13 +501,20 @@ def render(
         files["pipeline_job"] = _write_yaml(output / "pipeline.yml", pipeline)
         files["pipeline"] = files["pipeline_job"]
     if mode == "custom" and task in {"classification", "regression"}:
-        files["rai_pipeline"] = _write_yaml(output / "rai-pipeline.yml", _rai_pipeline(scenario, runtime))
+        rai = _rai_pipeline(scenario, runtime)
+        if runtime.get("output_storage"):
+            rai["settings"]["default_datastore"] = _asset(destination["datastore"])
+            for step in rai["jobs"].values():
+                if identity is not None:
+                    step["identity"] = copy.deepcopy(identity)
+        files["rai_pipeline"] = _write_yaml(output / "rai-pipeline.yml", rai)
     endpoint = _name(scenario["name"], 24)
     model_name = scenario.get("model_name", endpoint)
     model_uri = f"azureml:{model_name}:REPLACE_WITH_REGISTERED_VERSION"
     files["online_endpoint"] = _write_yaml(output / "online-endpoint.yml", {
         "$schema": SCHEMAS + "managedOnlineEndpoint.schema.json",
         "name": endpoint + "-online", "auth_mode": "aad_token", "tags": model_tags,
+        **({"identity": _endpoint_identity(runtime)} if _endpoint_identity(runtime) else {}),
     })
     files["online_deployment"] = _write_yaml(output / "online-deployment.yml", {
         "$schema": SCHEMAS + "managedOnlineDeployment.schema.json",
@@ -518,7 +537,7 @@ def render(
                      "output_action": "append_row", "output_file_name": "predictions.csv",
                      "error_threshold": 0, "retry_settings": {"max_retries": 2, "timeout": 300}},
     }
-    if not image and not (task == "forecasting" and mode == "automl"):
+    if not image and not (task == "forecasting" and mode == "automl") and runtime.get("persona_access_mode") != "groups-v1":
         files["batch_deployment"] = _write_yaml(output / "batch-deployment.yml", batch)
     if mode == "automl" and image:
         for key in ("online_deployment",):
@@ -533,7 +552,9 @@ def render(
         "online": "MLflow no-code deployment uses the registered model's own environment. "
         "Set REPLACE_WITH_REGISTERED_VERSION before deployment; endpoint names must be unique.",
         "batch": "No-code MLflow deployment: CSV inputs must contain only model features with headers. "
-        "Do not submit labeled test files. Errors fail the batch job; no custom scoring script is injected.",
+        "Do not submit labeled test files. Errors fail the batch job; no custom scoring script is injected. "
+        "groups-v1 instead requires serving-render --kind batch --scoring custom (or auto) and the "
+        "identity-bound scoring bundle; no-code batch endpoint identity is not assumed.",
         "limitations": (
             (["AutoML vision renders a gated prepare -> AutoML image -> evaluate pipeline because runtime.lake "
               "binds prepared images to an Azure ML datastore URI and runtime.automl_vision_environment is pinned. "
@@ -657,9 +678,7 @@ def submit(job_path: Path, runtime: dict) -> str:
     runtime = resolve_storage_selection(runtime)
     validate_job_storage(yaml.safe_load(job_path.read_text(encoding="utf-8")), runtime)
     client = _client(runtime)
-    storage = selected_profile(runtime)
-    if storage is not None:
-        verify_datastore(storage, client.datastores.get(storage["datastore"]))
+    verify_runtime_bindings(runtime, client)
     submitted = client.jobs.create_or_update(job)
     return submitted.name
 

@@ -1,12 +1,12 @@
 {
-  "version": "v0.47.100",
-  "source_commit": "5d7344f2a17eeffad60cd0592bd04e6a262e4743",
-  "accelerator_commit": "6c41374b265297e876cd487fdd3794d66244800f",
+  "version": "v0.47.107",
+  "source_commit": "c17299aac3f41acc3bc4f6f94d47fe10f80f57e7",
+  "accelerator_commit": "f668df05ecf19e51024af3c7faf540aea67e4bea",
   "platform": "windows",
   "architecture": "AMD64",
   "python": "3.13.17",
   "archive": "aifactory-config-windows.zip",
-  "bytes": 44577423,
-  "sha256": "c83a808bcfc7fc72252b3448043d5c0537bcd9356e33c194f06445ba9dbc5c7c",
-  "run_id": "41653033690"
+  "bytes": 45360143,
+  "sha256": "b6d8a1e363ff1acd69731dc3e29d108246f134c916cb66d113621b2476bc789c",
+  "run_id": "45700908862"
 }

@@ -13,10 +13,10 @@ from uuid import uuid4
 import yaml
 
 from . import serving
-from .azureml import SCHEMAS, _asset, _client, _environment, _job_identity, _name, _write_yaml
+from .azureml import SCHEMAS, _asset, _client, _environment, _job_identity, _endpoint_identity, _name, _write_yaml
 from .config import load_json, validate_scenario, write_json
 from .layout import PACKAGE, source_root, write_bundle_metadata
-from .storage_selection import resolve_storage_selection, validate_job_storage
+from .storage_selection import resolve_storage_selection, validate_job_storage, output_runtime, verify_runtime_bindings
 from .tags import assert_scope, build_tags, scope_tags, serving_resource_tags
 
 AUTOML_IMAGE_SCHEMA = "https://learn.microsoft.com/en-us/azure/machine-learning/reference-automl-images-schema?view=azureml-api-2"
@@ -231,8 +231,14 @@ def _batch_job(output: Path, scenario: dict, runtime: dict, model_uri: str, mode
     if mode == "automl" and task == "forecasting":
         job["inputs"]["history"] = {"type": "uri_folder", "path": "REPLACE_WITH_HISTORY_URI"}
         job["jobs"]["score"]["inputs"]["history"] = "${{parent.inputs.history}}"
-    if runtime.get("datastore"):
-        job["settings"]["default_datastore"] = _asset(runtime["datastore"])
+    destination = output_runtime(runtime)
+    if destination.get("datastore"):
+        job["settings"]["default_datastore"] = _asset(destination["datastore"])
+    if runtime.get("output_storage") and destination.get("lake"):
+        from .lake import LakeLayout
+        layout = LakeLayout.from_config({**destination["lake"], "serving": "batch",
+                                         "model_version": "REPLACE_WITH_REGISTERED_VERSION"}, scenario)
+        job["outputs"]["predictions"].update(path=layout.azureml_uri("output"), mode="rw_mount")
     files["batch_job"] = _write_yaml(output / "batch-score-job.yml", job)
 
 
@@ -256,6 +262,10 @@ def render_serving(scenario: dict, runtime: dict, output: Path, *, kind: str, mo
     if output == source or output in source.parents or output.is_relative_to(source / PACKAGE):
         raise ValueError("output must not overwrite source or be inside ml_model_factory")
     route = _route(kind, task, mode, scoring)
+    if kind == "batch" and runtime.get("persona_access_mode") == "groups-v1":
+        if scoring == "mlflow":
+            raise ValueError("groups-v1 batch requires --scoring custom (or auto): the scoring job binds the reviewed identity and project outputs")
+        route = "custom"
     if scoring != "auto" and kind == "batch" and route == "mlflow" and not _no_code_batch(task):
         raise ValueError("No-code batch deployment is only supported for tabular classification/regression")
     tags = build_tags(scenario, runtime, mode=mode, engine="azureml")
@@ -277,6 +287,8 @@ def render_serving(scenario: dict, runtime: dict, output: Path, *, kind: str, mo
     }
     if kind == "online" and "public_network_access" in settings:
         endpoint_document["public_network_access"] = settings["public_network_access"]
+    if kind == "online" and _endpoint_identity(runtime):
+        endpoint_document["identity"] = _endpoint_identity(runtime)
     files[f"{kind}_endpoint"] = _write_yaml(output / f"{kind}-endpoint.yml", endpoint_document)
     limitations = ["Preview-only render; no Azure resource is created until deploy with --execute."]
     if kind == "online":
@@ -366,6 +378,7 @@ def deploy_serving(runtime: dict, bundle: Path, model_id: str, *, execute: bool 
     if route == "mlflow" and client is None:
         return {**result, "endpoint": serving.deploy(runtime, bundle, model_id, kind=manifest["kind"])}
     client = client or _client(runtime)
+    verify_runtime_bindings(runtime, client)
     _, resolved_version = serving._model_name_version(model_id)
     registered, manifest = _registered(client, runtime, bundle, model_id)
     if manifest["kind"] == "online" and route == "custom":
@@ -452,7 +465,7 @@ def _resolve_scoring_job(runtime: dict, bundle: Path, model_id: str, input_uri: 
     elif history_uri:
         raise ValueError("--history is only valid for scoring-job bundles that declare a history input")
     binding = {}
-    lake = resolve_storage_selection(runtime).get("lake")
+    lake = output_runtime(runtime).get("lake")
     if inference_run_id is not None and not lake:
         raise ValueError("--inference-run-id requires runtime.lake")
     if lake:
@@ -501,10 +514,13 @@ def invoke_batch(runtime: dict, endpoint_name: str | None = None, input_uri: str
         if not execute:
             return result
         from azure.ai.ml import load_job
+        verify_runtime_bindings(runtime, client)
         job = client.jobs.create_or_update(load_job(source=str(resolved)))
         return {**result, "job": job.name}
     if not endpoint_name:
         raise ValueError("Batch endpoint invocation requires --endpoint, or use --bundle with --model-id for scoring jobs")
+    if runtime.get("persona_access_mode") == "groups-v1":
+        raise ValueError("groups-v1 batch requires the identity-bound scoring --bundle and --model-id, not a no-code batch endpoint")
     _secure_input_uri(input_uri)
     result = {"preview_only": not execute, "kind": "batch", "endpoint": endpoint_name,
               "input": input_uri, "deployment": deployment}

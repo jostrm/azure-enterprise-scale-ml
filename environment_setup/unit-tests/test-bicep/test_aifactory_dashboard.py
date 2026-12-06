@@ -265,6 +265,8 @@ class FakeAz:
         self.rest_body = None
         self.update_error = ""
         self.include_etag = True
+        self.finops = None
+        self.finops_error = ""
 
     def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
         self.calls.append(args)
@@ -276,6 +278,17 @@ class FakeAz:
         if args[0] == "rest":
             if module.usage.is_read_command(args):
                 return response(error='{"error":{"code":"AuthorizationFailed"}}')
+            if getattr(self.config, "finops_workbook_id", "not-yet") in args[args.index("--url") + 1]:
+                method = args[args.index("--method") + 1]
+                assert args[args.index("--url") + 1] == module.finops_command(self.config, method)[6]
+                assert args[args.index("--subscription") + 1] == self.config.host_subscription
+                if method == "get":
+                    return response(self.finops, "" if self.finops else '{"error":{"code":"ResourceNotFound"}}')
+                if self.finops_error:
+                    return response(error=self.finops_error)
+                self.finops = json.loads(Path(args[args.index("--body") + 1][1:]).read_text(encoding="utf-8"))
+                self.finops["etag"] = '"finops-v1"'
+                return response(self.finops)
             if "--method" in args and args[args.index("--method") + 1] == "put":
                 body_arg = args[args.index("--body") + 1]
                 self.rest_body = json.loads(
@@ -796,6 +809,177 @@ class TestAifactoryDashboard(unittest.TestCase):
         deployment_call = fake.calls[-1]
         self.assertIn(str(TEMPLATE), deployment_call)
         self.assertIn(config.dashboard_resource_group, deployment_call)
+
+    def test_finops_created_before_dashboard_with_nonoverlapping_encoded_link(self) -> None:
+        from urllib.parse import quote
+        config = self.config()
+        fake = FakeAz(config)
+        inventory, tenant, etag = module.reconcile(config, fake)
+        module.deploy(config, inventory, tenant, etag, fake)
+        self.assertIsNotNone(fake.finops)
+        self.assertEqual("shared", fake.finops["kind"])
+        self.assertEqual("Azure Monitor", fake.finops["properties"]["sourceId"])
+        self.assertEqual("workbook", fake.finops["properties"]["category"])
+        self.assertEqual("AI Gateway - Usage and Cost by App and User", fake.finops["properties"]["displayName"])
+        self.assertEqual("Notebook/1.0", json.loads(fake.finops["properties"]["serializedData"])["version"])
+        parts = fake.deployment_parameters["parameters"]["dashboardParts"]["value"]
+        link = next(p for p in parts if "AI Gateway - Usage and Cost" in json.dumps(p))
+        self.assertIn(quote(config.finops_workbook_id, safe=""), json.dumps(link))
+        self.assertIn("billed", json.dumps(link).lower())
+        self.assertTrue(all(p is link or p["position"]["y"] + p["position"]["rowSpan"] <= link["position"]["y"] for p in parts))
+        writes = [c for c in fake.calls if "put" in c or c[:3] == ("deployment", "group", "create")]
+        self.assertIn(config.finops_workbook_id, writes[0][writes[0].index("--url") + 1])
+        self.assertEqual(("deployment", "group", "create"), writes[1][:3])
+
+    def test_finops_link_uses_native_workbook_configuration_id(self) -> None:
+        from urllib.parse import quote
+        config = self.config()
+        inventory, tenant, _ = module.reconcile(config, FakeAz(config))
+        parts = module.dashboard_resource(config, inventory, tenant)["properties"]["lenses"][0]["parts"]
+        link = next(p for p in parts if "AI Gateway - Usage and Cost" in json.dumps(p))
+        self.assertIn(f"/ConfigurationId/{quote(config.finops_workbook_id, safe='')}/Type/workbook", json.dumps(link))
+
+    def test_finops_exact_codeless_404_creates_after_fresh_read_without_precondition(self) -> None:
+        config = self.config()
+        calls = []
+
+        def azure(*args):
+            calls.append(args)
+            if args == module.finops_command(config, "get"):
+                return response(error="ERROR: Not Found(" + json.dumps({
+                    "Message": f"Resource '{config.finops_workbook_id}' is not found.",
+                }, indent=2) + ")")
+            self.assertEqual(module.finops_command(config, "put"), args[:8])
+            self.assertFalse(any(arg.startswith("If-") for arg in args))
+            return response({})
+
+        prepared = module.prepare_finops_workbook(config, {}, azure)
+        self.assertEqual("create", prepared["action"])
+        module.deploy_finops_workbook(config, prepared, azure, directory=ROOT)
+        self.assertEqual(["get", "get", "put"], [c[4] for c in calls])
+
+    def test_finops_codeless_missing_is_scoped_not_global(self) -> None:
+        config = self.config()
+        command = module.finops_command(config, "get")
+        message = {"Message": f"Resource '{config.finops_workbook_id}' is not found."}
+        missing = response(error="ERROR: Not Found(" + json.dumps(message) + ")")
+        self.assertIsNone(module.error_code(missing))
+        self.assertTrue(module.finops_workbook_missing(config, command, missing))
+        for altered in (
+            module.finops_command(config, "put"),
+            (*command[:6], command[6].replace("management.azure.com", "example.com"), command[7]),
+            (*command[:2], TEST_SUB, *command[3:]),
+            (*command[:6], command[6].replace("&canFetchContent=true", ""), command[7]),
+        ):
+            with self.subTest(command=altered):
+                self.assertFalse(module.finops_workbook_missing(config, altered, missing))
+        self.assertFalse(module.finops_workbook_missing(
+            config, command, subprocess.CompletedProcess(command, 0, "", missing.stderr),
+        ))
+
+    def test_finops_uncertain_reads_never_create(self) -> None:
+        config = self.config()
+        exact = json.dumps({"Message": f"Resource '{config.finops_workbook_id}' is not found."})
+        errors = [
+            "ERROR: Not Found(" + exact.replace(config.finops_workbook_id, "/foreign/workbook") + ")",
+            "ERROR: Forbidden(" + exact + ")",
+            "ERROR: Not Found({unparseable})",
+            "ERROR: Not Found(" + json.dumps({"Message": "Table 'Requests' is not found."}) + ")",
+            "ERROR: Not Found(" + exact + ") trailing secret",
+            "ERROR: Not Found(" + json.dumps({"Message": f"Resource '{config.finops_workbook_id}' is not found.",
+                                            "error": {"code": "AuthorizationFailed"}}) + ")",
+        ]
+        for error in errors:
+            with self.subTest(error=error):
+                calls = []
+
+                def azure(*args):
+                    calls.append(args)
+                    return response(error=error)
+
+                with self.assertRaisesRegex(RuntimeError, "Unable to read"):
+                    module.prepare_finops_workbook(config, {}, azure)
+                self.assertEqual([module.finops_command(config, "get")], calls)
+
+    def test_finops_create_rechecks_and_never_overwrites_appeared_or_unreadable_workbook(self) -> None:
+        config = self.config()
+        for recheck in (response({"etag": '"appeared"', "properties": {"displayName": "Saved"}}),
+                        response(error='{"error":{"code":"AuthorizationFailed"}}')):
+            with self.subTest(recheck=recheck):
+                calls = []
+
+                def azure(*args):
+                    calls.append(args)
+                    if len(calls) == 1:
+                        return response(error='{"error":{"code":"ResourceNotFound"}}')
+                    return recheck
+
+                prepared = module.prepare_finops_workbook(config, {}, azure)
+                with self.assertRaisesRegex(RuntimeError, "no writes attempted"):
+                    module.deploy_finops_workbook(config, prepared, azure, directory=ROOT)
+                self.assertEqual([module.finops_command(config, "get")] * 2, calls)
+
+    def test_finops_uncertain_write_is_never_retried(self) -> None:
+        config = self.config()
+        fake = FakeAz(config)
+        fake.finops_error = ('{"error":{"code":"NotImplemented",'
+                             '"message":"If-None-Match precondition is not supported",'
+                             '"innererror":{"trace":["System.NotSupportedException"]}}}')
+        prepared = module.prepare_finops_workbook(config, {}, fake)
+        with self.assertRaisesRegex(RuntimeError, "write failed"):
+            module.deploy_finops_workbook(config, prepared, fake, directory=ROOT)
+        writes = [c for c in fake.calls if "put" in c]
+        self.assertEqual(1, len(writes))
+        self.assertFalse(any(arg.startswith("If-") for arg in writes[0]))
+
+    def test_finops_failure_does_not_publish_dashboard(self) -> None:
+        config = self.config()
+        fake = FakeAz(config)
+        fake.finops_error = '{"error":{"code":"AuthorizationFailed"}}'
+        inventory, tenant, etag = module.reconcile(config, fake)
+        with self.assertRaisesRegex(RuntimeError, "FinOps"):
+            module.deploy(config, inventory, tenant, etag, fake)
+        self.assertIsNone(fake.deployment_parameters)
+        self.assertIsNone(fake.rest_body)
+
+    def test_finops_normal_refresh_uses_consumer_relative_dev_config(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            root = Path(folder)
+            settings = {"applications": [], "rates": [], "trustedTelemetryResourceIds": []}
+            (root / "rates.json").write_text(json.dumps(settings), encoding="utf-8")
+            path = root / "variables.json"
+            path.write_text(json.dumps({
+                "dev": {"aiGatewayFinopsConfigFile": "rates.json"},
+                "stage_prod": {"aiGatewayFinopsConfigFile": "wrong-stage-file.json"},
+            }), encoding="utf-8")
+            values = environment() | {
+                "DASHBOARD_CONFIG_FILE": str(path), "DASHBOARD_CONSUMER_ROOT": str(root),
+                "DASHBOARD_CURRENT_ENV": "test", "DASHBOARD_CURRENT_SUBSCRIPTION_ID": TEST_SUB,
+            }
+            with patch.dict(os.environ, values, clear=True):
+                config = module.Config.from_env()
+                self.assertEqual(settings, config.finops_config)
+                (root / "rates.json").unlink()
+                with self.assertRaisesRegex(ValueError, "aiGatewayFinopsConfigFile"):
+                    module.Config.from_env()
+
+    def test_finops_normal_dashboard_retries_do_not_repeat_workbook_write(self) -> None:
+        config = self.config()
+        fake = FakeAz(config, {"schemaVersion": 1, "hubResourceGroups": [], "environments": []})
+        fake.update_error = '{"error":{"code":"PreconditionFailed"}}'
+        original_reconcile, original_deploy = module.reconcile, module.deploy
+        with (
+            patch.dict(os.environ, environment(), clear=True),
+            patch.object(module, "az_cli", fake),
+            patch.object(module, "reconcile", side_effect=lambda cfg: original_reconcile(cfg, fake)),
+            patch.object(module, "deploy", side_effect=lambda cfg, inv, tenant, etag, **kw: original_deploy(cfg, inv, tenant, etag, fake, **kw)),
+            patch("sys.stderr", new_callable=io.StringIO),
+            patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(1, module.main())
+        puts = [call for call in fake.calls if "put" in call]
+        self.assertEqual(1, sum(config.finops_workbook_id in call[call.index("--url") + 1] for call in puts))
+        self.assertEqual(3, sum(config.dashboard_id in call[call.index("--url") + 1] for call in puts))
 
     def owned_config(self, folder: str, values: dict[str, str] | None = None):
         # The pink Factory API's reviewed project configuration stamps the aifactory.* ownership tags in tagsProject.

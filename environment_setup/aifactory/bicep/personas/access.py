@@ -61,7 +61,7 @@ def _resources(manifest, scope, cli):
 def _plan(manifest, scope, groups, resources):
     definitions, assignments = {}, []
 
-    def grant(persona, key, target, definition_scope=None):
+    def grant(persona, key, target, definition_scope=None, principal=None):
         subscription, _ = arm_scope_parts(target)
         if key in CATALOG["builtins"]:
             role_id = f"/subscriptions/{subscription}/providers/Microsoft.Authorization/roleDefinitions/{CATALOG['builtins'][key]}"
@@ -69,7 +69,10 @@ def _plan(manifest, scope, groups, resources):
             definition = role_definition(key, definition_scope or rg_scope(target))
             definitions[definition["id"]] = definition
             role_id = definition["id"]
-        planned = {**assignment(persona, groups[persona], role_id, target), "role_key": key}
+        planned = {**assignment(persona, principal or groups[persona], role_id, target), "role_key": key}
+        if principal:
+            planned["principalType"] = "ServicePrincipal"
+            planned["runtime_identity"] = True
         assignments.append(planned)
         return planned
 
@@ -110,6 +113,17 @@ def _plan(manifest, scope, groups, resources):
                     "data_actions": list(CATALOG["builtin_data_actions"][key] if key in CATALOG["builtins"]
                                          else CATALOG["roles"][key]["dataActions"]),
                 })
+    data = manifest.get("_project_data", {})
+    for container in data.get("container_resource_ids", []):
+        for persona in ("persona200", "persona201", "persona210", "persona211", "persona213"):
+            grant(persona, "project-artifacts", container)
+    for runtime in data.get("runtimes", []):
+        for persona in ("persona200", "persona201", "persona210", "persona211", "persona213"):
+            grant(persona, "runtime-identity-user", runtime["identity_resource_id"])
+        for container in runtime["container_resource_ids"]:
+            grant("persona213", "project-artifacts", container, principal=runtime["principal_id"])
+        for hub in runtime["eventhub_resource_ids"]:
+            grant("persona213", "eventhub-receiver", hub, principal=runtime["principal_id"])
     # Core groups share the project-admin data baseline, not only management RBAC.
     grant("persona216", "cost-reader", project)
     grant("persona216", "workspace-observer", manifest["log_analytics_resource_id"])
@@ -225,6 +239,11 @@ def provision(manifest, scope="project", execute=False, cli=None):
         if account.get("state") != "Enabled":
             raise ValueError("Selected subscription must be Enabled")
     resources = _resources(manifest, scope, cli)
+    if scope == "project" and "project_data" in manifest:
+        from .project_data import discover
+        manifest["_project_data"] = discover(manifest, cli)
+        if any(item["principal_id"] in set(groups.values()) for item in manifest["_project_data"]["runtimes"]):
+            raise ValueError("A runtime identity must not be a seeded persona group")
     definitions, desired = _plan(manifest, scope, groups, resources)
     existing_roles = definition_inventory(cli, definitions)
     blockers = audit_definitions(definitions, existing_roles)
@@ -238,6 +257,7 @@ def provision(manifest, scope="project", execute=False, cli=None):
         "schema": SCHEMA, "state": "preview", "scope": scope, "groups": groups,
         "definitions": definitions, "assignments": assignments, "vaults": vaults,
         "service_data": [item for item in assignments if item.get("service_data")],
+        "project_data": manifest.get("_project_data"),
         "migration": {"explicit_execution": manifest["adoption"]["execute_migration"],
                       "approved_removals": removals, "removed_assignment_ids": []},
         "blockers": blockers, "warnings": [
@@ -253,7 +273,9 @@ def provision(manifest, scope="project", execute=False, cli=None):
             "Member/admin/core/AI service data grants cover only discovered project Search/Cognitive resources and the reported operations. "
             "Endpoint feature availability, networking and Entra authentication support must be validated separately.",
             "Compatibility: safe non-lake Search, inference and Foundry agent capabilities are retained for member/admin/core. "
-            "Storage Blob/File/Queue data RBAC, lake credentials and connection-secret extraction are intentionally not retained.",
+            "Storage Blob/File/Queue data RBAC on the source lake, lake credentials and connection-secret extraction are intentionally not retained. "
+            "Explicit project_data containers receive artifact read/write/delete only; actual AML default Blob containers "
+            "are discovered for code/model LocalUpload, independently of the selected job output datastore.",
             "Foundry agent authors can execute tools using service identities and access derived service data. "
             "Those identities must not carry source-lake ingestion privileges; derived Search/model/agent data is a separate trust boundary.",
             "AzureML uses the custom AI management role, including job/endpoint operations. AzureML Data Scientist and "
@@ -328,7 +350,7 @@ def provision(manifest, scope="project", execute=False, cli=None):
             continue
         subscription, _ = arm_scope_parts(target["scope"])
         created = cli("role", "assignment", "create", "--assignee-object-id", target["principalId"],
-                      "--assignee-principal-type", "Group", "--role", target["roleDefinitionId"],
+                      "--assignee-principal-type", target["principalType"], "--role", target["roleDefinitionId"],
                       "--scope", target["scope"], "--name", target["name"], "--description", target["description"],
                       "--subscription", subscription)
         current = assignment_content(created)

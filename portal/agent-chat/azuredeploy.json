@@ -1,0 +1,237 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.37.4.10188",
+      "templateHash": "9803467711404755964"
+    }
+  },
+  "parameters": {
+    "runnerVmName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Linux runner VM in the selected resource group, with private access to the Dev project. No VM is created."
+      }
+    },
+    "runnerLocation": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional VM region override. Leave empty to read the actual region from the selected VM."
+      }
+    },
+    "consumerRoot": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Factory project folder on VM (not your PC): the prepared repository containing azurefactory/ or aifactory/ and the accelerator submodule. Empty uses /opt/esaf/consumer. No repository is downloaded."
+      }
+    },
+    "pythonExecutable": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Prepared Python on VM: the existing Python 3.12+ interpreter with operator dependencies installed. Empty uses <Factory project folder>/.venv-agent-operator/bin/python. Nothing is installed automatically."
+      }
+    },
+    "managedIdentityClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "maxLength": 36,
+      "metadata": {
+        "description": "Optional identity override. Empty selects the VM sole user-assigned identity, or its system identity when no user-assigned identity exists. For multiple identities enter an attached client ID; system explicitly selects the system identity. Existing project permissions are still required."
+      }
+    },
+    "projectSubscriptionId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional project subscription override. Empty reads dev_sub_id from the selected project variables.json; an override must match that configuration and the current tenant."
+      }
+    },
+    "projectNumber": {
+      "type": "string",
+      "defaultValue": "001",
+      "minLength": 3,
+      "maxLength": 3,
+      "metadata": {
+        "description": "Existing Dev project number, 001-999. This deploys the Foundry agent, knowledge index and private chat app with live voice, not Factory infrastructure or model deployments."
+      }
+    },
+    "configurationPath": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional path to the project variables.json, relative to consumerRoot or absolute on the VM. Leave empty to resolve the unique matching project."
+      }
+    },
+    "runId": {
+      "type": "string",
+      "defaultValue": "[utcNow('yyyyMMddHHmmss')]",
+      "metadata": {
+        "description": "Change this value to rerun a completed deployment. Do not run this entry and a project pipeline concurrently."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2022-09-01",
+      "name": "[format('esaf-agent-chat-{0}-{1}', parameters('projectNumber'), uniqueString(deployment().name))]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "runnerVmName": {
+            "value": "[parameters('runnerVmName')]"
+          },
+          "runnerLocation": "[if(empty(parameters('runnerLocation')), createObject('value', reference(resourceId('Microsoft.Compute/virtualMachines', parameters('runnerVmName')), '2024-11-01', 'full').location), createObject('value', parameters('runnerLocation')))]",
+          "vmIdentity": {
+            "value": "[coalesce(tryGet(reference(resourceId('Microsoft.Compute/virtualMachines', parameters('runnerVmName')), '2024-11-01', 'full'), 'identity'), createObject())]"
+          },
+          "consumerRoot": {
+            "value": "[parameters('consumerRoot')]"
+          },
+          "pythonExecutable": {
+            "value": "[parameters('pythonExecutable')]"
+          },
+          "managedIdentityClientId": {
+            "value": "[parameters('managedIdentityClientId')]"
+          },
+          "projectSubscriptionId": {
+            "value": "[parameters('projectSubscriptionId')]"
+          },
+          "projectNumber": {
+            "value": "[parameters('projectNumber')]"
+          },
+          "configurationPath": {
+            "value": "[parameters('configurationPath')]"
+          },
+          "runId": {
+            "value": "[parameters('runId')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.37.4.10188",
+              "templateHash": "2889342574077150200"
+            }
+          },
+          "parameters": {
+            "runnerVmName": {
+              "type": "string"
+            },
+            "runnerLocation": {
+              "type": "string"
+            },
+            "vmIdentity": {
+              "type": "object"
+            },
+            "consumerRoot": {
+              "type": "string"
+            },
+            "pythonExecutable": {
+              "type": "string"
+            },
+            "managedIdentityClientId": {
+              "type": "string"
+            },
+            "projectSubscriptionId": {
+              "type": "string"
+            },
+            "projectNumber": {
+              "type": "string"
+            },
+            "configurationPath": {
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            }
+          },
+          "variables": {
+            "$fxv#0": "#!/usr/bin/env bash\nset -euo pipefail\n\n# Run only the operator-maintained checkout and Python; never fetch source or install the operator environment.\nexport AIF_CONSUMER_ROOT=\"${AIF_CONSUMER_ROOT:-/opt/esaf/consumer}\"\nexport AIF_PYTHON=\"${AIF_PYTHON:-$AIF_CONSUMER_ROOT/.venv-agent-operator/bin/python}\"\n[[ \"$AIF_CONSUMER_ROOT\" == /* && -d \"$AIF_CONSUMER_ROOT\" ]] || {\n  echo \"Factory project folder on VM must be an existing absolute Linux directory: $AIF_CONSUMER_ROOT. Prepare the standard folder /opt/esaf/consumer or set another folder in advanced settings.\" >&2\n  exit 2\n}\n[[ \"$AIF_PYTHON\" == /* && -f \"$AIF_PYTHON\" && -x \"$AIF_PYTHON\" ]] || {\n  echo \"Prepared Python on VM must be an existing absolute Python 3.12+ executable: $AIF_PYTHON. Prepare the standard executable $AIF_CONSUMER_ROOT/.venv-agent-operator/bin/python or set another executable in advanced settings; no system Python fallback or installation is performed.\" >&2\n  exit 2\n}\nadapter=\"$AIF_CONSUMER_ROOT/azure-enterprise-scale-ml/bootstrap/lib/agent_chat_portal.py\"\n[[ -f \"$adapter\" ]] || {\n  echo \"Update the prepared accelerator submodule: bootstrap/lib/agent_chat_portal.py is missing.\" >&2\n  exit 2\n}\n# The adapter validates configuration before its isolated managed-identity login, and owns cleanup and readiness.\nexec \"$AIF_PYTHON\" -B \"$adapter\"\n"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Compute/virtualMachines/runCommands",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', parameters('runnerVmName'), format('esaf-agent-chat-{0}', parameters('projectNumber')))]",
+              "location": "[parameters('runnerLocation')]",
+              "properties": {
+                "asyncExecution": false,
+                "treatFailureAsDeploymentFailure": true,
+                "timeoutInSeconds": 14400,
+                "source": {
+                  "script": "[variables('$fxv#0')]"
+                },
+                "parameters": [
+                  {
+                    "name": "AIF_CONSUMER_ROOT",
+                    "value": "[parameters('consumerRoot')]"
+                  },
+                  {
+                    "name": "AIF_PROJECT_NUMBER",
+                    "value": "[parameters('projectNumber')]"
+                  },
+                  {
+                    "name": "AIF_PYTHON",
+                    "value": "[parameters('pythonExecutable')]"
+                  },
+                  {
+                    "name": "AIF_IDENTITY_CLIENT_ID",
+                    "value": "[parameters('managedIdentityClientId')]"
+                  },
+                  {
+                    "name": "AIF_SUBSCRIPTION_ID",
+                    "value": "[parameters('projectSubscriptionId')]"
+                  },
+                  {
+                    "name": "AIF_TENANT_ID",
+                    "value": "[subscription().tenantId]"
+                  },
+                  {
+                    "name": "AIF_CONFIGURATION_PATH",
+                    "value": "[parameters('configurationPath')]"
+                  },
+                  {
+                    "name": "AIF_RUN_ID",
+                    "value": "[parameters('runId')]"
+                  },
+                  {
+                    "name": "AIF_VM_IDENTITY",
+                    "value": "[string(parameters('vmIdentity'))]"
+                  }
+                ]
+              }
+            }
+          ],
+          "outputs": {
+            "runCommandResourceId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Compute/virtualMachines/runCommands', parameters('runnerVmName'), format('esaf-agent-chat-{0}', parameters('projectNumber')))]"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "runCommandResourceId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', format('esaf-agent-chat-{0}-{1}', parameters('projectNumber'), uniqueString(deployment().name))), '2022-09-01').outputs.runCommandResourceId.value]"
+    },
+    "results": {
+      "type": "string",
+      "value": "Read this Run Command instance view for resolved inputs, the application URL or failure details. The chat URL requires private network access and the configured Entra sign-in."
+    }
+  }
+}

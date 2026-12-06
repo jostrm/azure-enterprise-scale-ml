@@ -1,0 +1,121 @@
+name: MLOps Dev - train, compare, register
+# A change to a scenario (or a manual run) retrains the model in Dev. The candidate is compared with the registry's
+# leading version; only a winner is registered and tagged leading=true. A winner is packaged (artifact, hashes,
+# origin) and the Stage workflow is started with this run's id. A kept champion ends green without a new version.
+'on':
+  push:
+    branches: [main]
+    paths:
+      - 'mlops/scenarios/**'
+      - 'mlops/config/model-selection.json'
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Scenario file name in mlops/scenarios (without .json)
+        type: string
+        default: air-passengers
+      start_stage:
+        description: Start MLOps Stage when a new leader is registered
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: mlops-dev-${{ inputs.scenario || vars.MLOPS_SCENARIO || 'air-passengers' }}
+  cancel-in-progress: false
+env:
+  SCENARIO: ${{ inputs.scenario || vars.MLOPS_SCENARIO || 'air-passengers' }}
+  ESML_REF: ${{ vars.MLOPS_ESML_REF || 'main' }}
+jobs:
+  train:
+    name: Train, compare with the leader, register
+    runs-on: ${{ fromJSON(vars.MLOPS_RUNNER_DEV || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ vars.MLOPS_ENVIRONMENT_DEV || 'Dev' }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      decision: ${{ steps.train.outputs.decision }}
+      model_id: ${{ steps.train.outputs.model_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Train in Dev and register only a winner
+        id: train
+        run: |
+          set -euo pipefail
+          esml mlops-train --config mlops/config/esml-rollout.dev.json --scenarios mlops/scenarios \
+            --scenario "$SCENARIO" --output receipts --run-id "ci-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
+            --component-version "ci-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" --selection-policy mlops/config/model-selection.json \
+            | tee outcome.json
+          echo "decision=$(jq -r .decision outcome.json)" >> "$GITHUB_OUTPUT"
+          echo "model_id=$(jq -r .model_id outcome.json)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Training outcome: $(jq -r .decision outcome.json)"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Leading model | \`$(jq -r .leader outcome.json)\` |"
+            echo "| Previous leader | \`$(jq -r '.previous_leader // "none (first model)"' outcome.json)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: training-receipts
+          path: receipts/**/*.json
+          if-no-files-found: ignore
+  package:
+    name: Package the new leader for promotion
+    needs: train
+    if: needs.train.outputs.decision == 'candidate_wins'
+    runs-on: ${{ fromJSON(vars.MLOPS_RUNNER_DEV || vars.MLOPS_RUNNER || '"ubuntu-latest"') }}
+    environment: ${{ vars.MLOPS_ENVIRONMENT_DEV || 'Dev' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/esml-setup
+        with:
+          esml_ref: ${{ env.ESML_REF }}
+          client_id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant_id: ${{ vars.AZURE_TENANT_ID }}
+          subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Export the registered version with its hashes and origin
+        env:
+          MODEL_ID: ${{ needs.train.outputs.model_id }}
+        run: |
+          set -euo pipefail
+          esml mlops-export --config mlops/config/esml-rollout.dev.json --scenarios mlops/scenarios \
+            --scenario "$SCENARIO" --output receipts --model-id "$MODEL_ID" --package promotion-package > export.json
+          echo "Packaged \`$MODEL_ID\` (package $(jq -r .package_sha256 export.json | cut -c1-16))" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: promotion-package
+          path: promotion-package
+          if-no-files-found: error
+          retention-days: 30
+  start-stage:
+    name: Start MLOps Stage
+    needs: [train, package]
+    # MLOPS_START_STAGE=false holds promotion back until the Stage environment is configured.
+    if: (github.event_name == 'push' || inputs.start_stage) && vars.MLOPS_START_STAGE != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch the Stage workflow with this run's package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run mlops-stage.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f source_run_id="$GITHUB_RUN_ID" -f scenario="$SCENARIO"
+          echo "Started MLOps Stage for the package of run $GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"

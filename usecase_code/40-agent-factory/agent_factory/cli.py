@@ -104,6 +104,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--run-id", help="Resume a specific existing Data Factory ingestion run.")
     result.add_argument("--connection-id", help="Exact pending private connection ID under the selected data storage.")
     result.add_argument("--private-endpoint-id", help="Exact requester private endpoint ID read from that connection.")
+    result.add_argument("--subscription-audit-config", type=Path,
+                        help="Approved isolated Azure CLI context for subscription/inherited MCP permission reads only.")
     return result
 
 
@@ -156,10 +158,14 @@ def run(args: argparse.Namespace) -> dict | list:
     if args.command in {"configure-azure-mcp", "verify-azure-mcp"} or (args.command == "deploy" and tool_profile == "expanded-readonly"):
         from .mcp_control import build_mcp_plan
         from .mcp_connection import configure_mcp_connection
+        from .subscription_audit import SubscriptionAuditSession
+        audit_config = getattr(args, "subscription_audit_config", None)
+        audit_session = SubscriptionAuditSession.from_config(audit_config, target) if audit_config else None
         identity = json.loads((args.config.parent / "azure-mcp-identity.json").read_text(encoding="utf-8"))
         mcp = configure_mcp_connection(
             session, target, build_mcp_plan(target, settings.get("azure_mcp", {})), identity,
             apply=args.command == "configure-azure-mcp",
+            audit_session=audit_session,
         )
         if args.command == "configure-azure-mcp":
             write_json(state / "azure-mcp-connection.json", mcp)

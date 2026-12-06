@@ -1,0 +1,371 @@
+// Optional table resolution is schema-safe; authorization/query failures are not suppressed.
+let Configuration = parse_json(base64_decode_tostring('{Configuration:base64}'));
+let ConfigShapeValid = gettype(Configuration) == 'dictionary'
+    and gettype(Configuration.rates) == 'array' and gettype(Configuration.applications) == 'array'
+    and gettype(Configuration.trustedTelemetryResourceIds) == 'array'
+    and (isnull(Configuration.gatewayApis) or gettype(Configuration.gatewayApis) == 'array');
+let GroupBy = base64_decode_tostring('{GroupBy:base64}');
+let GuidPattern = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+let GatewayPattern = '^/subscriptions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/resourcegroups/[^/]+/providers/microsoft.apimanagement/service/[^/]+$';
+let FoundryPattern = '^/subscriptions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/resourcegroups/[^/]+/providers/microsoft.cognitiveservices/accounts/[^/]+$';
+let TrustedSources = toscalar(print Sources=Configuration.trustedTelemetryResourceIds
+    | mv-expand Sources | summarize Sources=make_set(tolower(tostring(Sources))));
+let TrustedGatewayApis = materialize(
+    print G=Configuration.gatewayApis | mv-expand G
+    | where gettype(G.apiIds) == 'array'
+    | mv-expand Api=G.apiIds
+    | project GatewayResourceId=tolower(tostring(G.gatewayResourceId)), ApiId=tolower(tostring(Api))
+    | where GatewayResourceId matches regex GatewayPattern and ApiId matches regex '^[a-z0-9][a-z0-9._-]{0,255}$'
+    | distinct GatewayResourceId, ApiId
+);
+let TrustedGatewayKeys = toscalar(TrustedGatewayApis
+    | summarize Keys=make_set(tostring(pack_array(GatewayResourceId, ApiId))));
+let SafeToken = (N:dynamic) {
+    iff(gettype(N) == 'long' and todouble(N) between (0.0 .. 9007199254740991.0), tolong(N), long(null))
+};
+let SafeTokenDetails = (D:dynamic) {
+    bag_pack('cached_tokens', SafeToken(D.cached_tokens), 'reasoning_tokens', SafeToken(D.reasoning_tokens),
+        'audio_tokens', SafeToken(D.audio_tokens), 'text_tokens', SafeToken(D.text_tokens), 'image_tokens', SafeToken(D.image_tokens))
+};
+let SafeProviderUsage = (U:dynamic) {
+    iff(gettype(U) == 'dictionary',
+        bag_pack('input_tokens', SafeToken(U.input_tokens), 'output_tokens', SafeToken(U.output_tokens),
+            'total_tokens', SafeToken(U.total_tokens), 'prompt_tokens', SafeToken(U.prompt_tokens),
+            'completion_tokens', SafeToken(U.completion_tokens),
+            'input_tokens_details', SafeTokenDetails(U.input_tokens_details),
+            'output_tokens_details', SafeTokenDetails(U.output_tokens_details),
+            'prompt_tokens_details', SafeTokenDetails(U.prompt_tokens_details),
+            'completion_tokens_details', SafeTokenDetails(U.completion_tokens_details)), dynamic(null))
+};
+let Native = materialize(
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, _ResourceId:string, CorrelationId:string,
+            RequestId:string, PromptTokens:int, CompletionTokens:int, TotalTokens:int,
+            DeploymentName:string, ModelName:string)[]),
+        ApiManagementGatewayLlmLog
+    | where TimeGenerated {TimeRange}
+    | project NativeTime=TimeGenerated, GatewayResourceId=tolower(_ResourceId), CorrelationId=tolower(CorrelationId),
+        RequestId, PromptTokens, CompletionTokens, TotalTokens, DeploymentName, ModelName
+    | where GatewayResourceId matches regex GatewayPattern and isnotempty(CorrelationId)
+    | extend ValidTokens=isnotnull(PromptTokens) and isnotnull(CompletionTokens)
+        and PromptTokens >= 0 and CompletionTokens >= 0 and TotalTokens > 0
+        and tolong(TotalTokens) == tolong(PromptTokens) + tolong(CompletionTokens)
+    // Repeated request/response chunks are observations of a total, not additive usage.
+    // Serialize tuple variants: make_set[_if] flattens dynamic arrays into scalar elements.
+    | summarize NativeTime=min(NativeTime),
+        NativeUsageVariants=make_set_if(tostring(pack_array(PromptTokens, CompletionTokens, TotalTokens,
+            DeploymentName, ModelName)), ValidTokens, 2),
+        ProviderRequests=make_set_if(RequestId, isnotempty(RequestId), 2),
+        NativeDeployments=make_set_if(DeploymentName, isnotempty(DeploymentName), 2),
+        NativeModels=make_set_if(ModelName, isnotempty(ModelName), 2)
+        by GatewayResourceId, CorrelationId
+    | extend NativeUsage=parse_json(tostring(NativeUsageVariants[0]))
+    | extend HasNative=true,
+        NativeConflict=array_length(NativeUsageVariants) > 1 or array_length(ProviderRequests) > 1
+            or array_length(NativeDeployments) > 1 or array_length(NativeModels) > 1,
+        NativeKnown=array_length(NativeUsageVariants) == 1,
+        NativeInput=todouble(NativeUsage[0]),
+        NativeOutput=todouble(NativeUsage[1]),
+        NativeTotal=todouble(NativeUsage[2]),
+        NativeDeployment=tostring(NativeDeployments[0]), NativeModel=tostring(NativeModels[0]),
+        MeteringScope=GatewayResourceId
+);
+let GatewayRows = materialize(
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, _ResourceId:string, CorrelationId:string,
+            ApiId:string, ApimSubscriptionId:string, BackendUrl:string, ResponseCode:int,
+            IsRequestSuccess:bool, TraceRecords:dynamic)[]),
+        ApiManagementGatewayLogs
+    | where TimeGenerated {TimeRange}
+    | project GatewayTime=TimeGenerated, GatewayResourceId=tolower(_ResourceId), CorrelationId=tolower(CorrelationId),
+        ApiId=tolower(ApiId), ApimSubscriptionId, BackendHost=tolower(tostring(parse_url(BackendUrl).Host)),
+        ResponseCode, IsRequestSuccess, TraceRecords
+    | where GatewayResourceId matches regex GatewayPattern and isnotempty(CorrelationId)
+    | extend GatewayApiAllowed=set_has_element(TrustedGatewayKeys, tostring(pack_array(GatewayResourceId, ApiId)))
+);
+let GatewayIdentity = materialize(
+    GatewayRows | where GatewayApiAllowed
+    | mv-expand Trace=TraceRecords
+    | where tostring(Trace.source) == 'aifactory.ai-gateway.identity'
+        and tostring(Trace.message) == 'aifactory.ai-gateway.identity'
+    | extend I=parse_json(tostring(Trace.metadata.finopsIdentity))
+    | extend IdentityValid=tostring(I.schema) == 'aifactory.ai-gateway.identity/v1'
+        and gettype(I.identity_validated) == 'bool' and tobool(I.identity_validated)
+        and tolower(tostring(I.gateway_resource_id)) == GatewayResourceId
+        and tolower(tostring(I.correlation_id)) == CorrelationId and CorrelationId matches regex GuidPattern
+        and tolower(tostring(I.entra_tenant_id)) matches regex GuidPattern
+        and tolower(tostring(I.entra_object_id)) matches regex GuidPattern
+        and tolower(tostring(I.validated_application_id)) matches regex GuidPattern
+        and tostring(I.requester_kind) in ('user', 'serviceprincipal')
+    | summarize IdentityInvalid=countif(not(coalesce(IdentityValid, false))),
+        IdentityVariants=make_set_if(tostring(pack_array(tolower(tostring(I.entra_tenant_id)), tolower(tostring(I.entra_object_id)),
+            tostring(I.requester_kind), tolower(tostring(I.validated_application_id)))), IdentityValid, 2)
+        by IdentityGateway=GatewayResourceId, IdentityCorrelation=CorrelationId
+    | extend IdentityValue=parse_json(tostring(IdentityVariants[0]))
+    | extend HasGatewayIdentity=IdentityInvalid == 0 and array_length(IdentityVariants) == 1,
+        NativeIdentityTenant=tostring(IdentityValue[0]), NativeIdentityPrincipal=tostring(IdentityValue[1]),
+        NativeIdentityKind=tostring(IdentityValue[2]), NativeIdentityApplication=tostring(IdentityValue[3])
+    | project-away IdentityVariants, IdentityValue
+);
+let Gateway = materialize(
+    GatewayRows
+    | summarize GatewayTime=min(GatewayTime), GatewayAuditAllowed=countif(GatewayApiAllowed) > 0,
+        GatewayVariants=make_set(tostring(pack_array(ApimSubscriptionId, BackendHost, ResponseCode, IsRequestSuccess, ApiId)), 2)
+        by GatewayJoinScope=GatewayResourceId, GatewayCorrelation=CorrelationId
+    | extend GatewayValue=parse_json(tostring(GatewayVariants[0]))
+    | extend GatewayConflict=array_length(GatewayVariants) != 1,
+        GatewaySubscription=tostring(GatewayValue[0]),
+        GatewayBackend=tostring(GatewayValue[1]), GatewayStatus=toint(GatewayValue[2]),
+        GatewaySuccess=tobool(GatewayValue[3]), GatewayApi=tostring(GatewayValue[4])
+);
+let Events = materialize(
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, Name:string, Message:string, Properties:dynamic,
+            _ResourceId:string, ItemCount:int)[]),
+        AppEvents, AppTraces
+    | where TimeGenerated {TimeRange}
+    | where Name == 'aifactory.ai-gateway.usage' or Message == 'aifactory.ai-gateway.usage'
+    | project E=parse_json(tostring(Properties.finops)), Source=tolower(_ResourceId), ItemCount
+    | where tostring(E.schema) == 'aifactory.ai-gateway.usage/v1'
+    | where isempty(tostring(E.phase)) or tostring(E.phase) == 'end'
+    | extend Trusted=set_has_element(TrustedSources, Source)
+);
+let UntrustedEventCount = toscalar(Events | summarize countif(not(Trusted)));
+let Enriched = materialize(
+    Events | where Trusted
+    | extend GatewayResourceId=tolower(tostring(E.gateway_resource_id)), CorrelationId=tolower(tostring(E.correlation_id)),
+        EventFoundry=tolower(tostring(E.foundry_resource_id))
+    | extend MeteringScope=case(GatewayResourceId matches regex GatewayPattern, GatewayResourceId,
+        isempty(GatewayResourceId) and EventFoundry matches regex FoundryPattern
+            and gettype(E.target_validated) == 'bool' and tobool(E.target_validated)
+            and isempty(tostring(E.apim_subscription_id)), EventFoundry, '')
+    | where isnotempty(MeteringScope) and isnotempty(CorrelationId)
+    | summarize EventVariants=make_set(tostring(E), 2), Sampled=countif(ItemCount > 1),
+        EventSources=make_set(Source, 2)
+        by MeteringScope, CorrelationId
+    | extend E=parse_json(tostring(EventVariants[0])), HasEvent=true,
+        EventConflict=array_length(EventVariants) != 1
+    | extend EventTime=todatetime(E.observed_at), EventInput=todouble(E.input_tokens),
+        EventOutput=todouble(E.output_tokens), EventTotal=todouble(E.total_tokens),
+        EventCache=todouble(E.cached_input_tokens), GatewayResourceId=tolower(tostring(E.gateway_resource_id))
+    | extend EventKnown=gettype(E.usage_complete) == 'bool' and tobool(E.usage_complete)
+        and tostring(E.outcome) in ('', 'success')
+        and gettype(E.input_tokens) == 'long' and gettype(E.output_tokens) == 'long'
+        and gettype(E.total_tokens) == 'long'
+        and EventInput between (0.0 .. 9007199254740991.0)
+        and EventOutput between (0.0 .. 9007199254740991.0)
+        and EventTotal between (0.0 .. 9007199254740991.0)
+        and EventTotal == EventInput + EventOutput and isnotnull(EventTime),
+        EventCacheValid=isnull(E.cached_input_tokens) or
+            (gettype(E.cached_input_tokens) == 'long' and EventCache >= 0 and EventCache <= EventInput),
+        TextMeter=gettype(E.text_only) == 'bool' and tobool(E.text_only) and tostring(E.api_kind) in ('chat', 'responses')
+);
+// Admission rejections are not upstream model calls and do not enter Usage or token/cost totals.
+let Admissions = materialize(
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, Name:string, Message:string, Properties:dynamic, _ResourceId:string)[]),
+        AppEvents, AppTraces
+    | where TimeGenerated {TimeRange}
+    | where Name == 'aifactory.model-request.rejected' or Message == 'aifactory.model-request.rejected'
+    | project E=parse_json(tostring(Properties.finops)), TelemetryResourceId=tolower(_ResourceId)
+    | where set_has_element(TrustedSources, TelemetryResourceId)
+        and tostring(E.schema) == 'aifactory.model-request.rejected/v1'
+        and gettype(E.upstream_request_sent) == 'bool' and tobool(E.upstream_request_sent) == false
+        and tostring(E.outcome) == 'authentication_failed'
+    | extend CorrelationId=tolower(tostring(E.correlation_id)), EventId=tolower(tostring(E.event_id))
+    | where CorrelationId matches regex GuidPattern and EventId matches regex GuidPattern
+    | summarize AdmissionVariants=make_set(tostring(E), 2) by TelemetryResourceId, CorrelationId, EventId
+    | extend E=parse_json(tostring(AdmissionVariants[0]))
+    | project TimeGenerated=todatetime(E.observed_at), TelemetryResourceId, CorrelationId, EventId,
+        Source='Foundry admission', Requester='Unknown', RequestStatus='rejected before upstream request',
+        Outcome=iff(array_length(AdmissionVariants) == 1, 'authentication_failed', 'conflicting observations'),
+        Attempt=long(null), UpstreamRequestSent=false
+    | where TimeGenerated {TimeRange}
+);
+let Applications =
+    print A=Configuration.applications | mv-expand A
+    | project GatewayResourceId=tolower(tostring(A.gatewayResourceId)),
+        ApimSubscriptionId=tostring(A.apimSubscriptionId), MappedApplication=tostring(A.applicationId),
+        MappedTeam=tostring(A.teamId)
+    | where isnotempty(GatewayResourceId) and isnotempty(ApimSubscriptionId)
+        and isnotempty(MappedApplication) and isnotempty(MappedTeam)
+    | summarize ApplicationMatches=count(), take_any(MappedApplication, MappedTeam)
+        by GatewayResourceId, ApimSubscriptionId;
+let Rates =
+    print R=Configuration.rates | mv-expand R
+    | project GatewayResourceId=tolower(tostring(R.gatewayResourceId)), BackendHost=tolower(tostring(R.backendHost)),
+        RateFoundry=tolower(tostring(R.foundryResourceId)),
+        Deployment=tostring(R.deployment), Model=tostring(R.model),
+        RateStart=todatetime(R.validFrom), RateEnd=todatetime(R.validTo), RateCurrency=tostring(R.currency),
+        RateInput=todouble(R.inputPerMillion), RateCache=todouble(R.cachedInputPerMillion),
+        RateOutput=todouble(R.outputPerMillion),
+        SupportedRate=tostring(R.meter) == 'openai-text-tokens' and tostring(R.billingMode) == 'consumption'
+            and gettype(R.inputPerMillion) in ('long', 'double') and gettype(R.cachedInputPerMillion) in ('long', 'double')
+            and gettype(R.outputPerMillion) in ('long', 'double')
+    | extend MeteringScope=coalesce(GatewayResourceId, RateFoundry),
+        SupportedRate=SupportedRate and RateCurrency matches regex '^[A-Z]{3}$'
+        and (isempty(RateFoundry) or RateFoundry matches regex FoundryPattern)
+        and (GatewayResourceId matches regex GatewayPattern or (isempty(GatewayResourceId) and RateFoundry matches regex FoundryPattern))
+        and RateInput between (0.0 .. 9007199254740991.0) and RateCache between (0.0 .. 9007199254740991.0)
+        and RateOutput between (0.0 .. 9007199254740991.0) and RateStart < RateEnd;
+let Usage = materialize(
+    Native
+    | join kind=fullouter Enriched on MeteringScope, CorrelationId
+    | extend MeteringScope=coalesce(MeteringScope, MeteringScope1),
+        GatewayResourceId=coalesce(GatewayResourceId, GatewayResourceId1),
+        CorrelationId=coalesce(CorrelationId, CorrelationId1), HasNative=coalesce(HasNative, false),
+        HasEvent=coalesce(HasEvent, false), NativeKnown=coalesce(NativeKnown, false),
+        EventKnown=coalesce(EventKnown, false)
+    | project-away MeteringScope1, GatewayResourceId1, CorrelationId1
+    | join kind=fullouter Gateway on $left.MeteringScope == $right.GatewayJoinScope, $left.CorrelationId == $right.GatewayCorrelation
+    | extend MeteringScope=coalesce(MeteringScope, GatewayJoinScope),
+        GatewayResourceId=coalesce(GatewayResourceId, GatewayJoinScope),
+        CorrelationId=coalesce(CorrelationId, GatewayCorrelation),
+        HasNative=coalesce(HasNative, false), HasEvent=coalesce(HasEvent, false),
+        NativeKnown=coalesce(NativeKnown, false), EventKnown=coalesce(EventKnown, false),
+        GatewayAuditAllowed=coalesce(GatewayAuditAllowed, false)
+    | where HasNative or HasEvent or GatewayAuditAllowed
+    | join kind=leftouter GatewayIdentity on $left.MeteringScope == $right.IdentityGateway, $left.CorrelationId == $right.IdentityCorrelation
+    | extend TimeGenerated=coalesce(GatewayTime, EventTime, NativeTime),
+        ApimSubscriptionId=coalesce(GatewaySubscription, tostring(E.apim_subscription_id)),
+        BackendHost=coalesce(GatewayBackend, tolower(tostring(E.backend_host))),
+        Deployment=coalesce(NativeDeployment, tostring(E.deployment)), Model=coalesce(NativeModel, tostring(E.model)),
+        UsageConflict=coalesce(NativeConflict, false) or coalesce(EventConflict, false) or coalesce(GatewayConflict, false)
+            or (NativeKnown and EventKnown and
+                (NativeInput != EventInput or NativeOutput != EventOutput or NativeTotal != EventTotal))
+            or (isnotempty(GatewaySubscription) and isnotempty(tostring(E.apim_subscription_id))
+                and GatewaySubscription != tostring(E.apim_subscription_id))
+            or (isnotempty(GatewayBackend) and isnotempty(tostring(E.backend_host))
+                and GatewayBackend != tolower(tostring(E.backend_host)))
+            or (isnotempty(NativeDeployment) and isnotempty(tostring(E.deployment)) and NativeDeployment != tostring(E.deployment))
+            or (isnotempty(NativeModel) and isnotempty(tostring(E.model)) and NativeModel != tostring(E.model))
+    | where TimeGenerated {TimeRange}
+    | extend UsageKnown=not(UsageConflict) and (isnull(GatewayStatus) or GatewayStatus between (200 .. 299))
+        and iff(HasEvent, EventKnown and EventCacheValid, coalesce(NativeKnown, false)),
+        HasGatewayIdentity=coalesce(HasGatewayIdentity, false) and not(coalesce(GatewayConflict, false)),
+        EventIdentityKnown=HasEvent and not(coalesce(EventConflict, false))
+            and gettype(E.identity_validated) == 'bool' and tobool(E.identity_validated)
+            and tolower(tostring(E.entra_tenant_id)) matches regex GuidPattern
+            and tolower(tostring(E.entra_object_id)) matches regex GuidPattern
+            and tostring(E.requester_kind) in ('user', 'serviceprincipal'),
+        PseudonymKind=coalesce(tostring(E.requester_kind), 'user'),
+        Pseudonym=tostring(E.user_id)
+    | extend IdentityConflict=HasGatewayIdentity and EventIdentityKnown and
+            (NativeIdentityTenant != tolower(tostring(E.entra_tenant_id))
+            or NativeIdentityPrincipal != tolower(tostring(E.entra_object_id))
+            or NativeIdentityKind != tostring(E.requester_kind)
+            or (isnotempty(tostring(E.validated_application_id))
+                and NativeIdentityApplication != tolower(tostring(E.validated_application_id)))),
+        Tenant=iff(HasGatewayIdentity, NativeIdentityTenant, tolower(tostring(E.entra_tenant_id))),
+        Principal=iff(HasGatewayIdentity, NativeIdentityPrincipal, tolower(tostring(E.entra_object_id))),
+        ClaimKind=iff(HasGatewayIdentity, NativeIdentityKind, tostring(E.requester_kind))
+    | extend EntraKnown=not(IdentityConflict) and (HasGatewayIdentity or EventIdentityKnown),
+        ValidatedApplication=case(IdentityConflict, '', HasGatewayIdentity, NativeIdentityApplication,
+            HasEvent and not(coalesce(EventConflict, false)) and gettype(E.identity_validated) == 'bool'
+                and tobool(E.identity_validated), tostring(E.validated_application_id), '')
+    | extend HasEntraClaims=isnotempty(Tenant) or isnotempty(Principal),
+        NativeIdentityKnown=HasGatewayIdentity and not(IdentityConflict)
+    | extend PseudonymKnown=HasEvent and not(coalesce(EventConflict, false)) and not(HasEntraClaims)
+            and (isnull(E.identity_validated) or (gettype(E.identity_validated) == 'bool' and tobool(E.identity_validated)))
+            and Pseudonym matches regex '^[0-9a-f]{64}$' and PseudonymKind in ('user', 'serviceprincipal')
+    | extend RequesterKey=case(EntraKnown, tostring(pack_array('entra', Tenant, Principal, ClaimKind)),
+            PseudonymKnown, tostring(pack_array('pseudonym', MeteringScope, Pseudonym, PseudonymKind)),
+            tostring(pack_array('unknown', MeteringScope))),
+        Requester=case(EntraKnown, strcat('Entra ', ClaimKind, ': ', Tenant, '/', Principal),
+            PseudonymKnown, strcat('Scoped ', PseudonymKind, ': ', Pseudonym, ' (', MeteringScope, ')'), 'Unknown'),
+        RequesterKind=case(EntraKnown, ClaimKind, PseudonymKnown, PseudonymKind, 'unknown'),
+        IdentityScope=iff(EntraKnown, 'Entra tenant/object', MeteringScope)
+    | extend User=Requester
+    | extend InputTokens=iff(UsageKnown, iff(HasEvent, EventInput, NativeInput), real(null)),
+        OutputTokens=iff(UsageKnown, iff(HasEvent, EventOutput, NativeOutput), real(null)),
+        TotalTokens=iff(UsageKnown, iff(HasEvent, EventTotal, NativeTotal), real(null)),
+        CachedInputTokens=iff(HasEvent and UsageKnown, EventCache, real(null)),
+        Source=iff(isnotempty(GatewayResourceId), 'Gateway', 'Foundry'),
+        Outcome=iff(not(coalesce(EventConflict, false)) and tostring(E.outcome) in
+            ('success', 'error', 'incomplete', 'cancelled', 'authentication_failed', 'pending'), tostring(E.outcome), ''),
+        Attempt=iff(not(coalesce(EventConflict, false)) and gettype(E.attempt) == 'long'
+            and tolong(E.attempt) between (1 .. 9007199254740991), tolong(E.attempt), long(null)),
+        ProviderRequestId=iff(not(coalesce(EventConflict, false)),
+            coalesce(tostring(E.provider_request_id), tostring(ProviderRequests[0])), ''),
+        ApiKind=iff(not(coalesce(EventConflict, false)), tostring(E.api_kind), ''),
+        ProviderUsage=iff(not(coalesce(EventConflict, false)), SafeProviderUsage(E.provider_usage), dynamic(null)),
+        TelemetryResourceId=case(array_length(EventSources) == 1, tostring(EventSources[0]),
+            array_length(EventSources) > 1, 'Multiple trusted app resources', '')
+    | extend RequestStatus=case(coalesce(GatewayConflict, false), 'unknown',
+            GatewayStatus >= 400 or GatewaySuccess == false, 'error',
+            isnotempty(Outcome), Outcome,
+            GatewayStatus between (200 .. 299), 'success',
+            'unknown')
+    | extend Outcome=coalesce(Outcome, RequestStatus)
+    | join kind=leftouter Applications on GatewayResourceId, ApimSubscriptionId
+    | extend Application=case(ApplicationMatches == 1, MappedApplication,
+            ApplicationMatches > 1, 'Unknown', isnotempty(ValidatedApplication), ValidatedApplication, 'Unknown'),
+        Team=iff(ApplicationMatches == 1, MappedTeam, 'Unknown')
+    // Rate fan-out is reduced to one correlation BEFORE reporting any totals.
+    | join kind=leftouter Rates on MeteringScope, BackendHost, Deployment, Model
+    | extend RateApplies=TimeGenerated >= RateStart and TimeGenerated < RateEnd
+    | extend RateRank=iff(RateApplies, 1, 0)
+    | summarize RateMatches=countif(RateApplies), arg_max(RateRank, *) by MeteringScope, CorrelationId
+    | extend ProducerFoundry=iff(HasEvent and not(UsageConflict)
+            and gettype(E.target_validated) == 'bool' and tobool(E.target_validated)
+            and tolower(tostring(E.foundry_resource_id)) matches regex FoundryPattern,
+            tolower(tostring(E.foundry_resource_id)), ''),
+        MappedFoundry=iff(RateMatches == 1 and SupportedRate, RateFoundry, '')
+    | extend TargetConflict=isnotempty(ProducerFoundry) and isnotempty(MappedFoundry) and ProducerFoundry != MappedFoundry
+    | extend FoundryResourceId=iff(UsageConflict or TargetConflict, 'Unknown',
+            coalesce(ProducerFoundry, MappedFoundry, 'Unknown')),
+        MissingCacheSplit=isnull(CachedInputTokens) and RateInput != RateCache,
+        PricingStatus=case(UsageConflict, 'Conflicting/retried observations',
+            TargetConflict, 'Conflicting Foundry target',
+            not(UsageKnown), 'Incomplete or invalid usage',
+            not(HasEvent), 'Native only: completion/text/cache not established',
+            not(TextMeter), 'Unsupported nontext/provider meter',
+            Sampled > 0, 'Sampled enrichment: disable sampling for this event',
+            RateMatches == 0, 'Missing exact effective supported rate',
+            RateMatches > 1, 'Ambiguous overlapping rates',
+            not(SupportedRate), 'Unsupported rate or PTU billing mode',
+            isnull(CachedInputTokens) and RateInput != RateCache, 'Missing cache split',
+            'Estimated (not billed)')
+    | extend EstimatedCost=iff(PricingStatus == 'Estimated (not billed)',
+            iff(isnull(CachedInputTokens), InputTokens * RateInput,
+                (InputTokens - CachedInputTokens) * RateInput + CachedInputTokens * RateCache)
+                / 1000000.0 + OutputTokens * RateOutput / 1000000.0, real(null)),
+        Currency=iff(RateMatches == 1 and SupportedRate, RateCurrency, 'Unpriced')
+    | extend InputCost=iff(isnotnull(EstimatedCost) and isnotnull(CachedInputTokens),
+            (InputTokens - CachedInputTokens) * RateInput / 1000000.0, real(null)),
+        CachedInputCost=iff(isnotnull(EstimatedCost) and isnotnull(CachedInputTokens),
+            CachedInputTokens * RateCache / 1000000.0, real(null)),
+        OutputCost=iff(isnotnull(EstimatedCost), OutputTokens * RateOutput / 1000000.0, real(null)),
+        CombinedInputCost=iff(isnotnull(EstimatedCost),
+            iff(isnull(CachedInputTokens), InputTokens * RateInput,
+                (InputTokens - CachedInputTokens) * RateInput + CachedInputTokens * RateCache) / 1000000.0, real(null)),
+        CategoryCoverage=case(isnull(EstimatedCost), 'Unpriced', isnull(CachedInputTokens), 'Unknown cache split', 'Known')
+    | extend Group=case(GroupBy == 'APIM subscription', coalesce(ApimSubscriptionId, 'Unknown'),
+        GroupBy == 'User', User, GroupBy == 'Team', Team,
+        GroupBy == 'Deployment', coalesce(Deployment, 'Unknown'), GroupBy == 'Model', coalesce(Model, 'Unknown'),
+        GroupBy == 'Day', format_datetime(TimeGenerated, 'yyyy-MM-dd'), Application)
+    | project TimeGenerated, MeteringScope, GatewayResourceId, CorrelationId, ApimSubscriptionId, BackendHost,
+        Deployment=coalesce(Deployment, 'Unknown'), Model,
+        Application, Team, User, Group, HasNative, HasEvent, UsageKnown, InputTokens, OutputTokens, TotalTokens,
+        CachedInputTokens, EstimatedCost, Currency, PricingStatus, FoundryResourceId,
+        RequesterKey, Requester, RequesterKind, IdentityScope, InputCost, OutputCost, CachedInputCost,
+        CombinedInputCost, CategoryCoverage, ValidatedApplication, NativeIdentityKnown,
+        Source, RequestStatus, ResponseCode=GatewayStatus, Outcome, Attempt, ProviderRequestId,
+        ApiKind, ProviderUsage, ApiId=GatewayApi, TelemetryResourceId
+);
+// Leaves are the only additive input to every hierarchy level; never sum parent + child rows.
+let RequesterLeaves = materialize(
+    Usage
+    | summarize Requests=count(), PricedRequests=countif(isnotnull(EstimatedCost)),
+        UnpricedRequests=countif(isnull(EstimatedCost)),
+        UnknownCategoryRequests=countif(isnotnull(EstimatedCost) and isnull(InputCost)),
+        InputCost=sum(InputCost), OutputCost=sum(OutputCost), CachedInputCost=sum(CachedInputCost),
+        CombinedInputCost=sum(CombinedInputCost), EstimatedSubtotal=sum(EstimatedCost)
+        by RequesterKey, Requester, RequesterKind, IdentityScope, FoundryResourceId, Deployment,
+            Day=bin(TimeGenerated, 1d), Currency
+    | extend InputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, InputCost, real(null)),
+        CachedInputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, CachedInputCost, real(null)),
+        OutputCost=iff(PricedRequests > 0, OutputCost, real(null)),
+        CombinedInputCost=iff(PricedRequests > 0, CombinedInputCost, real(null)),
+        EstimatedSubtotal=iff(PricedRequests > 0, EstimatedSubtotal, real(null))
+);

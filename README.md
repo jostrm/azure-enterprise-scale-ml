@@ -1,20 +1,41 @@
-# Enterprise Scale Azure Factory (ESAF) - submodule 
+# Enterprise Scale Azure Factory (ESAF)
 
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#blade/Microsoft_Azure_CreateUIDef/CustomDeploymentBlade/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fportal-125%2Fportal%2Fazuredeploy.json/uiFormDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fportal-125%2Fportal%2Fform.json)
+
 > [!NOTE]
-> **Deploy to Azure - meant for a quick test:** Private networking, dedicated hub, Dev, project 001. It doesn't expose all of the roughly 35 Azure resources you can choose from, or all SKU settings. Use it if you want to quickly build an agent with Foundry and AI Search, train an ML model with Azure Machine Learning or Databricks, build a front end with Container Apps, or run DataOps with Data Factory, it's a simple way to get that running with private networking. Read <a href="https://github.com/jostrm/azure-enterprise-scale-ml/blob/portal-125/portal/README.md">portal/README.md</a> before you press it</sub>
->
-> But, it doesn't create dashboards automatically, and it leaves out other features. For a governed factory, use the app, the CLI or the Factory API described below.<a href="./documentation/v2/20-29/24-end-2-end-setup.md"><b>Full set up</b></a>
+> **Deploy to Azure: for a quick test:** For a governed factory use the app, CLI or the Factory API.<a href="./documentation/v2/20-29/24-end-2-end-setup.md"><b> Full setup</b></a>
 
 ![Header](documentation/v2/10-19/images/header.png)
 
 ![](./documentation/v2/10-19/images/14-eslz-full-1.png)
+## Per environment (Dev, Stage, Prod) - zoomed in
+
+See <a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><b>Architecture library</b></a> for all three designs similar as below.<br>
 
 <p align="center">
+<sub><b>ESAF with an external hub</b>, with every Azure resource the factory supports. Select the image for the numbered code templates, and for the designs <b>Standalone - Own Hub</b> and <b>Standalone</b>.</sub>
+<a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><img src="./documentation/v2/20-29/images/esaf-architecture-external-hub.png" width="100%" alt="ESAF with an external hub: the project and common resource groups of the AI Factory with every Azure resource it supports, connected to your hub, Microsoft 365, Power Platform, SharePoint and Fabric."></a><br>
+</p>
+
+**Deploy ESAF Agent Chat + live voice, after <a href="./documentation/v2/20-29/24-end-2-end-setup.md"><b> Factory setup</b>**
+
+[![Deploy ESAF Agent Chat to Azure](./portal/agent-chat/deploy-button.svg)](https://portal.azure.com/#blade/Microsoft_Azure_CreateUIDef/CustomDeploymentBlade/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fmain%2Fportal%2Fagent-chat%2Fazuredeploy.json/uiFormDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fmain%2Fportal%2Fagent-chat%2Fform.json)
+
+<a href="[https://jostrm.github.io/azure-enterprise-scale-ml/architectures/](https://github.com/jostrm/azure-enterprise-scale-ml/tree/main/usecase_code/40-agent-factory/40-aifactory-agent)" target="_blank"><img src="./documentation/v2/20-29/images/26-esaf-agent-chat-voice-purple.png" width="100%" alt="ESAF Agent chat"></a>
+<br>
+
+Deploys the Foundry agent, knowledge index and private web chat with live voice into an **existing private Dev project**.
+Select your prepared Linux VM and project number; region, an unambiguous attached identity and project subscription are automatic.
+Standard VM folder/Python paths are used unless you choose **Advanced settings**. Review and create runs the actual deployment.
+Requires configured models, Entra sign-in, reader permissions and private connectivity. A created Factory is a pre-requisite.
+[Prerequisites and portal inputs](./documentation/v2/quickstarts/04-first-agent-chat.md#deploy-agent-chat-from-the-azure-portal).
+
+# Enterprise Scale Azure Factory - Elevator explanation
+<p align="center">
 <b>Private, WAF-aligned full stack landing zones with AI on Azure, used since 2019.</b><br>
-Governed Microsoft Foundry, Azure Machine Learning and +35 other Azure resources for full-stack development for every team, isolated across Dev, Stage and Prod environments.
-<a href="usecase_code/readme.md">147 reusable usecase templates</a> via "agent-factory" and "ml-factory", compatible with the automated setup of the landing zones by the Azure factory.
-<br>A template way of working &amp; Project way of working - plug and play.
+Governed Microsoft Foundry, Azure Machine Learning and up to <b>+54</b> Azure resources for full-stack development, isolated across Dev, Stage and Prod environments. See <a href="https://jostrm.github.io/azure-enterprise-scale-ml/resources/" target="_blank"><b>Resources Library</b></a><br>
+<a href="usecase_code/readme.md">147 reusable usecase templates</a> via "agent-factory" and "ml-factory", compatible with the automated setup of the landing zones by the Azure factory. See <a href="https://jostrm.github.io/azure-enterprise-scale-ml/code-templates/" target="_blank"><b>Code Template Library</b></a>
+<br>A template way of working &amp; Project way of working - <b>plug and play</b>.
 </p>
 
 <table>
@@ -42,6 +63,9 @@ Governed Microsoft Foundry, Azure Machine Learning and +35 other Azure resources
 - **Private by design.** Hub-spoke or Virtual WAN, private endpoints and DNS, isolation per team, Bicep through GitHub Actions or Azure DevOps.
 - **Operating models included.** DataOps, MLOps and GenAIOps templates that run on the secure infrastructure, with [+147 usecase templates to choose from](usecase_code/readme.md).
 - **Subscription vending (auto).**: Choose 1 team per Subscription/LZ or Multiple teams (e.g.Hackathons,Sandbox)
+submodule 
+- "<b>Dare to delete"</b> | "Project based"  | "Ops: Dev,Stage,Prod" |"Secure from day one" |"Battle tested since 2019 | Only GA:No AVD,AZD
+
 
 <p align="center">
 <a href="./documentation/v2/20-29/24-end-2-end-setup.md"><b>Set up</b></a> &nbsp;·&nbsp;
@@ -49,7 +73,7 @@ Governed Microsoft Foundry, Azure Machine Learning and +35 other Azure resources
 <a href="./documentation/v2/10-19/22-lifecycle-azure-function.md"><b>Lifecycle API</b></a> &nbsp;·&nbsp;
 <a href="./usecase_code/40-agent-factory/readme.md"><b>Agent Factory</b></a> &nbsp;·&nbsp;
 <a href="./usecase_code/50-ml-factory/readme.md"><b>ML Factory</b></a> &nbsp;·&nbsp;
-<a href="./documentation/readme.md"><b>Documentation</b></a><br>
+<a href="./documentation/v2/README.md"><b>Documentation</b></a><br>
 <sub>MLOps and GenAIOps from the AI Factory you get from the Agent Factory and ML Factory</sub>
 </p>
 
@@ -91,8 +115,8 @@ The deployed features follow [Microsoft's Well-Architected Framework WAF](https:
 The *Factory project* can have 1 or many resources *ENABLED=True* to get a *GenAI* with *Machine Learning* baseline architecture automated in ~40min with resources: **Microsoft Foundry, AI Search, Azure Machine Learning, Databricks** + 2 Storage accounts, Keyvault, Monitoring, Dashboards, Private networking - optionally hybrid mode with public user access. <br>
 Via *Factory feature flags* you can add optional resources, re-run the Github action workflow (or Azure Devops pipeline) - to incrementally build your solution (e.g start without front-end in PoC). 
 
-# + 35 Azure resources (on top of all platform related) for project teams
-The +35 resources a team can add via "enable" config, such as **ARCHITECTURES** seen in the image below: 
+# + 54 Azure resources (on top of all platform related) for project teams
+The +54 resources a team can add via "enable" config, such as **ARCHITECTURES** seen in the image below: 
 - **AI related**: Microsoft Foundry, Azure OpenAI (standalone), Azure Machine Learning, Azure Databricks Bing Grounding, AI Search (on/off), Azure Speech, Azure Vision
 - **Front end/Backend hosting**: Azure ContainerApps, Azure Webapp/function, AKS (fully private, and Azure Arc enabled)
 - **Data & Databases**: Azure Cosmos DB, Elastic search, MongoDB, Azure SQL Database, PostgreSQL Flexible server, Azure cache for Redis, Azure Managed Redis (AMR)
@@ -113,6 +137,11 @@ Besides above, optionally, automation exists for
 - Factory UX: Configuration Wizard, Governance, Observability
 - Azure AI gateway (new SKU) integration
 
+<p align="center">
+- Docs: <a href="https://jostrm.github.io/azure-enterprise-scale-ml/code-templates/" target="_blank"><b>Code Template Library</b></a> - with <b>search and filter</b> template by type<br>
+- Docs: <a href="https://jostrm.github.io/azure-enterprise-scale-ml/resources/" target="_blank"><b>Resources Library</b></a> - to see what Azure Resources you can use plug-and-play, in categories.<br>
+- Docs: <a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><b>Architecture library</b></a> Azure Resources connected with <b>Teams, Copilot, Fabric, Sharepoint</b> and which <b>Code template</b> to use.
+</p>
 
 <p align="center">
 <a href="./documentation/v2/20-29/24-end-2-end-setup.md"><b>Set up Factory</b></a> &nbsp;·&nbsp;
@@ -127,7 +156,7 @@ Besides above, optionally, automation exists for
 </p>
 
 ![ESAF architectures](./documentation/v2/10-19/images/10-two-architectures-v2.png)
-*Figure*: Each team in the AI Factory, have their own *floor* with 1-35 resources, optinally to get above architectures. Each team can own multiple floors. You may *turn ON/OFF* Azure resources to remove cost. Easy to turn on again.
+*Figure*: Each team in the AI Factory, have their own *floor* with 1-55 resources, optinally to get above architectures. Each team can own multiple floors. You may *turn ON/OFF* Azure resources to remove cost. Easy to turn on again.
 
 > [!TIP]
 > **Tip**: Use the [github.com/azure/enterprise-scale-aifactory](https://github.com/azure/enterprise-scale-aifactory) for stable releases of this accelerator - to get a bootstrapped repo (as a mirror repo, or "bring your own repo"). [ESAF on github.com/azure](https://github.com/azure/enterprise-scale-aifactory). This bootstraps a repo for you - using this as a submodule repo.

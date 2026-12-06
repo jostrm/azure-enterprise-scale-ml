@@ -29,6 +29,13 @@ var postgreSQLSKU = {
 param skuRedisDev string = 'Standard'
 param skuRedisStageProd string = 'Standard'
 var redisSKU = env == 'dev' ? skuRedisDev : skuRedisStageProd
+// Only the selected active settings are constrained in the conditional child module.
+param skuRedisManagedDev string = 'Balanced_B1'
+param skuRedisManagedStageProd string = 'Balanced_B5'
+param highAvailabilityRedisManaged string = 'Enabled'
+param evictionPolicyRedisManaged string = 'NoEviction'
+param clusteringPolicyRedisManaged string = 'OSSCluster'
+var redisManagedSKU = env == 'dev' ? skuRedisManagedDev : skuRedisManagedStageProd
 // SQL Server (DTU model)
 param skuSQLDatabaseDev string = 'S0'
 param skuSQLDatabaseStageProd string = 'S0'
@@ -86,6 +93,9 @@ param enablePostgreSQL bool = false
 @description('Enable Redis Cache deployment')
 param enableRedisCache bool = false
 
+@description('Deploy separate private, Entra-only Azure Managed Redis (commercial Azure only).')
+param enableRedisManaged bool = false
+
 @description('Enable SQL Database deployment')
 param enableSQLDatabase bool = false
 
@@ -136,6 +146,8 @@ param network_env string = ''
 // Private DNS configuration
 param privDnsSubscription_param string = ''
 param privDnsResourceGroup_param string = ''
+@description('Own access hub, added scale set: ARM id (/subscriptions/<sub>/resourceGroups/<rg>) of the resource group holding the bootstrap-managed private DNS zones. Empty for the bootstrap scale set and every other topology.')
+param own_hub_private_dns_resource_group_id string = ''
 
 // Resource group configuration
 param commonResourceGroup_param string = ''
@@ -235,8 +247,12 @@ var vnetNameFull = !empty(vnetNameFull_param) ? replace(vnetNameFull_param, '<ne
 var vnetResourceGroupName = !empty(vnetResourceGroup_param)? replace(vnetResourceGroup_param, '<network_env>', network_env) : commonResourceGroup
 
 // Private DNS calculations
-var privDnsResourceGroupName = (!empty(privDnsResourceGroup_param) && centralDnsZoneByPolicyInHub) ? privDnsResourceGroup_param : vnetResourceGroupName
-var privDnsSubscription = (!empty(privDnsSubscription_param) && centralDnsZoneByPolicyInHub) ? privDnsSubscription_param : subscriptionIdDevTestProd
+// Own access hub, added scale set: zones live in the bootstrap's DNS resource group, not in this scale set's.
+// A literal '$(own_hub_private_dns_resource_group_id)' (ADO, variable not defined) is not an id and is ignored.
+var ownHubPrivateDns = !centralDnsZoneByPolicyInHub && startsWith(toLower(own_hub_private_dns_resource_group_id), '/subscriptions/')
+var ownHubPrivateDnsParts = split('${own_hub_private_dns_resource_group_id}////', '/')
+var privDnsResourceGroupName = ownHubPrivateDns ? ownHubPrivateDnsParts[4] : ((!empty(privDnsResourceGroup_param) && centralDnsZoneByPolicyInHub) ? privDnsResourceGroup_param : vnetResourceGroupName)
+var privDnsSubscription = ownHubPrivateDns ? ownHubPrivateDnsParts[2] : ((!empty(privDnsSubscription_param) && centralDnsZoneByPolicyInHub) ? privDnsSubscription_param : subscriptionIdDevTestProd)
 
 var deploymentProjSpecificUniqueSuffix = '${projectNumber}${env}${targetResourceGroup}'
 
@@ -282,6 +298,7 @@ var defaultSubnet = namingConvention.outputs.defaultSubnet
 var cosmosDBName = namingConvention.outputs.cosmosDBName
 var postgreSQLName = namingConvention.outputs.postgreSQLName
 var redisName = namingConvention.outputs.redisName
+var redisManagedName = namingConvention.outputs.redisManagedName
 var sqlServerName = namingConvention.outputs.sqlServerName
 var sqlDBName = namingConvention.outputs.sqlDBName
 var elasticName = 'elastic-${projectName}-${locationSuffix}-${env}'
@@ -413,6 +430,10 @@ module cosmosdb '../modules/databases/cosmosdb/cosmosdb.bicep' = if(!cosmosDBExi
     vNetRules: [
       ...( !empty(genaiSubnetId) ? [genaiSubnetId] : [] )
       ...( !empty(aksSubnetId) ? [aksSubnetId] : [] )
+      // The Foundry agent service runs in the aca subnets (the account's networkInjections subnet is aca-002)
+      // and reads its thread storage and agent index from this account.
+      ...( !empty(acaSubnetId) ? [acaSubnetId] : [] )
+      ...( !empty(aca2SubnetId) ? [aca2SubnetId] : [] )
     ]
     kind: privateFoundryStandardAgents ? 'GlobalDocumentDB' : cosmosKind
     minimalTlsVersion: cosmosMinimalTlsVersion
@@ -598,6 +619,36 @@ module privateDnsRedisCache '../modules/privateDns.bicep' = if(!redisExists && !
   ]
 }
 
+// ============== AZURE MANAGED REDIS ==============
+module redisManaged '../modules/databases/redis-managed/redis-managed.bicep' = if (enableRedisManaged) {
+  scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
+  name: take('04-RedisManaged-${deploymentProjSpecificUniqueSuffix}', 64)
+  params: {
+    azureCloud: any(environment().name)
+    name: redisManagedName
+    location: location
+    tags: tagsProject
+    skuName: redisManagedSKU
+    highAvailability: highAvailabilityRedisManaged
+    evictionPolicy: evictionPolicyRedisManaged
+    clusteringPolicy: clusteringPolicyRedisManaged
+    principalIds: spAndMiArray
+    subnetNamePend: defaultSubnet
+    vnetName: vnetNameFull
+    vnetResourceGroupName: vnetResourceGroupName
+    logAnalyticsWorkspaceId: logAnalyticsWorkspace.id
+  }
+}
+
+module privateDnsRedisManaged '../modules/privateDns.bicep' = if (enableRedisManaged && !centralDnsZoneByPolicyInHub) {
+  scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
+  name: take('04-privDnsRedisManaged-${deploymentProjSpecificUniqueSuffix}', 64)
+  params: {
+    dnsConfig: enableRedisManaged ? redisManaged!.outputs.dnsConfig : []
+    privateLinksDnsZones: privateLinksDnsZones
+  }
+}
+
 // ============== ELASTICSEARCH ==============
 
 module elastic '../modules/databases/elasticsearch/elasticsearch.bicep' = if(!elasticExists && enableElasticsearch && elasticType == 'ElasticCloud') {
@@ -764,6 +815,17 @@ output postgreSQLDeployed bool = (!postgreSQLExists && enablePostgreSQL)
 
 @description('Redis Cache deployment status')
 output redisCacheDeployed bool = (!redisExists && enableRedisCache)
+
+output redisManagedDeployed bool = enableRedisManaged
+@description('Secret-free connection metadata. Requires Entra tokens, TLS and private DNS; OSSCluster also discovers shard ports in 85xx.')
+output redisManagedConnection object = enableRedisManaged ? {
+  resourceId: redisManaged!.outputs.resourceId
+  hostName: redisManaged!.outputs.hostName
+  port: redisManaged!.outputs.port
+  tls: true
+  authentication: 'MicrosoftEntra'
+  clusteringPolicy: clusteringPolicyRedisManaged
+} : {}
 
 @description('SQL Server deployment status')
 output sqlServerDeployed bool = (!sqlServerExists && enableSQLDatabase)

@@ -77,7 +77,7 @@ class PipelineDnsOwnershipTests(unittest.TestCase):
                     self.assertEqual(0, code, stdout + stderr)
                     self.assertNotIn("AZ_CALLED:", stdout)
                     self.assertIn("policy-managed", stdout)
-                    for key in ("zoneazurecontainerapps", "zoneredis", "zonepostgres", "zonesql", "zoneMongo", "zoneServicesAi", "zoneAPIM"):
+                    for key in ("zoneazurecontainerapps", "zoneredis", "zoneRedisManaged", "zoneRedisManagedLink", "zonepostgres", "zonesql", "zoneMongo", "zoneServicesAi", "zoneAPIM"):
                         self.assertIn(f"variable={key}Exists]false", stdout)
                 else:
                     self.assertNotEqual(0, code)
@@ -129,7 +129,10 @@ GITHUB_ENV="$DNS_TEST_GITHUB_ENV"
 if command -v cygpath >/dev/null; then GITHUB_ENV="$(cygpath -u "$GITHUB_ENV")"; fi
 export GITHUB_ENV
 trap 'cat "$GITHUB_ENV"' EXIT
-az() { echo "AZ_CALLED:$*"; }
+az() {
+  if [ "$1 $2 $3 $4" = "network private-dns zone list" ]; then echo 1; return; fi
+  echo "AZ_CALLED:$*"
+}
 """
                 code, stdout, stderr = self.run_shell(
                     "bash", setup + substitute(step["run"], values),
@@ -144,7 +147,7 @@ az() { echo "AZ_CALLED:$*"; }
                 else:
                     self.assertIn("AZ_CALLED:account set --subscription project-sub", stdout)
                     expected = "true"
-                for key in ("zoneazurecontainerapps", "zoneredis", "zonepostgres", "zonesql", "zoneMongo", "zoneServicesAi", "zoneAPIM"):
+                for key in ("zoneazurecontainerapps", "zoneredis", "zoneRedisManaged", "zonepostgres", "zonesql", "zoneMongo", "zoneServicesAi", "zoneAPIM"):
                     self.assertIn(f"{key}Exists={expected}", stdout)
 
     def test_github_seeding_step_binds_policy_switch_without_dns_apis(self):
@@ -226,6 +229,32 @@ function az { throw 'Seeding wrapper must not call DNS APIs' }
                 self.assertIn("prepareSeedingKeyVaultPrivateDns.ps1", source)
                 self.assertIn("-DnsManagedByPolicy", source)
                 self.assertIn("centralDnsZoneByPolicyInHub", step["env"]["DNS_MANAGED_BY_POLICY"])
+
+    def test_services_seeding_inline_dns_wait_runs_on_linux_agents(self):
+        # aif-151 (2026-11-06): pwsh on a Linux agent has no DnsClient module (Clear-DnsClientCache, Resolve-DnsName).
+        step = task(ADO_DIR / "job-2-genai-services.yaml", "02b_az_prepare_seeding_keyvault_private_dns")
+        script = step["inputs"]["inlineScript"]
+        self.assertNotIn("Resolve-DnsName", script)
+        guarded = "if (Get-Command Clear-DnsClientCache -ErrorAction SilentlyContinue)"
+        self.assertEqual(script.count("Clear-DnsClientCache -ErrorAction SilentlyContinue"), script.count(guarded) * 2)
+        loop = script[script.index("for ($attempt = 1; $attempt -le 18;"):]
+        loop = loop[:loop.index("throw \"Key Vault '$vaultHostName' did not resolve")]
+        setup = """
+$ErrorActionPreference = 'Stop'
+function Resolve-DnsName { throw "The term 'Resolve-DnsName' is not recognized (Linux agent)" }
+function Start-Sleep {}
+$vaultHostName = 'localhost'
+"""
+        for expected, success in (("127.0.0.1", True), ("192.0.2.4", False)):
+            with self.subTest(expected=expected):
+                code, stdout, stderr = self.run_shell(
+                    "pwsh", setup + f"$privateEndpointIp = '{expected}'\n" + loop + "\nexit 3")
+                if success:
+                    self.assertEqual(0, code, stdout + stderr)
+                    self.assertIn("resolves to approved private endpoint IP", stdout)
+                else:
+                    self.assertEqual(3, code, stdout + stderr)
+                    self.assertIn("check 18/18", stdout)
 
     def test_services_seeding_policy_branch_does_not_enter_legacy_inline_repair(self):
         step = task(ADO_DIR / "job-2-genai-services.yaml", "02b_az_prepare_seeding_keyvault_private_dns")
@@ -322,6 +351,19 @@ function az { throw 'Resolver must not call Azure APIs' }
                     self.assertIn("DNS/policy owner", stderr)
                     self.assertNotIn("resolves to approved private endpoint IP", stdout)
 
+    def test_seeding_dns_checks_run_on_linux_runners(self):
+        # aif-151 (2026-11-06, run 42204601918): the self-hosted runner is Linux, where pwsh has no DnsClient module;
+        # the zone-group path called Clear-DnsClientCache and Resolve-DnsName directly and failed after its writes.
+        content = KV_HELPER.read_text(encoding="utf-8")
+        start, end = content.index("function Wait-KeyVaultPrivateDns"), content.index("$dnsZoneName =")
+        outside = content[:start] + content[end:]
+        self.assertNotIn("Clear-DnsClientCache", outside)
+        self.assertNotIn("Resolve-DnsName", outside)
+        self.assertNotIn("Resolve-DnsName", content)
+        self.assertIn("if (Get-Command Clear-DnsClientCache -ErrorAction SilentlyContinue)", content[start:end])
+        # Both DNS paths (policy-managed and zone group) wait through the cross-platform helper.
+        self.assertEqual(2, outside.count("Wait-KeyVaultPrivateDns -HostName $vaultHostName -ExpectedIp $privateEndpointIp"))
+
 
 class BicepDnsOwnershipTests(unittest.TestCase):
     def test_foundry_zone_groups_honor_policy_but_endpoint_resources_do_not_depend_on_dns_mode(self):
@@ -373,8 +415,14 @@ class BicepDnsOwnershipTests(unittest.TestCase):
         foundation = (BICEP / "esml-genai-1/01-foundation.bicep").read_text(encoding="utf-8")
         self.assertIn(managed, foundation)
         flags = re.findall(r"exists: (zone\w+Exists)(.*)", foundation)
-        self.assertEqual(len(flags), 6)
-        self.assertTrue(all(rest.strip() == "|| bootstrapManagedPrivateDns" for _, rest in flags))
+        self.assertEqual(len(flags), 7)
+        legacy = [(flag, rest) for flag, rest in flags if flag != "zoneRedisManagedExists"]
+        self.assertEqual(len(legacy), 6)
+        self.assertTrue(all(rest.strip() == "|| bootstrapManagedPrivateDns" for _, rest in legacy))
+        # Older bootstraps do not contain this newly introduced zone. Discover its
+        # actual zone/link state rather than treating integrated mode as proof.
+        self.assertIn(("zoneRedisManagedExists", ""), flags)
+        self.assertIn("ensureLink: !zoneRedisManagedLinkExists", foundation)
         self.assertNotRegex(foundation, r"exists: false")
 
 

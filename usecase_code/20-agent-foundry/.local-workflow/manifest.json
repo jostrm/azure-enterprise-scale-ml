@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "roots": {
+    "00-install-prereqs": "Administrator-only installer; offline prerequisite notebook, no automatic elevation.",
+    "10-azure-function": "Two Function templates; local checks/tests, not invented HTTP servers.",
+    "20-agent-foundry": "Current Responses/Fabric scripts; retired examples and imported agent definitions excluded.",
+    "30-machine-learning": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory.",
+    "40-agent-factory": "Shared operator, application, hosted framework leaves and dedicated CLIs.",
+    "50-ml-model-factory": "Canonical catalog determines supported serving/task/technology leaves."
+  },
+  "entries": [
+    {
+      "id": "foundry-examples",
+      "path": "20-agent-foundry",
+      "title": "Responses API and Fabric examples",
+      "kind": "cli",
+      "workspace": ".",
+      "requirements": "requirements.txt",
+      "run": [
+        "agent_04_prompt_rag_responses_api.py"
+      ],
+      "cloud": true,
+      "evidence": [
+        "agent_04_prompt_rag_responses_api.py",
+        "agent_05_fabric_data_agent.py"
+      ],
+      "notes": "Run selects the reviewed Responses API script; set EntryScript to agent_05_fabric_data_agent.py for Fabric. These teaching scripts may publish agents/indexes and make billed calls. Inspect source and supply approved configuration first; no automatic sign-in.",
+      "python": "3.13",
+      "config": "../.env",
+      "tests": null,
+      "server": null,
+      "existing": false,
+      "actions": [
+        "Check",
+        "Validate",
+        "Setup",
+        "Run"
+      ],
+      "environment_file": true
+    }
+  ],
+  "exclusions": [
+    {
+      "path": "30-machine-learning",
+      "reason": "Empty README placeholder; canonical runnable templates are in 50-ml-model-factory."
+    },
+    {
+      "path": "20-agent-foundry/_legacy",
+      "reason": "Retired classic Assistants examples; preserved as teaching source, not a supported runnable quickstart."
+    },
+    {
+      "path": "20-agent-foundry/multi-agent",
+      "reason": "Imported create_agent definitions only; no standalone execution entrypoint."
+    },
+    {
+      "path": "40-agent-factory/40-aifactory-agent-v2",
+      "reason": "Explicit README-only placeholder; use the implemented sibling."
+    },
+    {
+      "path": "data",
+      "reason": "Source data, not an application."
+    },
+    {
+      "path": "**/images, **/data, **/tests, **/infra, **/config, **/scripts",
+      "reason": "Assets, tests, infrastructure and implementation helpers belong to their owning template; not independent runnable leaves."
+    },
+    {
+      "path": "40-agent-factory/agent_factory",
+      "reason": "Shared operator package, covered by the 40-agent-factory entry."
+    },
+    {
+      "path": "50-ml-model-factory/accelerator, ml-environment, user-config",
+      "reason": "Shared engine, environments, configuration and teaching helpers; covered by model-factory root and catalog leaves."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/notebook",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    },
+    {
+      "path": "50-ml-model-factory/usecase-type/streaming/timeseries-forecasting/azure-automl/azureml-pipeline-with-automl-step",
+      "reason": "AutoML forecast() needs observed history aligned with every request, which event streams do not carry. Use streaming/timeseries-forecasting/notebook (custom seasonal-naive model), or AutoML batch/online scoring with explicit history."
+    }
+  ]
+}

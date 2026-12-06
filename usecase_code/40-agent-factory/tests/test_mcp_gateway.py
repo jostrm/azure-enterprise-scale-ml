@@ -84,6 +84,7 @@ class FakeArm:
             "vnetConfiguration": {"internal": True}, "defaultDomain": "internal.swedencentral.azurecontainerapps.io",
             "privateEndpointConnections": [{"properties": {
                 "privateEndpoint": {"id": PE_ID}, "privateLinkServiceConnectionState": {"status": "Approved"}}}]}})
+        self.add(REGISTRY_ID, {"id": REGISTRY_ID, "properties": {"loginServer": "acrcommon.azurecr.io"}})
 
     def add(self, resource_id, body):
         self.resources[resource_id.lower()] = body
@@ -149,7 +150,126 @@ class FakeArm:
 
 
 def request(**changes):
+    if changes.get("aifactoryMcpDeploymentMode") == "update":
+        changes.setdefault("aifactoryMcpRegistryResourceIds", REGISTRY_ID)
     return gw.IntegrationRequest.from_values({**VALUES, **changes})
+
+
+class RoutineUpdateTests(unittest.TestCase):
+    def test_update_uses_exact_approved_registry_reads_not_subscription_inventory(self):
+        arm, integration = self.bootstrapped()
+        original = arm.pages
+
+        def pages(url, **kwargs):
+            if "/providers/Microsoft.ContainerRegistry/registries?" in url:
+                raise AzureError(403, "GET", url, "Subscription inventory forbidden")
+            return original(url, **kwargs)
+
+        arm.pages = pages
+        integration.run(request(aifactoryMcpDeploymentMode="update"), apply=True)
+        self.assertTrue(any(call[0] == "GET" and call[1] == REGISTRY_ID for call in arm.calls))
+
+    def test_update_missing_or_wrong_approved_registry_fails_without_writes(self):
+        for value in ("", REGISTRY_ID + "/repositories/other", REGISTRY_ID.replace(SUB, TENANT)):
+            arm, integration = self.bootstrapped()
+            with self.subTest(value=value), self.assertRaises((ValueError, RuntimeError)):
+                integration.run(request(aifactoryMcpDeploymentMode="update",
+                                        aifactoryMcpRegistryResourceIds=value), apply=True)
+            self.assertEqual([], arm.writes())
+
+    def test_update_approved_registry_must_match_image_server(self):
+        arm, integration = self.bootstrapped()
+        arm.resources[REGISTRY_ID.lower()]["properties"]["loginServer"] = "other.azurecr.io"
+        with self.assertRaises(ValueError):
+            integration.run(request(aifactoryMcpDeploymentMode="update"), apply=True)
+        self.assertEqual([], arm.writes())
+
+    def bootstrapped(self):
+        arm = FakeArm()
+        integration = gw.McpGatewayIntegration(arm, sleep=lambda _: None, token=lambda: "key")
+        integration.run(request(), apply=True)
+        resource_names = gw.names(request())
+        identity = arm.resources[resource_names["identity_id"].lower()]
+        identity["properties"]["tenantId"] = TENANT
+        app = arm.resources[resource_names["app_id"].lower()]
+        app["identity"]["userAssignedIdentities"][resource_names["identity_id"]] = copy.deepcopy(identity["properties"])
+        arm.resources[resource_names["gateway_id"].lower()]["identity"]["tenantId"] = TENANT
+        roles = [copy.deepcopy(value) for key, value in arm.resources.items() if "/roleassignments/" in key]
+        for value in roles:
+            value["properties"]["scope"] = value["id"].split("/providers/Microsoft.Authorization/roleAssignments/")[0]
+        arm.lists["/providers/Microsoft.Authorization/roleAssignments"] = roles
+        arm.calls.clear()
+        return arm, integration
+
+    def test_update_patches_template_without_identity_role_or_secret_writes(self):
+        arm, integration = self.bootstrapped()
+        integration.run(request(aifactoryMcpDeploymentMode="update"), apply=True)
+        writes = arm.writes()
+        self.assertTrue(writes)
+        for call in writes:
+            self.assertNotIn("/roleAssignments/", call[1])
+            self.assertNotIn("/userAssignedIdentities/", call[1])
+            self.assertNotEqual("POST", call[0])
+            if "/containerApps/" in call[1]:
+                self.assertEqual("PATCH", call[0])
+                self.assertEqual({"properties"}, set(call[-1]))
+                self.assertEqual({"template"}, set(call[-1]["properties"]))
+
+    def test_update_missing_bootstrap_or_role_fails_without_writes(self):
+        for missing in ("identity_id", "app_id", "gateway_id", "role"):
+            arm, integration = self.bootstrapped()
+            if missing == "role":
+                arm.lists["/providers/Microsoft.Authorization/roleAssignments"] = []
+            else:
+                arm.resources.pop(gw.names(request())[missing].lower())
+            with self.subTest(missing=missing), self.assertRaises((ValueError, RuntimeError)):
+                integration.run(request(aifactoryMcpDeploymentMode="update"), apply=True)
+            self.assertEqual([], arm.writes())
+
+    def test_update_does_not_reattach_a_different_identity(self):
+        arm, integration = self.bootstrapped()
+        app = arm.resources[gw.names(request())["app_id"].lower()]
+        app["identity"]["userAssignedIdentities"] = {"/unapproved": {}}
+        with self.assertRaises((ValueError, RuntimeError)):
+            integration.run(request(aifactoryMcpDeploymentMode="update"), apply=True)
+        self.assertEqual([], arm.writes())
+
+    def test_update_forbidden_identity_read_has_no_privileged_fallback(self):
+        arm, integration = self.bootstrapped()
+        original = arm.arm
+        identity_id = gw.names(request())["identity_id"]
+
+        def denied(method, resource_id, body=None, api_version="x"):
+            if resource_id == identity_id:
+                raise AzureError(403, method, resource_id, "Forbidden")
+            return original(method, resource_id, body, api_version)
+
+        arm.arm = denied
+        with self.assertRaises(AzureError):
+            integration.run(request(aifactoryMcpDeploymentMode="update"), apply=True)
+        self.assertEqual([], arm.writes())
+
+    def test_unknown_deployment_mode_fails_closed(self):
+        with self.assertRaises(ValueError):
+            request(aifactoryMcpDeploymentMode="updates")
+
+    def test_update_waits_for_async_template_without_retrying_patch(self):
+        arm, integration = self.bootstrapped()
+        original, stale = arm.arm, {}
+        app_id = gw.names(request())["app_id"]
+        old = copy.deepcopy(arm.resources[app_id.lower()])
+        old["properties"]["template"]["containers"][0]["image"] = "previous-image"
+
+        def delayed(method, resource_id, body=None, api_version="x"):
+            if method == "PATCH" and resource_id == app_id:
+                stale[resource_id] = old
+            elif method == "GET" and resource_id in stale:
+                return stale.pop(resource_id)
+            return original(method, resource_id, body, api_version)
+
+        arm.arm = delayed
+        integration.run(request(aifactoryMcpDeploymentMode="update"), apply=True)
+        self.assertEqual(1, len([call for call in arm.writes() if call[0] == "PATCH"]))
 
 
 def with_classic_apim(arm, resource_id=CLASSIC_APIM, principal=guid(40), client=guid(41)):
@@ -873,6 +993,26 @@ class LauncherTests(unittest.TestCase):
                                         "addAIFactoryMCP2APIM", "apimGatewaySubscriptionId", "apimGatewayResourceGroup",
                                         "apimGatewayServiceName", "aifactoryMcpEntraAppIdFromSeedingKeyvault"},
                          set(self.launcher.INPUTS))
+
+    def test_explicit_update_missing_configuration_fails_instead_of_pipeline_skip(self):
+        sessions = []
+        from unittest.mock import patch
+        with patch("builtins.print"):
+            code = self.launcher.main(["apply", "--apply", "--mode", "update"],
+                                     {**VALUES, "aifactoryMcpEntraAppId": ""},
+                                     lambda *args: sessions.append(args))
+        self.assertEqual(1, code)
+        self.assertEqual([], sessions)
+
+    def test_explicit_update_registry_argument_reaches_integration(self):
+        from unittest.mock import patch
+        with patch.object(self.launcher, "McpGatewayIntegration") as integration, patch("builtins.print"):
+            integration.return_value.run.return_value = {"mode": "plan"}
+            code = self.launcher.main(["plan", "--mode", "update", "--registry-resource-id", REGISTRY_ID],
+                                     VALUES, lambda *args: object())
+        self.assertEqual(0, code)
+        selected = integration.return_value.run.call_args.args[0]
+        self.assertEqual((REGISTRY_ID,), selected.registry_resource_ids)
 
 
 if __name__ == "__main__":

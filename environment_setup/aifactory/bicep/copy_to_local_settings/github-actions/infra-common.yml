@@ -1,5 +1,6 @@
 name: infra-common
 # AIFACTORY_COMMON_DEPLOYMENT_CONTRACT=1
+# AIFACTORY_COMMON_SINGLE_ENVIRONMENT=1
 run-name: infra-common [${{ inputs.deployment_id || 'manual' }}]
 
 on:
@@ -125,6 +126,8 @@ jobs:
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
+      own_hub_vnet_id: "${{ vars.OWN_HUB_VNET_ID || '' }}"
+      own_hub_private_dns_resource_group_id: "${{ vars.OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID || '' }}"
       databricksOID: "${{ vars.DATABRICKS_OID }}"
       cmk: "${{ vars.CMK || 'false' }}"
       cmkKeyName: "${{ vars.CMK_KEY_NAME || 'esml-cmk-key' }}"
@@ -262,11 +265,11 @@ jobs:
         env:
           PREFLIGHT_SKIP: ${{ vars.PREFLIGHT_SKIP || 'false' }}
           PREFLIGHT_REPORT_DIR: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-dev
-          admin_aiSearchTier: ${{ vars.ADMIN_AISEARCH_TIER || 'basic' }}
-          enableAISearch: ${{ vars.ENABLE_AI_SEARCH || 'true' }}
-          enableAIFoundry: ${{ vars.ENABLE_AI_FOUNDRY || 'true' }}
-          enableCosmosDB: ${{ vars.ENABLE_COSMOS_DB || 'false' }}
-          enableElasticsearch: ${{ vars.ENABLE_ELASTICSEARCH || 'false' }}
+          admin_aiSearchTier: ${{ env.admin_aiSearchTier || vars.ADMIN_AISEARCH_TIER || 'basic' }}
+          enableAISearch: ${{ env.enableAISearch || vars.ENABLE_AI_SEARCH || 'true' }}
+          enableAIFoundry: ${{ env.enableAIFoundry || vars.ENABLE_AI_FOUNDRY || 'true' }}
+          enableCosmosDB: ${{ env.enableCosmosDB || vars.ENABLE_COSMOS_DB || 'false' }}
+          enableElasticsearch: ${{ env.enableElasticsearch || vars.ENABLE_ELASTICSEARCH || 'false' }}
           # Key Vault principal gate: databricksOID must be a GUID when Databricks is enabled.
           enableDatabricks: ${{ env.enableDatabricks || vars.ENABLE_DATABRICKS || 'false' }}
         run: |
@@ -454,8 +457,12 @@ jobs:
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
+            --parameters access_hub_mode="${{ env.access_hub_mode }}" \
+            --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
             --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
             --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+            --parameters own_hub_vnet_id="${{ env.own_hub_vnet_id }}" \
+            --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
             --parameters tenantId="${{ env.tenantId }}" \
             --parameters databricksOID="${{ env.databricksOID }}" \
             --parameters enableAdminVM="${{ env.enableAdminVM }}" \
@@ -535,7 +542,8 @@ jobs:
   common-stage:
     name: Stage Common
     needs: common-dev
-    if: ${{ github.event.inputs.deploy_stage == 'true' && needs.common-dev.result == 'success' }}
+    # Stage runs after a successful Dev in the same run, or alone when Dev was not requested (one scale set per run).
+    if: ${{ always() && github.event.inputs.deploy_stage == 'true' && (needs.common-dev.result == 'success' || (github.event.inputs.deploy_dev != 'true' && needs.common-dev.result == 'skipped')) }}
     environment: ${{ fromJSON(vars.AIFACTORY_GITHUB_ENVIRONMENTS || '{"dev":"dev","stage":"stage","prod":"prod"}').stage }}
     runs-on: ubuntu-latest
     env:
@@ -607,6 +615,8 @@ jobs:
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
+      own_hub_vnet_id: "${{ vars.OWN_HUB_VNET_ID || '' }}"
+      own_hub_private_dns_resource_group_id: "${{ vars.OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID || '' }}"
       databricksOID: "${{ vars.DATABRICKS_OID }}"
       cmk: "${{ vars.CMK || 'false' }}"
       cmkKeyName: "${{ vars.CMK_KEY_NAME || 'esml-cmk-key' }}"
@@ -744,492 +754,11 @@ jobs:
         env:
           PREFLIGHT_SKIP: ${{ vars.PREFLIGHT_SKIP || 'false' }}
           PREFLIGHT_REPORT_DIR: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-stage
-          admin_aiSearchTier: ${{ vars.ADMIN_AISEARCH_TIER || 'basic' }}
-          enableAISearch: ${{ vars.ENABLE_AI_SEARCH || 'true' }}
-          enableAIFoundry: ${{ vars.ENABLE_AI_FOUNDRY || 'true' }}
-          enableCosmosDB: ${{ vars.ENABLE_COSMOS_DB || 'false' }}
-          enableElasticsearch: ${{ vars.ENABLE_ELASTICSEARCH || 'false' }}
-          # Key Vault principal gate: databricksOID must be a GUID when Databricks is enabled.
-          enableDatabricks: ${{ env.enableDatabricks || vars.ENABLE_DATABRICKS || 'false' }}
-        run: |
-          set -uo pipefail
-          PF="azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/preflight.sh"
-          chmod +x "$PF" 2>/dev/null || true
-          STRICT_FLAG=""
-          if [ "${{ vars.PREFLIGHT_STRICT || 'false' }}" = "true" ]; then STRICT_FLAG="--strict"; fi
-          bash "$PF" $STRICT_FLAG --scope common \
-            --environment "${{ env.dev_test_prod }}" \
-            --subscription "${{ env.dev_test_prod_sub_id }}" \
-            --location "${{ env.admin_location }}"
-
-      - name: Validate required configuration
-        shell: pwsh
-        run: |
-          $required = @(
-            'dev_test_prod',
-            'dev_test_prod_sub_id',
-            'admin_location',
-            'admin_locationSuffix',
-            'admin_aifactoryPrefixRG',
-            'admin_aifactorySuffixRG',
-            'admin_bicep_input_keyvault_subscription',
-            'admin_bicep_kv_fw',
-            'admin_bicep_kv_fw_rg',
-            'tenantId'
-          )
-          $placeholders = @('<todo>', '<todo_id>', 'TODO', 'todo', '-')
-          $errors = @()
-          foreach ($key in $required) {
-            $raw = (Get-Item "Env:$key" -ErrorAction SilentlyContinue).Value
-            $val = if ($null -ne $raw) { $raw.ToString().Trim() } else { '' }
-            if ([string]::IsNullOrWhiteSpace($val)) { $errors += "$key is required"; continue }
-            if ($placeholders -contains $val) { $errors += "$key still has placeholder value '$val'" }
-          }
-          if ($Env:BYO_subnets -eq 'true') {
-            foreach ($k in @('vnetResourceGroup_param', 'vnetNameFull_param')) {
-              $v = (Get-Item "Env:$k" -ErrorAction SilentlyContinue).Value
-              if (-not $v) { $errors += "$k is required when BYO_subnets=true" }
-            }
-          }
-          if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
-
-      - name: Initialize derived variables
-        shell: pwsh
-        run: |
-          $envName = '${{ env.dev_test_prod }}'
-          switch ($envName) {
-            'dev'  { $net = '${{ vars.DEV_NETWORK_ENV }}' }
-            'test' { $net = '${{ vars.STAGE_NETWORK_ENV }}' }
-            'prod' { $net = '${{ vars.PROD_NETWORK_ENV }}' }
-            default { $net = '' }
-          }
-          if (-not $net) { $net = '${{ vars.NETWORK_ENV }}' }
-          if (-not $net) { $net = $envName }
-          "network_env=$net" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: 01_az_bicep_common_rg
-        shell: bash
-        run: |
-          set -euo pipefail
-          az deployment sub create \
-            --name "esml-cmn-${{ env.dev_test_prod }}${{ env.admin_locationSuffix }}${{ env.admin_aifactorySuffixRG }}-DeplRG" \
-            --subscription "${{ env.dev_test_prod_sub_id }}" \
-            --location "${{ env.admin_location }}" \
-            --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/11-rgCommon.bicep" \
-            --parameters enableAdminVM="${{ env.enableAdminVM }}" \
-            --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
-            --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
-            --parameters esmlCommonOverride="${{ env.vnetResourceGroupBase }}" \
-            --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
-            --parameters locationSuffix="${{ env.admin_locationSuffix }}" \
-            --parameters location="${{ env.admin_location }}" \
-            --parameters tags='${{ env.tags }}' \
-            --parameters inputKeyvault="${{ env.admin_bicep_kv_fw }}" \
-            --parameters inputKeyvaultSubscription="${{ env.admin_bicep_input_keyvault_subscription }}" \
-            --parameters inputKeyvaultResourcegroup="${{ env.admin_bicep_kv_fw_rg }}" \
-            --parameters cmk="${{ env.cmk }}" \
-            --parameters cmkKeyName="${{ env.cmkKeyName }}" \
-            --parameters commonResourceSuffix="${{ env.admin_commonResourceSuffix }}" \
-            --parameters env="${{ env.dev_test_prod }}" \
-            --parameters technicalAdminsObjectID="${{ env.technical_admins_ad_object_id }}" \
-            --parameters useAdGroups="${{ env.useAdGroups }}" \
-            --parameters enableDefenderforAISubLevel="${{ env.enableDefenderforAISubLevel }}" \
-            --parameters enableDefenderforAIResourceLevel="${{ env.enableDefenderforAIResourceLevel }}" \
-            --parameters technicalAdminsEmail="${{ env.technical_admins_email }}"
-
-      - name: Debug networking inputs (before 02)
-        shell: pwsh
-        run: |
-          $keys = @(
-            'dev_test_prod','dev_test_prod_sub_id','admin_location','admin_locationSuffix','admin_commonResourceSuffix',
-            'vnetNameBase','vnetResourceGroupBase','common_subnet_name','common_vnet_cidr','common_subnet_cidr','common_subnet_scoring_cidr',
-            'common_pbi_subnet_name','common_pbi_subnet_cidr','common_bastion_subnet_cidr',
-            'vnetResourceGroup_param','vnetNameFull_param','commonResourceGroup_param','datalakeName_param','kvNameFromCOMMON_param',
-            'useCommonACR_override','subnetCommon','subnetCommonScoring','subnetCommonPowerbiGw',
-            'subnetProjGenAI','subnetProjAKS','subnetProjACA','subnetProjDatabricksPublic','subnetProjDatabricksPrivate',
-            'byoASEv3','byoAseFullResourceId','byoAseAppServicePlanResourceId',
-            'network_env','cidr_range','BYO_subnets','runNetworkingVar','technical_admins_bastion_IP_whitelist'
-          )
-          foreach ($k in $keys) {
-            $v = (Get-Item "Env:$k" -ErrorAction SilentlyContinue).Value
-            Write-Host "$k=$v"
-          }
-
-      - name: 02_az_bicep_private_networking
-        if: env.runNetworkingVar != 'false' && env.BYO_subnets != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          az deployment sub create \
-            --name "esml-cmn${{ env.dev_test_prod }}${{ env.admin_aifactorySuffixRG }}${{ env.admin_commonResourceSuffix }}${{ env.admin_locationSuffix }}Subnets" \
-            --subscription "${{ env.dev_test_prod_sub_id }}" \
-            --location "${{ env.admin_location }}" \
-            --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/12-networkCommon.bicep" \
-            --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
-            --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
-            --parameters locationSuffix="${{ env.admin_locationSuffix }}" \
-            --parameters location="${{ env.admin_location }}" \
-            --parameters tags='${{ env.tags }}' \
-            --parameters commonResourceSuffix="${{ env.admin_commonResourceSuffix }}" \
-            --parameters vnetNameBase="${{ env.vnetNameBase }}" \
-            --parameters commonResourceName="${{ env.vnetResourceGroupBase }}" \
-            --parameters common_subnet_name="${{ env.common_subnet_name }}" \
-            --parameters vnetResourceGroup_param="${{ env.vnetResourceGroup_param }}" \
-            --parameters vnetNameFull_param="${{ env.vnetNameFull_param }}" \
-            --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
-            --parameters datalakeName_param="${{ env.datalakeName_param }}" \
-            --parameters kvNameFromCOMMON_param="${{ env.kvNameFromCOMMON_param }}" \
-            --parameters useCommonACR="${{ env.useCommonACR_override }}" \
-            --parameters subnetCommon="${{ env.subnetCommon }}" \
-            --parameters subnetCommonScoring="${{ env.subnetCommonScoring }}" \
-            --parameters subnetCommonPowerbiGw="${{ env.subnetCommonPowerbiGw }}" \
-            --parameters subnetProjGenAI="${{ env.subnetProjGenAI }}" \
-            --parameters subnetProjAKS="${{ env.subnetProjAKS }}" \
-            --parameters subnetProjACA="${{ env.subnetProjACA }}" \
-            --parameters subnetProjDatabricksPublic="${{ env.subnetProjDatabricksPublic }}" \
-            --parameters subnetProjDatabricksPrivate="${{ env.subnetProjDatabricksPrivate }}" \
-            --parameters byoASEv3="${{ env.byoASEv3 }}" \
-            --parameters byoAseFullResourceId="${{ env.byoAseFullResourceId }}" \
-            --parameters byoAseAppServicePlanResourceId="${{ env.byoAseAppServicePlanResourceId }}" \
-            --parameters common_vnet_cidr="${{ env.common_vnet_cidr }}" \
-            --parameters common_subnet_cidr="${{ env.common_subnet_cidr }}" \
-            --parameters common_subnet_scoring_cidr="${{ env.common_subnet_scoring_cidr }}" \
-            --parameters common_pbi_subnet_name="${{ env.common_pbi_subnet_name }}" \
-            --parameters common_pbi_subnet_cidr="${{ env.common_pbi_subnet_cidr }}" \
-            --parameters common_bastion_subnet_name="AzureBastionSubnet" \ 
-            --parameters common_bastion_subnet_cidr="${{ env.common_bastion_subnet_cidr }}" \
-            --parameters env="${{ env.dev_test_prod }}" \
-            --parameters network_env="${{ env.network_env }}" \
-            --parameters cidr_range="${{ env.cidr_range }}" \
-            --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}"
-
-      - name: 03_az_bicep_deploy_resources
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Defender baseline: Microsoft.Compute/EncryptionAtHost must be Registered before a VM or AKS create.
-          bash "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/ensure-encryption-at-host.sh" "${{ env.enableEncryptionAtHost }}" "${{ env.dev_test_prod_sub_id }}" "${{ env.enableAdminVM }}" || exit 1
-          # An existing admin VM is never PUT again (Gen1 DSVM cannot switch image in place): read-only detection.
-          adminVmExists="$(bash "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/admin-vm-exists.sh" "${{ env.enableAdminVM }}" "${{ env.dev_test_prod_sub_id }}" "${{ env.commonResourceGroup_param }}" "${{ env.admin_aifactoryPrefixRG }}" "${{ env.vnetResourceGroupBase }}" "${{ env.admin_locationSuffix }}" "${{ env.dev_test_prod }}" "${{ env.admin_aifactorySuffixRG }}" "${{ env.admin_commonResourceSuffix }}")"
-          az deployment sub create \
-            --name "esml-cmn-${{ env.dev_test_prod }}${{ env.admin_locationSuffix }}${{ env.admin_aifactorySuffixRG }}${{ env.admin_commonResourceSuffix }}-DeplRes" \
-            --subscription "${{ env.dev_test_prod_sub_id }}" \
-            --location "${{ env.admin_location }}" \
-            --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
-            --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
-            --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
-            --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
-            --parameters locationSuffix="${{ env.admin_locationSuffix }}" \
-            --parameters location="${{ env.admin_location }}" \
-            --parameters tags='${{ env.tags }}' \
-            --parameters commonResourceSuffix="${{ env.admin_commonResourceSuffix }}" \
-            --parameters vnetNameBase="${{ env.vnetNameBase }}" \
-            --parameters common_subnet_name="${{ env.common_subnet_name }}" \
-            --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
-            --parameters commonLakeNamePrefixMax8chars="${{ env.commonLakeNamePrefixMax8chars }}" \
-            --parameters hybridBenefit="${{ env.admin_hybridBenefit }}" \
-            --parameters addBastionHost="${{ env.addBastionHost }}" \
-            --parameters lakeContainerName="${{ env.lakeContainerName }}" \
-            --parameters adminUsername="${{ env.adminUsername }}" \
-            --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
-            --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
-            --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
-            --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
-            --parameters tenantId="${{ env.tenantId }}" \
-            --parameters databricksOID="${{ env.databricksOID }}" \
-            --parameters enableAdminVM="${{ env.enableAdminVM }}" \
-            --parameters adminVMSize="${{ env.adminVMSize }}" \
-            --parameters adminVmExists="$adminVmExists" \
-            --parameters enableEncryptionAtHost="${{ env.enableEncryptionAtHost }}" \
-            --parameters enableVmBackup="${{ env.enableVmBackup }}" \
-            --parameters vnetResourceGroup_param="${{ env.vnetResourceGroup_param }}" \
-            --parameters vnetNameFull_param="${{ env.vnetNameFull_param }}" \
-            --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
-            --parameters datalakeName_param="${{ env.datalakeName_param }}" \
-            --parameters kvNameFromCOMMON_param="${{ env.kvNameFromCOMMON_param }}" \
-            --parameters useCommonACR="${{ env.useCommonACR_override }}" \
-            --parameters subnetCommon="${{ env.subnetCommon }}" \
-            --parameters subnetCommonScoring="${{ env.subnetCommonScoring }}" \
-            --parameters subnetCommonPowerbiGw="${{ env.subnetCommonPowerbiGw }}" \
-            --parameters subnetProjGenAI="${{ env.subnetProjGenAI }}" \
-            --parameters subnetProjAKS="${{ env.subnetProjAKS }}" \
-            --parameters subnetProjACA="${{ env.subnetProjACA }}" \
-            --parameters subnetProjDatabricksPublic="${{ env.subnetProjDatabricksPublic }}" \
-            --parameters subnetProjDatabricksPrivate="${{ env.subnetProjDatabricksPrivate }}" \
-            --parameters byoASEv3="${{ env.byoASEv3 }}" \
-            --parameters byoAseFullResourceId="${{ env.byoAseFullResourceId }}" \
-            --parameters byoAseAppServicePlanResourceId="${{ env.byoAseAppServicePlanResourceId }}" \
-            --parameters inputKeyvault="${{ env.admin_bicep_kv_fw }}" \
-            --parameters inputKeyvaultSubscription="${{ env.admin_bicep_input_keyvault_subscription }}" \
-            --parameters inputKeyvaultResourcegroup="${{ env.admin_bicep_kv_fw_rg }}" \
-            --parameters cmk="${{ env.cmk }}" \
-            --parameters cmkKeyName="${{ env.cmkKeyName }}" \
-            --parameters inputCommonSPIDKey="${{ env.inputCommonSPIDKey }}" \
-            --parameters inputCommonSPSecretKey="${{ env.inputCommonSPSecretKey }}" \
-            --parameters commonServicePrincipleOIDKey="${{ env.commonServicePrincipleOIDKey }}" \
-            --parameters env="${{ env.dev_test_prod }}" \
-            --parameters technicalAdminsObjectID="${{ env.technical_admins_ad_object_id }}" \
-            --parameters technicalAdminsEmail="${{ env.technical_admins_email }}" \
-            --parameters keyvaultSoftDeleteDays="${{ env.admin_keyvaultSoftDeleteDays }}" \
-            --parameters BYO_subnets="${{ env.BYO_subnets }}" \
-            --parameters acr_adminUserEnabled="${{ env.acr_adminUserEnabled }}" \
-            --parameters acr_dedicated="${{ env.acr_dedicated }}" \
-            --parameters containerRegistrySkuName="${{ env.acr_SKU }}" \
-            --parameters network_env="${{ env.network_env }}" \
-            --parameters enablePublicAccessWithPerimeter="${{ env.enablePublicAccessWithPerimeter }}" \
-            --parameters enableDatafactoryCommon="${{ env.enableDatafactoryCommon }}" \
-            --parameters commonResourceName="${{ env.vnetResourceGroupBase }}"
-
-      - name: Reconcile common persona access (mandatory)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/personas/pipeline.py" \
-            --config "${{ inputs.use_json_config_override && inputs.config_file || '' }}" \
-            --environment test --scope common --phase apply --format github
-
-      - name: Report final pipeline job result (offline)
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          AIFACTORY_REPORT_JOB_STATUS: ${{ job.status }}
-          AIFACTORY_REPORT_DIR: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-stage
-        run: |
-          helper="azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/write-pipeline-region-report.sh"
-          if [ -f "$helper" ]; then bash "$helper"; else
-            echo "WARNING: AI Factory region report helper is unavailable (checkout may have failed)."
-          fi
-
-      - name: Publish AI Factory region reports
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: aifactory-region-reports-common-stage-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-stage/*.json
-          if-no-files-found: warn
-          retention-days: 14
-
-  common-prod:
-    name: Prod Common
-    needs:
-      - common-dev
-      - common-stage
-    if: ${{ github.event.inputs.deploy_prod == 'true' && ((github.event.inputs.deploy_stage == 'true' && needs.common-stage.result == 'success') || (github.event.inputs.deploy_stage != 'true' && needs.common-dev.result == 'success')) }}
-    environment: ${{ fromJSON(vars.AIFACTORY_GITHUB_ENVIRONMENTS || '{"dev":"dev","stage":"stage","prod":"prod"}').prod }}
-    runs-on: ubuntu-latest
-    env:
-      AIFACTORY_REPORT_JOB: common-prod
-      AIFACTORY_CONFIG_JSON: ${{ inputs.use_json_config_override && secrets[inputs.config_secret] || '' }}
-      ENABLE_PERSONAS: ${{ vars.ENABLE_PERSONAS || '' }}
-      persona_access_mode: ${{ vars.PERSONA_ACCESS_MODE || 'legacy' }}
-      persona_access_manifest: ${{ vars.PERSONA_ACCESS_MANIFEST || '' }}
-      project_number_000: ${{ vars.PROJECT_NUMBER || '001' }}
-      projectPrefix: ${{ vars.PROJECT_PREFIX || 'esml-' }}
-      projectSuffix: ${{ vars.PROJECT_SUFFIX || '-rg' }}
-      dev_test_prod: prod
-      dev_test_prod_sub_id: "${{ vars.AZURE_SUBSCRIPTION_ID }}"
-      network_env: "${{ vars.PROD_NETWORK_ENV || vars.NETWORK_ENV || 'prod' }}"
-      cidr_range: "${{ vars.CIDR_RANGE }}"
-      admin_location: "${{ vars.AIFACTORY_LOCATION }}"
-      admin_locationSuffix: "${{ vars.AIFACTORY_LOCATION_SHORT }}"
-      admin_aifactoryPrefixRG: "${{ vars.AIFACTORY_PREFIX }}"
-      admin_aifactorySuffixRG: "${{ vars.AIFACTORY_SUFFIX }}"
-      admin_commonResourceSuffix: "${{ vars.ADMIN_COMMON_RESOURCE_SUFFIX || '-001' }}"
-      admin_prjResourceSuffix: "${{ vars.ADMIN_PRJ_RESOURCE_SUFFIX || '-001' }}"
-      admin_keyvaultSoftDeleteDays: "${{ vars.KEYVAULT_SOFT_DELETE }}"
-      admin_bicep_input_keyvault_subscription: "${{ secrets.AIFACTORY_SEEDING_KEYVAULT_SUBSCRIPTION_ID }}"
-      admin_bicep_kv_fw: "${{ vars.AIFACTORY_SEEDING_KEYVAULT_NAME }}"
-      admin_bicep_kv_fw_rg: "${{ vars.AIFACTORY_SEEDING_KEYVAULT_RG }}"
-      tenantId: "${{ secrets.TENANT_ID }}"
-      AZURE_CLIENT_ID: "${{ secrets.AZURE_CLIENT_ID }}"
-      technical_admins_bastion_IP_whitelist: "${{ secrets.PROJECT_MEMBERS_IP_ADDRESS != '-' && secrets.PROJECT_MEMBERS_IP_ADDRESS || '' }}"
-      technical_admins_ad_object_id: "${{ secrets.PROJECT_MEMBERS }}"
-      technical_admins_email: "${{ vars.PROJECT_MEMBERS_EMAILS }}"
-      useAdGroups: "${{ vars.USE_AD_GROUPS }}"
-      enableDefenderforAISubLevel: "${{ vars.ENABLE_DEFENDER_FOR_AI_SUB_LEVEL || 'false' }}"
-      enableDefenderforAIResourceLevel: "${{ vars.ENABLE_DEFENDER_FOR_AI_RESOURCE_LEVEL || 'false' }}"
-      tags: "${{ vars.TAGS }}"
-      runNetworkingVar: "${{ vars.RUN_JOB1_NETWORKING || 'true' }}"
-      BYO_subnets: "${{ vars.BYO_SUBNETS || 'false' }}"
-      vnetNameBase: "${{ vars.VNET_NAME_BASE || 'vnt-esmlcmn' }}"
-      vnetResourceGroupBase: "${{ vars.VNET_RESOURCE_GROUP_BASE || 'esml-common' }}"
-      common_subnet_name: "${{ vars.COMMON_SUBNET_NAME || vars.SUBNET_COMMON_BASE || 'snet-esml-cmn-001' }}"
-      common_vnet_cidr: "${{ vars.COMMON_VNET_CIDR }}"
-      common_subnet_cidr: "${{ vars.COMMON_SUBNET_CIDR }}"
-      common_subnet_scoring_cidr: "${{ vars.COMMON_SUBNET_SCORING_CIDR }}"
-      common_pbi_subnet_name: "${{ vars.COMMON_PBI_SUBNET_NAME }}"
-      common_pbi_subnet_cidr: "${{ vars.COMMON_PBI_SUBNET_CIDR }}"
-      common_bastion_subnet_name: "AzureBastionSubnet"
-      common_bastion_subnet_cidr: "${{ vars.COMMON_BASTION_SUBNET_CIDR }}"
-      vnetResourceGroup_param: "${{ vars.VNET_RESOURCE_GROUP_PARAM || '' }}"
-      vnetNameFull_param: "${{ vars.VNET_NAME_FULL_PARAM || '' }}"
-      commonResourceGroup_param: "${{ vars.COMMON_RESOURCE_GROUP_PARAM }}"
-      datalakeName_param: "${{ vars.DATALAKE_NAME_PARAM }}"
-      kvNameFromCOMMON_param: "${{ vars.KV_NAME_FROM_COMMON_PARAM }}"
-      useCommonACR_override: "${{ vars.USE_COMMON_ACR_OVERRIDE }}"
-      subnetCommon: "${{ vars.BYO_SUBNETS == 'true' && vars.SUBNET_COMMON || '' }}"
-      subnetCommonScoring: "${{ vars.BYO_SUBNETS == 'true' && vars.SUBNET_COMMON_SCORING || '' }}"
-      subnetCommonPowerbiGw: "${{ vars.BYO_SUBNETS == 'true' && vars.SUBNET_COMMON_POWERBI_GW || '' }}"
-      subnetProjGenAI: "${{ vars.SUBNET_PROJ_GENAI }}"
-      subnetProjAKS: "${{ vars.SUBNET_PROJ_AKS }}"
-      subnetProjACA: "${{ vars.SUBNET_PROJ_ACA }}"
-      subnetProjDatabricksPublic: "${{ vars.SUBNET_PROJ_DATABRICKS_PUBLIC }}"
-      subnetProjDatabricksPrivate: "${{ vars.SUBNET_PROJ_DATABRICKS_PRIVATE }}"
-      byoASEv3: "${{ vars.BYO_ASEV3 || 'false' }}"
-      byoAseFullResourceId: "${{ vars.BYO_ASE_FULL_RESOURCE_ID }}"
-      byoAseAppServicePlanResourceId: "${{ vars.BYO_ASE_APP_SERVICE_PLAN_RESOURCE_ID }}"
-      addBastionHost: "${{ vars.ADD_BASTION_HOST }}"
-      enableAdminVM: "${{ vars.ENABLE_ADMIN_VM }}"
-      adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
-      enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
-      enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
-      centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
-      privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
-      privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
-      databricksOID: "${{ vars.DATABRICKS_OID }}"
-      cmk: "${{ vars.CMK || 'false' }}"
-      cmkKeyName: "${{ vars.CMK_KEY_NAME || 'esml-cmk-key' }}"
-      cmkKeyVersion: "${{ vars.CMK_KEY_VERSION }}"
-      inputCommonSPIDKey: "${{ vars.INPUT_COMMON_SPID_KEY }}"
-      inputCommonSPSecretKey: "${{ vars.INPUT_COMMON_SP_SECRET_KEY }}"
-      commonServicePrincipleOIDKey: "${{ vars.COMMON_SERVICE_PRINCIPLE_OID_KEY }}"
-      enableDatafactoryCommon: "${{ vars.ENABLE_DATAFACTORY_COMMON || 'false' }}"
-      acr_adminUserEnabled: "${{ vars.ACR_ADMIN_USER_ENABLED }}"
-      acr_dedicated: "${{ vars.ACR_DEDICATED }}"
-      acr_SKU: "${{ vars.ACR_SKU || 'Premium' }}"
-      enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
-      admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
-      commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
-      lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
-      adminUsername: "${{ vars.ADMIN_USERNAME }}"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: Materialize protected JSON configuration
-        if: ${{ inputs.use_json_config_override && inputs.config_file != '' && env.AIFACTORY_CONFIG_JSON != '' }}
-        shell: bash
-        env:
-          CONFIG_FILE: ${{ inputs.config_file }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$CONFIG_FILE")"
-          printf '%s' "$AIFACTORY_CONFIG_JSON" > "$CONFIG_FILE"
-
-      - name: Validate reviewed common target
-        if: ${{ inputs.deployment_id != '' || inputs.config_hash != '' || inputs.config_file == 'aifactory/.reviewed-common-config.json' }}
-        shell: bash
-        env:
-          TARGET_ENVIRONMENT: prod
-          SCALE_SET_SUFFIX: ${{ inputs.scale_set_suffix }}
-          CONFIG_HASH: ${{ inputs.config_hash }}
-          CONFIG_FILE: ${{ inputs.config_file }}
-          CONFIG_SECRET: ${{ inputs.config_secret }}
-          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
-          USE_JSON_CONFIG_OVERRIDE: ${{ inputs.use_json_config_override }}
-          EXPECTED_SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          EXPECTED_TENANT: ${{ secrets.TENANT_ID }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, re, uuid
-          from pathlib import Path
-          if os.environ["USE_JSON_CONFIG_OVERRIDE"] != "true":
-              raise SystemExit("Reviewed common deployments require use_json_config_override")
-          if not all(os.environ[key] for key in ("DEPLOYMENT_ID", "SCALE_SET_SUFFIX", "CONFIG_HASH", "CONFIG_FILE", "CONFIG_SECRET")):
-              raise SystemExit("Reviewed common deployments require deployment_id, scale_set_suffix, config_hash, config_file and config_secret")
-          try:
-              uuid.UUID(os.environ["DEPLOYMENT_ID"])
-          except ValueError:
-              raise SystemExit("Reviewed common deployments require a UUID deployment_id")
-          path = Path(os.environ["CONFIG_FILE"])
-          if path.as_posix() != "aifactory/.reviewed-common-config.json":
-              raise SystemExit("Reviewed common configuration path mismatch")
-          raw = path.read_bytes()
-          protected = os.environ.get("AIFACTORY_CONFIG_JSON", "")
-          if not protected:
-              raise SystemExit("Reviewed common deployment requires its run-specific configuration secret")
-          if raw != protected.encode("utf-8"):
-              raise SystemExit("Reviewed configuration file differs from the run-specific secret")
-          if hashlib.sha256(raw).hexdigest() != os.environ["CONFIG_HASH"]:
-              raise SystemExit("Reviewed common deployment configuration hash mismatch")
-          payload = json.loads(raw)
-          target = os.environ["TARGET_ENVIRONMENT"]
-          values = payload["dev" if target == "dev" else "stage_prod"]
-          suffix = str(values.get("admin_aifactorySuffixRG", "")).removeprefix("-").zfill(3)
-          if suffix != os.environ["SCALE_SET_SUFFIX"].removeprefix("-").zfill(3):
-              raise SystemExit("Reviewed common deployment scale set mismatch")
-          guid = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
-          subscription = values.get({"dev": "dev_sub_id", "stage": "test_sub_id", "prod": "prod_sub_id"}[target], "")
-          if not re.fullmatch(guid, str(subscription)) or not re.fullmatch(guid, str(values.get("tenantId", ""))):
-              raise SystemExit("Exact target subscription and tenant required; Dev fallback forbidden")
-          if str(subscription).lower() != os.environ["EXPECTED_SUBSCRIPTION"].lower() or str(values["tenantId"]).lower() != os.environ["EXPECTED_TENANT"].lower():
-              raise SystemExit("GitHub environment subscription/tenant does not match the reviewed target")
-          PY
-
-      - name: Resolve JSON OpenID Connect identity
-        id: json_identity
-        if: ${{ inputs.use_json_config_override }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-json-config-overrides.py" \
-            --file "${{ inputs.config_file }}" \
-            --environment prod \
-            --format github \
-            --github-workflow "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/copy_to_local_settings/github-actions/infra-common.yml" \
-            --github-identity-output
-
-      - name: Azure login with OpenID Connect (OIDC)
-        if: ${{ inputs.use_json_config_override }}
-        uses: azure/login@v2
-        with:
-          client-id: ${{ steps.json_identity.outputs.azure_client_id }}
-          tenant-id: ${{ steps.json_identity.outputs.azure_tenant_id }}
-          subscription-id: ${{ steps.json_identity.outputs.azure_subscription_id }}
-
-      - name: Azure login with OpenID Connect (OIDC)
-        if: ${{ !inputs.use_json_config_override && env.AZURE_CLIENT_ID != '' }}
-        uses: azure/login@v2
-        with:
-          client-id: ${{ env.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Azure Login with service-principal credentials
-        if: ${{ !inputs.use_json_config_override && env.AZURE_CLIENT_ID == '' }}
-        uses: azure/login@v2
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
-      # ---------------------------------------------------------------------
-      # PREFLIGHT (early, fail-fast): validate region support, resource-provider
-      # registration and policy assignments for the common subscription BEFORE
-      # any common resource is deployed. A non-zero exit aborts (::error::).
-      # Set repo var PREFLIGHT_SKIP=true to bypass.
-      # ---------------------------------------------------------------------
-      - name: Persona access preflight (mandatory)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/personas/pipeline.py" \
-            --config "${{ inputs.use_json_config_override && inputs.config_file || '' }}" \
-            --environment prod --scope common --phase preflight --format github
-
-      - name: Preflight quota & policy checks
-        if: ${{ vars.PREFLIGHT_SKIP != 'true' }}
-        shell: bash
-        env:
-          PREFLIGHT_SKIP: ${{ vars.PREFLIGHT_SKIP || 'false' }}
-          PREFLIGHT_REPORT_DIR: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-prod
-          admin_aiSearchTier: ${{ vars.ADMIN_AISEARCH_TIER || 'basic' }}
-          enableAISearch: ${{ vars.ENABLE_AI_SEARCH || 'true' }}
-          enableAIFoundry: ${{ vars.ENABLE_AI_FOUNDRY || 'true' }}
-          enableCosmosDB: ${{ vars.ENABLE_COSMOS_DB || 'false' }}
-          enableElasticsearch: ${{ vars.ENABLE_ELASTICSEARCH || 'false' }}
+          admin_aiSearchTier: ${{ env.admin_aiSearchTier || vars.ADMIN_AISEARCH_TIER || 'basic' }}
+          enableAISearch: ${{ env.enableAISearch || vars.ENABLE_AI_SEARCH || 'true' }}
+          enableAIFoundry: ${{ env.enableAIFoundry || vars.ENABLE_AI_FOUNDRY || 'true' }}
+          enableCosmosDB: ${{ env.enableCosmosDB || vars.ENABLE_COSMOS_DB || 'false' }}
+          enableElasticsearch: ${{ env.enableElasticsearch || vars.ENABLE_ELASTICSEARCH || 'false' }}
           # Key Vault principal gate: databricksOID must be a GUID when Databricks is enabled.
           enableDatabricks: ${{ env.enableDatabricks || vars.ENABLE_DATABRICKS || 'false' }}
         run: |
@@ -1414,8 +943,500 @@ jobs:
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
+            --parameters access_hub_mode="${{ env.access_hub_mode }}" \
+            --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
             --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
             --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+            --parameters own_hub_vnet_id="${{ env.own_hub_vnet_id }}" \
+            --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
+            --parameters tenantId="${{ env.tenantId }}" \
+            --parameters databricksOID="${{ env.databricksOID }}" \
+            --parameters enableAdminVM="${{ env.enableAdminVM }}" \
+            --parameters adminVMSize="${{ env.adminVMSize }}" \
+            --parameters adminVmExists="$adminVmExists" \
+            --parameters enableEncryptionAtHost="${{ env.enableEncryptionAtHost }}" \
+            --parameters enableVmBackup="${{ env.enableVmBackup }}" \
+            --parameters vnetResourceGroup_param="${{ env.vnetResourceGroup_param }}" \
+            --parameters vnetNameFull_param="${{ env.vnetNameFull_param }}" \
+            --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
+            --parameters datalakeName_param="${{ env.datalakeName_param }}" \
+            --parameters kvNameFromCOMMON_param="${{ env.kvNameFromCOMMON_param }}" \
+            --parameters useCommonACR="${{ env.useCommonACR_override }}" \
+            --parameters subnetCommon="${{ env.subnetCommon }}" \
+            --parameters subnetCommonScoring="${{ env.subnetCommonScoring }}" \
+            --parameters subnetCommonPowerbiGw="${{ env.subnetCommonPowerbiGw }}" \
+            --parameters subnetProjGenAI="${{ env.subnetProjGenAI }}" \
+            --parameters subnetProjAKS="${{ env.subnetProjAKS }}" \
+            --parameters subnetProjACA="${{ env.subnetProjACA }}" \
+            --parameters subnetProjDatabricksPublic="${{ env.subnetProjDatabricksPublic }}" \
+            --parameters subnetProjDatabricksPrivate="${{ env.subnetProjDatabricksPrivate }}" \
+            --parameters byoASEv3="${{ env.byoASEv3 }}" \
+            --parameters byoAseFullResourceId="${{ env.byoAseFullResourceId }}" \
+            --parameters byoAseAppServicePlanResourceId="${{ env.byoAseAppServicePlanResourceId }}" \
+            --parameters inputKeyvault="${{ env.admin_bicep_kv_fw }}" \
+            --parameters inputKeyvaultSubscription="${{ env.admin_bicep_input_keyvault_subscription }}" \
+            --parameters inputKeyvaultResourcegroup="${{ env.admin_bicep_kv_fw_rg }}" \
+            --parameters cmk="${{ env.cmk }}" \
+            --parameters cmkKeyName="${{ env.cmkKeyName }}" \
+            --parameters inputCommonSPIDKey="${{ env.inputCommonSPIDKey }}" \
+            --parameters inputCommonSPSecretKey="${{ env.inputCommonSPSecretKey }}" \
+            --parameters commonServicePrincipleOIDKey="${{ env.commonServicePrincipleOIDKey }}" \
+            --parameters env="${{ env.dev_test_prod }}" \
+            --parameters technicalAdminsObjectID="${{ env.technical_admins_ad_object_id }}" \
+            --parameters technicalAdminsEmail="${{ env.technical_admins_email }}" \
+            --parameters keyvaultSoftDeleteDays="${{ env.admin_keyvaultSoftDeleteDays }}" \
+            --parameters BYO_subnets="${{ env.BYO_subnets }}" \
+            --parameters acr_adminUserEnabled="${{ env.acr_adminUserEnabled }}" \
+            --parameters acr_dedicated="${{ env.acr_dedicated }}" \
+            --parameters containerRegistrySkuName="${{ env.acr_SKU }}" \
+            --parameters network_env="${{ env.network_env }}" \
+            --parameters enablePublicAccessWithPerimeter="${{ env.enablePublicAccessWithPerimeter }}" \
+            --parameters enableDatafactoryCommon="${{ env.enableDatafactoryCommon }}" \
+            --parameters commonResourceName="${{ env.vnetResourceGroupBase }}"
+
+      - name: Reconcile common persona access (mandatory)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/personas/pipeline.py" \
+            --config "${{ inputs.use_json_config_override && inputs.config_file || '' }}" \
+            --environment test --scope common --phase apply --format github
+
+      - name: Report final pipeline job result (offline)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          AIFACTORY_REPORT_JOB_STATUS: ${{ job.status }}
+          AIFACTORY_REPORT_DIR: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-stage
+        run: |
+          helper="azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/write-pipeline-region-report.sh"
+          if [ -f "$helper" ]; then bash "$helper"; else
+            echo "WARNING: AI Factory region report helper is unavailable (checkout may have failed)."
+          fi
+
+      - name: Publish AI Factory region reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: aifactory-region-reports-common-stage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-stage/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  common-prod:
+    name: Prod Common
+    needs:
+      - common-dev
+      - common-stage
+    # Prod runs after the requested earlier stages succeeded, or alone when neither Dev nor Stage was requested.
+    if: ${{ always() && github.event.inputs.deploy_prod == 'true' && ((github.event.inputs.deploy_stage == 'true' && needs.common-stage.result == 'success') || (github.event.inputs.deploy_stage != 'true' && (needs.common-dev.result == 'success' || (github.event.inputs.deploy_dev != 'true' && needs.common-dev.result == 'skipped')))) }}
+    environment: ${{ fromJSON(vars.AIFACTORY_GITHUB_ENVIRONMENTS || '{"dev":"dev","stage":"stage","prod":"prod"}').prod }}
+    runs-on: ubuntu-latest
+    env:
+      AIFACTORY_REPORT_JOB: common-prod
+      AIFACTORY_CONFIG_JSON: ${{ inputs.use_json_config_override && secrets[inputs.config_secret] || '' }}
+      ENABLE_PERSONAS: ${{ vars.ENABLE_PERSONAS || '' }}
+      persona_access_mode: ${{ vars.PERSONA_ACCESS_MODE || 'legacy' }}
+      persona_access_manifest: ${{ vars.PERSONA_ACCESS_MANIFEST || '' }}
+      project_number_000: ${{ vars.PROJECT_NUMBER || '001' }}
+      projectPrefix: ${{ vars.PROJECT_PREFIX || 'esml-' }}
+      projectSuffix: ${{ vars.PROJECT_SUFFIX || '-rg' }}
+      dev_test_prod: prod
+      dev_test_prod_sub_id: "${{ vars.AZURE_SUBSCRIPTION_ID }}"
+      network_env: "${{ vars.PROD_NETWORK_ENV || vars.NETWORK_ENV || 'prod' }}"
+      cidr_range: "${{ vars.CIDR_RANGE }}"
+      admin_location: "${{ vars.AIFACTORY_LOCATION }}"
+      admin_locationSuffix: "${{ vars.AIFACTORY_LOCATION_SHORT }}"
+      admin_aifactoryPrefixRG: "${{ vars.AIFACTORY_PREFIX }}"
+      admin_aifactorySuffixRG: "${{ vars.AIFACTORY_SUFFIX }}"
+      admin_commonResourceSuffix: "${{ vars.ADMIN_COMMON_RESOURCE_SUFFIX || '-001' }}"
+      admin_prjResourceSuffix: "${{ vars.ADMIN_PRJ_RESOURCE_SUFFIX || '-001' }}"
+      admin_keyvaultSoftDeleteDays: "${{ vars.KEYVAULT_SOFT_DELETE }}"
+      admin_bicep_input_keyvault_subscription: "${{ secrets.AIFACTORY_SEEDING_KEYVAULT_SUBSCRIPTION_ID }}"
+      admin_bicep_kv_fw: "${{ vars.AIFACTORY_SEEDING_KEYVAULT_NAME }}"
+      admin_bicep_kv_fw_rg: "${{ vars.AIFACTORY_SEEDING_KEYVAULT_RG }}"
+      tenantId: "${{ secrets.TENANT_ID }}"
+      AZURE_CLIENT_ID: "${{ secrets.AZURE_CLIENT_ID }}"
+      technical_admins_bastion_IP_whitelist: "${{ secrets.PROJECT_MEMBERS_IP_ADDRESS != '-' && secrets.PROJECT_MEMBERS_IP_ADDRESS || '' }}"
+      technical_admins_ad_object_id: "${{ secrets.PROJECT_MEMBERS }}"
+      technical_admins_email: "${{ vars.PROJECT_MEMBERS_EMAILS }}"
+      useAdGroups: "${{ vars.USE_AD_GROUPS }}"
+      enableDefenderforAISubLevel: "${{ vars.ENABLE_DEFENDER_FOR_AI_SUB_LEVEL || 'false' }}"
+      enableDefenderforAIResourceLevel: "${{ vars.ENABLE_DEFENDER_FOR_AI_RESOURCE_LEVEL || 'false' }}"
+      tags: "${{ vars.TAGS }}"
+      runNetworkingVar: "${{ vars.RUN_JOB1_NETWORKING || 'true' }}"
+      BYO_subnets: "${{ vars.BYO_SUBNETS || 'false' }}"
+      vnetNameBase: "${{ vars.VNET_NAME_BASE || 'vnt-esmlcmn' }}"
+      vnetResourceGroupBase: "${{ vars.VNET_RESOURCE_GROUP_BASE || 'esml-common' }}"
+      common_subnet_name: "${{ vars.COMMON_SUBNET_NAME || vars.SUBNET_COMMON_BASE || 'snet-esml-cmn-001' }}"
+      common_vnet_cidr: "${{ vars.COMMON_VNET_CIDR }}"
+      common_subnet_cidr: "${{ vars.COMMON_SUBNET_CIDR }}"
+      common_subnet_scoring_cidr: "${{ vars.COMMON_SUBNET_SCORING_CIDR }}"
+      common_pbi_subnet_name: "${{ vars.COMMON_PBI_SUBNET_NAME }}"
+      common_pbi_subnet_cidr: "${{ vars.COMMON_PBI_SUBNET_CIDR }}"
+      common_bastion_subnet_name: "AzureBastionSubnet"
+      common_bastion_subnet_cidr: "${{ vars.COMMON_BASTION_SUBNET_CIDR }}"
+      vnetResourceGroup_param: "${{ vars.VNET_RESOURCE_GROUP_PARAM || '' }}"
+      vnetNameFull_param: "${{ vars.VNET_NAME_FULL_PARAM || '' }}"
+      commonResourceGroup_param: "${{ vars.COMMON_RESOURCE_GROUP_PARAM }}"
+      datalakeName_param: "${{ vars.DATALAKE_NAME_PARAM }}"
+      kvNameFromCOMMON_param: "${{ vars.KV_NAME_FROM_COMMON_PARAM }}"
+      useCommonACR_override: "${{ vars.USE_COMMON_ACR_OVERRIDE }}"
+      subnetCommon: "${{ vars.BYO_SUBNETS == 'true' && vars.SUBNET_COMMON || '' }}"
+      subnetCommonScoring: "${{ vars.BYO_SUBNETS == 'true' && vars.SUBNET_COMMON_SCORING || '' }}"
+      subnetCommonPowerbiGw: "${{ vars.BYO_SUBNETS == 'true' && vars.SUBNET_COMMON_POWERBI_GW || '' }}"
+      subnetProjGenAI: "${{ vars.SUBNET_PROJ_GENAI }}"
+      subnetProjAKS: "${{ vars.SUBNET_PROJ_AKS }}"
+      subnetProjACA: "${{ vars.SUBNET_PROJ_ACA }}"
+      subnetProjDatabricksPublic: "${{ vars.SUBNET_PROJ_DATABRICKS_PUBLIC }}"
+      subnetProjDatabricksPrivate: "${{ vars.SUBNET_PROJ_DATABRICKS_PRIVATE }}"
+      byoASEv3: "${{ vars.BYO_ASEV3 || 'false' }}"
+      byoAseFullResourceId: "${{ vars.BYO_ASE_FULL_RESOURCE_ID }}"
+      byoAseAppServicePlanResourceId: "${{ vars.BYO_ASE_APP_SERVICE_PLAN_RESOURCE_ID }}"
+      addBastionHost: "${{ vars.ADD_BASTION_HOST }}"
+      enableAdminVM: "${{ vars.ENABLE_ADMIN_VM }}"
+      adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
+      enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
+      enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
+      centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
+      privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
+      privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
+      own_hub_vnet_id: "${{ vars.OWN_HUB_VNET_ID || '' }}"
+      own_hub_private_dns_resource_group_id: "${{ vars.OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID || '' }}"
+      databricksOID: "${{ vars.DATABRICKS_OID }}"
+      cmk: "${{ vars.CMK || 'false' }}"
+      cmkKeyName: "${{ vars.CMK_KEY_NAME || 'esml-cmk-key' }}"
+      cmkKeyVersion: "${{ vars.CMK_KEY_VERSION }}"
+      inputCommonSPIDKey: "${{ vars.INPUT_COMMON_SPID_KEY }}"
+      inputCommonSPSecretKey: "${{ vars.INPUT_COMMON_SP_SECRET_KEY }}"
+      commonServicePrincipleOIDKey: "${{ vars.COMMON_SERVICE_PRINCIPLE_OID_KEY }}"
+      enableDatafactoryCommon: "${{ vars.ENABLE_DATAFACTORY_COMMON || 'false' }}"
+      acr_adminUserEnabled: "${{ vars.ACR_ADMIN_USER_ENABLED }}"
+      acr_dedicated: "${{ vars.ACR_DEDICATED }}"
+      acr_SKU: "${{ vars.ACR_SKU || 'Premium' }}"
+      enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
+      admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
+      commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
+      lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
+      adminUsername: "${{ vars.ADMIN_USERNAME }}"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Materialize protected JSON configuration
+        if: ${{ inputs.use_json_config_override && inputs.config_file != '' && env.AIFACTORY_CONFIG_JSON != '' }}
+        shell: bash
+        env:
+          CONFIG_FILE: ${{ inputs.config_file }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$CONFIG_FILE")"
+          printf '%s' "$AIFACTORY_CONFIG_JSON" > "$CONFIG_FILE"
+
+      - name: Validate reviewed common target
+        if: ${{ inputs.deployment_id != '' || inputs.config_hash != '' || inputs.config_file == 'aifactory/.reviewed-common-config.json' }}
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: prod
+          SCALE_SET_SUFFIX: ${{ inputs.scale_set_suffix }}
+          CONFIG_HASH: ${{ inputs.config_hash }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          CONFIG_SECRET: ${{ inputs.config_secret }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          USE_JSON_CONFIG_OVERRIDE: ${{ inputs.use_json_config_override }}
+          EXPECTED_SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          EXPECTED_TENANT: ${{ secrets.TENANT_ID }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, uuid
+          from pathlib import Path
+          if os.environ["USE_JSON_CONFIG_OVERRIDE"] != "true":
+              raise SystemExit("Reviewed common deployments require use_json_config_override")
+          if not all(os.environ[key] for key in ("DEPLOYMENT_ID", "SCALE_SET_SUFFIX", "CONFIG_HASH", "CONFIG_FILE", "CONFIG_SECRET")):
+              raise SystemExit("Reviewed common deployments require deployment_id, scale_set_suffix, config_hash, config_file and config_secret")
+          try:
+              uuid.UUID(os.environ["DEPLOYMENT_ID"])
+          except ValueError:
+              raise SystemExit("Reviewed common deployments require a UUID deployment_id")
+          path = Path(os.environ["CONFIG_FILE"])
+          if path.as_posix() != "aifactory/.reviewed-common-config.json":
+              raise SystemExit("Reviewed common configuration path mismatch")
+          raw = path.read_bytes()
+          protected = os.environ.get("AIFACTORY_CONFIG_JSON", "")
+          if not protected:
+              raise SystemExit("Reviewed common deployment requires its run-specific configuration secret")
+          if raw != protected.encode("utf-8"):
+              raise SystemExit("Reviewed configuration file differs from the run-specific secret")
+          if hashlib.sha256(raw).hexdigest() != os.environ["CONFIG_HASH"]:
+              raise SystemExit("Reviewed common deployment configuration hash mismatch")
+          payload = json.loads(raw)
+          target = os.environ["TARGET_ENVIRONMENT"]
+          values = payload["dev" if target == "dev" else "stage_prod"]
+          suffix = str(values.get("admin_aifactorySuffixRG", "")).removeprefix("-").zfill(3)
+          if suffix != os.environ["SCALE_SET_SUFFIX"].removeprefix("-").zfill(3):
+              raise SystemExit("Reviewed common deployment scale set mismatch")
+          guid = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+          subscription = values.get({"dev": "dev_sub_id", "stage": "test_sub_id", "prod": "prod_sub_id"}[target], "")
+          if not re.fullmatch(guid, str(subscription)) or not re.fullmatch(guid, str(values.get("tenantId", ""))):
+              raise SystemExit("Exact target subscription and tenant required; Dev fallback forbidden")
+          if str(subscription).lower() != os.environ["EXPECTED_SUBSCRIPTION"].lower() or str(values["tenantId"]).lower() != os.environ["EXPECTED_TENANT"].lower():
+              raise SystemExit("GitHub environment subscription/tenant does not match the reviewed target")
+          PY
+
+      - name: Resolve JSON OpenID Connect identity
+        id: json_identity
+        if: ${{ inputs.use_json_config_override }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-json-config-overrides.py" \
+            --file "${{ inputs.config_file }}" \
+            --environment prod \
+            --format github \
+            --github-workflow "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/copy_to_local_settings/github-actions/infra-common.yml" \
+            --github-identity-output
+
+      - name: Azure login with OpenID Connect (OIDC)
+        if: ${{ inputs.use_json_config_override }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ steps.json_identity.outputs.azure_client_id }}
+          tenant-id: ${{ steps.json_identity.outputs.azure_tenant_id }}
+          subscription-id: ${{ steps.json_identity.outputs.azure_subscription_id }}
+
+      - name: Azure login with OpenID Connect (OIDC)
+        if: ${{ !inputs.use_json_config_override && env.AZURE_CLIENT_ID != '' }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Azure Login with service-principal credentials
+        if: ${{ !inputs.use_json_config_override && env.AZURE_CLIENT_ID == '' }}
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      # ---------------------------------------------------------------------
+      # PREFLIGHT (early, fail-fast): validate region support, resource-provider
+      # registration and policy assignments for the common subscription BEFORE
+      # any common resource is deployed. A non-zero exit aborts (::error::).
+      # Set repo var PREFLIGHT_SKIP=true to bypass.
+      # ---------------------------------------------------------------------
+      - name: Persona access preflight (mandatory)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/personas/pipeline.py" \
+            --config "${{ inputs.use_json_config_override && inputs.config_file || '' }}" \
+            --environment prod --scope common --phase preflight --format github
+
+      - name: Preflight quota & policy checks
+        if: ${{ vars.PREFLIGHT_SKIP != 'true' }}
+        shell: bash
+        env:
+          PREFLIGHT_SKIP: ${{ vars.PREFLIGHT_SKIP || 'false' }}
+          PREFLIGHT_REPORT_DIR: ${{ runner.temp }}/aifactory-region-reports/${{ github.run_id }}-${{ github.run_attempt }}/common-prod
+          admin_aiSearchTier: ${{ env.admin_aiSearchTier || vars.ADMIN_AISEARCH_TIER || 'basic' }}
+          enableAISearch: ${{ env.enableAISearch || vars.ENABLE_AI_SEARCH || 'true' }}
+          enableAIFoundry: ${{ env.enableAIFoundry || vars.ENABLE_AI_FOUNDRY || 'true' }}
+          enableCosmosDB: ${{ env.enableCosmosDB || vars.ENABLE_COSMOS_DB || 'false' }}
+          enableElasticsearch: ${{ env.enableElasticsearch || vars.ENABLE_ELASTICSEARCH || 'false' }}
+          # Key Vault principal gate: databricksOID must be a GUID when Databricks is enabled.
+          enableDatabricks: ${{ env.enableDatabricks || vars.ENABLE_DATABRICKS || 'false' }}
+        run: |
+          set -uo pipefail
+          PF="azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/preflight.sh"
+          chmod +x "$PF" 2>/dev/null || true
+          STRICT_FLAG=""
+          if [ "${{ vars.PREFLIGHT_STRICT || 'false' }}" = "true" ]; then STRICT_FLAG="--strict"; fi
+          bash "$PF" $STRICT_FLAG --scope common \
+            --environment "${{ env.dev_test_prod }}" \
+            --subscription "${{ env.dev_test_prod_sub_id }}" \
+            --location "${{ env.admin_location }}"
+
+      - name: Validate required configuration
+        shell: pwsh
+        run: |
+          $required = @(
+            'dev_test_prod',
+            'dev_test_prod_sub_id',
+            'admin_location',
+            'admin_locationSuffix',
+            'admin_aifactoryPrefixRG',
+            'admin_aifactorySuffixRG',
+            'admin_bicep_input_keyvault_subscription',
+            'admin_bicep_kv_fw',
+            'admin_bicep_kv_fw_rg',
+            'tenantId'
+          )
+          $placeholders = @('<todo>', '<todo_id>', 'TODO', 'todo', '-')
+          $errors = @()
+          foreach ($key in $required) {
+            $raw = (Get-Item "Env:$key" -ErrorAction SilentlyContinue).Value
+            $val = if ($null -ne $raw) { $raw.ToString().Trim() } else { '' }
+            if ([string]::IsNullOrWhiteSpace($val)) { $errors += "$key is required"; continue }
+            if ($placeholders -contains $val) { $errors += "$key still has placeholder value '$val'" }
+          }
+          if ($Env:BYO_subnets -eq 'true') {
+            foreach ($k in @('vnetResourceGroup_param', 'vnetNameFull_param')) {
+              $v = (Get-Item "Env:$k" -ErrorAction SilentlyContinue).Value
+              if (-not $v) { $errors += "$k is required when BYO_subnets=true" }
+            }
+          }
+          if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
+
+      - name: Initialize derived variables
+        shell: pwsh
+        run: |
+          $envName = '${{ env.dev_test_prod }}'
+          switch ($envName) {
+            'dev'  { $net = '${{ vars.DEV_NETWORK_ENV }}' }
+            'test' { $net = '${{ vars.STAGE_NETWORK_ENV }}' }
+            'prod' { $net = '${{ vars.PROD_NETWORK_ENV }}' }
+            default { $net = '' }
+          }
+          if (-not $net) { $net = '${{ vars.NETWORK_ENV }}' }
+          if (-not $net) { $net = $envName }
+          "network_env=$net" | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: 01_az_bicep_common_rg
+        shell: bash
+        run: |
+          set -euo pipefail
+          az deployment sub create \
+            --name "esml-cmn-${{ env.dev_test_prod }}${{ env.admin_locationSuffix }}${{ env.admin_aifactorySuffixRG }}-DeplRG" \
+            --subscription "${{ env.dev_test_prod_sub_id }}" \
+            --location "${{ env.admin_location }}" \
+            --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/11-rgCommon.bicep" \
+            --parameters enableAdminVM="${{ env.enableAdminVM }}" \
+            --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
+            --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
+            --parameters esmlCommonOverride="${{ env.vnetResourceGroupBase }}" \
+            --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
+            --parameters locationSuffix="${{ env.admin_locationSuffix }}" \
+            --parameters location="${{ env.admin_location }}" \
+            --parameters tags='${{ env.tags }}' \
+            --parameters inputKeyvault="${{ env.admin_bicep_kv_fw }}" \
+            --parameters inputKeyvaultSubscription="${{ env.admin_bicep_input_keyvault_subscription }}" \
+            --parameters inputKeyvaultResourcegroup="${{ env.admin_bicep_kv_fw_rg }}" \
+            --parameters cmk="${{ env.cmk }}" \
+            --parameters cmkKeyName="${{ env.cmkKeyName }}" \
+            --parameters commonResourceSuffix="${{ env.admin_commonResourceSuffix }}" \
+            --parameters env="${{ env.dev_test_prod }}" \
+            --parameters technicalAdminsObjectID="${{ env.technical_admins_ad_object_id }}" \
+            --parameters useAdGroups="${{ env.useAdGroups }}" \
+            --parameters enableDefenderforAISubLevel="${{ env.enableDefenderforAISubLevel }}" \
+            --parameters enableDefenderforAIResourceLevel="${{ env.enableDefenderforAIResourceLevel }}" \
+            --parameters technicalAdminsEmail="${{ env.technical_admins_email }}"
+
+      - name: Debug networking inputs (before 02)
+        shell: pwsh
+        run: |
+          $keys = @(
+            'dev_test_prod','dev_test_prod_sub_id','admin_location','admin_locationSuffix','admin_commonResourceSuffix',
+            'vnetNameBase','vnetResourceGroupBase','common_subnet_name','common_vnet_cidr','common_subnet_cidr','common_subnet_scoring_cidr',
+            'common_pbi_subnet_name','common_pbi_subnet_cidr','common_bastion_subnet_cidr',
+            'vnetResourceGroup_param','vnetNameFull_param','commonResourceGroup_param','datalakeName_param','kvNameFromCOMMON_param',
+            'useCommonACR_override','subnetCommon','subnetCommonScoring','subnetCommonPowerbiGw',
+            'subnetProjGenAI','subnetProjAKS','subnetProjACA','subnetProjDatabricksPublic','subnetProjDatabricksPrivate',
+            'byoASEv3','byoAseFullResourceId','byoAseAppServicePlanResourceId',
+            'network_env','cidr_range','BYO_subnets','runNetworkingVar','technical_admins_bastion_IP_whitelist'
+          )
+          foreach ($k in $keys) {
+            $v = (Get-Item "Env:$k" -ErrorAction SilentlyContinue).Value
+            Write-Host "$k=$v"
+          }
+
+      - name: 02_az_bicep_private_networking
+        if: env.runNetworkingVar != 'false' && env.BYO_subnets != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          az deployment sub create \
+            --name "esml-cmn${{ env.dev_test_prod }}${{ env.admin_aifactorySuffixRG }}${{ env.admin_commonResourceSuffix }}${{ env.admin_locationSuffix }}Subnets" \
+            --subscription "${{ env.dev_test_prod_sub_id }}" \
+            --location "${{ env.admin_location }}" \
+            --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/12-networkCommon.bicep" \
+            --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
+            --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
+            --parameters locationSuffix="${{ env.admin_locationSuffix }}" \
+            --parameters location="${{ env.admin_location }}" \
+            --parameters tags='${{ env.tags }}' \
+            --parameters commonResourceSuffix="${{ env.admin_commonResourceSuffix }}" \
+            --parameters vnetNameBase="${{ env.vnetNameBase }}" \
+            --parameters commonResourceName="${{ env.vnetResourceGroupBase }}" \
+            --parameters common_subnet_name="${{ env.common_subnet_name }}" \
+            --parameters vnetResourceGroup_param="${{ env.vnetResourceGroup_param }}" \
+            --parameters vnetNameFull_param="${{ env.vnetNameFull_param }}" \
+            --parameters commonResourceGroup_param="${{ env.commonResourceGroup_param }}" \
+            --parameters datalakeName_param="${{ env.datalakeName_param }}" \
+            --parameters kvNameFromCOMMON_param="${{ env.kvNameFromCOMMON_param }}" \
+            --parameters useCommonACR="${{ env.useCommonACR_override }}" \
+            --parameters subnetCommon="${{ env.subnetCommon }}" \
+            --parameters subnetCommonScoring="${{ env.subnetCommonScoring }}" \
+            --parameters subnetCommonPowerbiGw="${{ env.subnetCommonPowerbiGw }}" \
+            --parameters subnetProjGenAI="${{ env.subnetProjGenAI }}" \
+            --parameters subnetProjAKS="${{ env.subnetProjAKS }}" \
+            --parameters subnetProjACA="${{ env.subnetProjACA }}" \
+            --parameters subnetProjDatabricksPublic="${{ env.subnetProjDatabricksPublic }}" \
+            --parameters subnetProjDatabricksPrivate="${{ env.subnetProjDatabricksPrivate }}" \
+            --parameters byoASEv3="${{ env.byoASEv3 }}" \
+            --parameters byoAseFullResourceId="${{ env.byoAseFullResourceId }}" \
+            --parameters byoAseAppServicePlanResourceId="${{ env.byoAseAppServicePlanResourceId }}" \
+            --parameters common_vnet_cidr="${{ env.common_vnet_cidr }}" \
+            --parameters common_subnet_cidr="${{ env.common_subnet_cidr }}" \
+            --parameters common_subnet_scoring_cidr="${{ env.common_subnet_scoring_cidr }}" \
+            --parameters common_pbi_subnet_name="${{ env.common_pbi_subnet_name }}" \
+            --parameters common_pbi_subnet_cidr="${{ env.common_pbi_subnet_cidr }}" \
+            --parameters common_bastion_subnet_name="AzureBastionSubnet" \
+            --parameters common_bastion_subnet_cidr="${{ env.common_bastion_subnet_cidr }}" \
+            --parameters env="${{ env.dev_test_prod }}" \
+            --parameters network_env="${{ env.network_env }}" \
+            --parameters cidr_range="${{ env.cidr_range }}" \
+            --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}"
+
+      - name: 03_az_bicep_deploy_resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Defender baseline: Microsoft.Compute/EncryptionAtHost must be Registered before a VM or AKS create.
+          bash "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/ensure-encryption-at-host.sh" "${{ env.enableEncryptionAtHost }}" "${{ env.dev_test_prod_sub_id }}" "${{ env.enableAdminVM }}" || exit 1
+          # An existing admin VM is never PUT again (Gen1 DSVM cannot switch image in place): read-only detection.
+          adminVmExists="$(bash "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/admin-vm-exists.sh" "${{ env.enableAdminVM }}" "${{ env.dev_test_prod_sub_id }}" "${{ env.commonResourceGroup_param }}" "${{ env.admin_aifactoryPrefixRG }}" "${{ env.vnetResourceGroupBase }}" "${{ env.admin_locationSuffix }}" "${{ env.dev_test_prod }}" "${{ env.admin_aifactorySuffixRG }}" "${{ env.admin_commonResourceSuffix }}")"
+          az deployment sub create \
+            --name "esml-cmn-${{ env.dev_test_prod }}${{ env.admin_locationSuffix }}${{ env.admin_aifactorySuffixRG }}${{ env.admin_commonResourceSuffix }}-DeplRes" \
+            --subscription "${{ env.dev_test_prod_sub_id }}" \
+            --location "${{ env.admin_location }}" \
+            --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
+            --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
+            --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
+            --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
+            --parameters locationSuffix="${{ env.admin_locationSuffix }}" \
+            --parameters location="${{ env.admin_location }}" \
+            --parameters tags='${{ env.tags }}' \
+            --parameters commonResourceSuffix="${{ env.admin_commonResourceSuffix }}" \
+            --parameters vnetNameBase="${{ env.vnetNameBase }}" \
+            --parameters common_subnet_name="${{ env.common_subnet_name }}" \
+            --parameters resourceSuffix="${{ env.admin_prjResourceSuffix }}" \
+            --parameters commonLakeNamePrefixMax8chars="${{ env.commonLakeNamePrefixMax8chars }}" \
+            --parameters hybridBenefit="${{ env.admin_hybridBenefit }}" \
+            --parameters addBastionHost="${{ env.addBastionHost }}" \
+            --parameters lakeContainerName="${{ env.lakeContainerName }}" \
+            --parameters adminUsername="${{ env.adminUsername }}" \
+            --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
+            --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
+            --parameters access_hub_mode="${{ env.access_hub_mode }}" \
+            --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
+            --parameters privDnsSubscription_param="${{ env.privDnsSubscription_param }}" \
+            --parameters privDnsResourceGroup_param="${{ env.privDnsResourceGroup_param }}" \
+            --parameters own_hub_vnet_id="${{ env.own_hub_vnet_id }}" \
+            --parameters own_hub_private_dns_resource_group_id="${{ env.own_hub_private_dns_resource_group_id }}" \
             --parameters tenantId="${{ env.tenantId }}" \
             --parameters databricksOID="${{ env.databricksOID }}" \
             --parameters enableAdminVM="${{ env.enableAdminVM }}" \

@@ -55,6 +55,41 @@ scenarios, so a delete never reaches another environment. The factory is needed 
 than one (`esaf.connect(factory=...)`). Pass an explicit `esaf.Session(folder, client, factory)` in concurrent
 consumers. `apply_project` remains an alias of `upsert_project`.
 
+### Export selected projects (read-only)
+
+```python
+from azurefactory import esaf
+
+# Reuse the connection above; no local configuration discovery or new credentials.
+package = esaf.export_allowed_projects("spider-001", ["001", "003"])
+package.save(package.file_name)  # explicit file path; refuses to overwrite an existing file
+
+# An explicit connection supports the same call without relying on the module default:
+# session = esaf.connect(folder=..., url=..., api_key=...)
+# package = session.export_allowed_projects("spider-001", ["001", "003"])
+```
+
+`export_allowed_projects(factory, project_numbers, *, session=None) -> EsafExportPackage`
+uses the preconfigured `azurefactory` folder on the API host. The factory is an explicit canonical catalog key
+or UUID, at most 128 characters, not a display name. Catalog keys match `[a-z][a-z0-9-]{1,79}`;
+the response always names the resolved catalog key. Select 1 to 200 unique three-digit ASCII strings from
+`"000"` to `"999"`; the API verifies that each project is already registered. Export does not apply
+new-project creation rules to existing projects. The immutable package exposes `file_name`, `zip_bytes`,
+`allowed_azurefactory_names`, `allowed_project_numbers` (tuples), and `contract_version`.
+`save(destination)` returns the saved `pathlib.Path`; the parent directory must already exist.
+Alternatively consume `zip_bytes` without writing a file.
+
+This makes one authenticated `POST /api/v1/esaf/export-allowed-projects` with
+`{"folder": ..., "factory": ..., "project_numbers": ["001", "003"]}`. Unlike lifecycle
+calls, there is **no approval, job, polling, deployment or local ZIP construction**. The API owns
+source validation, privacy filtering and packaging; unsupported APIs fail without a fallback.
+The SDK validates contract version 1, canonical base64, safe filenames/archive paths, matching
+project selection, archive integrity and limits (16 MiB ZIP, 64 MiB expanded; 24 MiB HTTP response).
+The returned archive must contain `azurefactory/register.json` and `azurefactory/project-lock.json`;
+the latter must exactly match `{"allowed-azurefactory-names": ["spider-001"],
+"allowed-project-numbers": ["001", "003"]}` for this example. This lock restricts local selection;
+it **does not grant Azure permissions**. The SDK neither extracts the archive nor reads local factory configs.
+
 Refusals raise the SDK errors with the server's problem details: `ConfigError` (unknown, ambiguous or invalid target),
 `BlockedError` (the server's review refused it, or another ESAF job holds the factory), `AuthError` and `FailureError`.
 An API without the ESAF routes raises `ConfigError`; no other route is tried.
@@ -442,7 +477,7 @@ Registered sources are 125+ or `main`; 124 is not a registered fallback.
 Omitting the version delegates to the current API's registered default; pass
 `--aifactory-version 125` or `--aifactory-version main` to select explicitly.
 Deployment remains a separate reviewed runtime operation. See the
-[end-to-end shell workflow](../../documentation/v2/20-29/24-end-2-end-setup.md#shell-first-new-registered-consumer-v125--main).
+[end-to-end shell workflow](../../documentation/v2/reference/maintainers/automation-and-review-flow.md#shell-first-setup-in-full).
 
 The modern raw Simple/Full creation launchers map `AIF_SETUP_HUB_ACCESS` into
 `config.setup_hub_access` for `/api/v1/creation/prepare`. With
@@ -592,9 +627,10 @@ azurefactory --timeout 180 preflight --request-json .\preflight-request.json --s
 azurefactory --timeout 180 bootstrap workflow prepare --preflight --request-json .\workflow-request.json
 ```
 
-Cloud checks can exceed 60 seconds, so both preflight forms default to a
-360-second request timeout; health, doctor and all other commands retain their
-60-second default. An explicit global `--timeout` **before the command**, even
+Cloud checks can exceed 90 seconds, so both preflight forms default to a
+540-second request timeout. Cost reports default to a 900-second and `esaf`
+scenario commands to an 1800-second request timeout; health, doctor and all other
+commands keep their 90-second default. An explicit global `--timeout` **before the command**, even
 `--timeout 30`, always takes precedence. Preflight never automatically retries.
 Timeout or Ctrl+C exits
 nonzero without implying readiness and does not create/approve a workflow.
@@ -749,7 +785,8 @@ azurefactory gateway show apim-spider-sdc-dev-001 # last refreshed menu and inve
 The SDK equivalents are `gateway_instances()`, `gateway_snapshot(id)` and
 `gateway_refresh(id)`.
 
-### AI Factory Agent live voice options (project001 Dev)
+<a id="ai-factory-agent-live-voice-options-project001-dev"></a>
+### AI Factory Agent live voice options (any project, Dev)
 
 `config review` and `config save` also accept dedicated options for the opt-in live
 voice of the AI Factory Agent chat (Azure Voice Live speech with the pulsing voice
@@ -768,6 +805,8 @@ is merged with `--changes-json`, and a disagreeing value in that file is a
 | `--aifactory-agent-voice-languages` | `aifactoryAgentVoiceLanguages` | comma-separated BCP-47 input languages such as `sv-SE,en-US`, or empty (`en-US`) |
 | `--aifactory-agent-config-file` | `aifactoryAgentConfigFile` | your agent configuration JSON relative to the repository root, or empty |
 | `--aifactory-agent-model-deployment` | `aifactoryAgentModelDeployment` | the agent's own Foundry model deployment, or empty (`modelGPTXName`) |
+| `--aifactory-agent-factory-id` | `aifactoryAgentFactoryId` | registered catalog factory id for chat usage events (`aifactory.chat`), or empty (no events) |
+| `--aifactory-agent-scale-set-id` | `aifactoryAgentScaleSetId` | registered catalog scale set id for chat usage events, set with the factory id, or empty |
 
 ```powershell
 azurefactory config review --folder C:\legacy\aifactory --project-number 001 `
@@ -777,7 +816,8 @@ azurefactory config review --folder C:\legacy\aifactory --project-number 001 `
 
 The fields must exist in the selected draft/schema (a wizard API version that
 includes the live voice settings). Saving never deploys: the project pipeline's late
-foundry-phase step `72-aifactory-agent-live-voice` acts on them for project001 Dev only. See
+foundry-phase step `72-aifactory-agent-live-voice` acts on them for any project in Dev
+(project numbers 001-999; Stage and Prod runs skip the step). See
 [47-aifactory-agent-live-voice](../../usecase_code/40-agent-factory/47-aifactory-agent-live-voice/readme.md).
 
 ## Preview then confirm
@@ -1496,6 +1536,8 @@ azurefactory monitoring resource-group-costs --subscription $env:SUBSCRIPTION_ID
 azurefactory monitoring resource-group-costs --subscription $env:DEV_SUBSCRIPTION_ID `
   --subscription $env:PROD_SUBSCRIPTION_ID --month 2026-10 `
   --folder $env:FACTORY_FOLDER --refresh
+azurefactory monitoring resource-group-costs --subscription $env:SUBSCRIPTION_ID `
+  --rolling-days 30 --include-foundry-resources
 ```
 
 `--month` defaults to the API's current UTC calendar month. `--folder` supplies
@@ -1514,6 +1556,18 @@ supported: the service uses exact resource-group filters and marks unsupported,
 empty or inaccessible forecasts unavailable, never proportionally allocates them.
 Currency buckets remain separate. Data freshness includes retrieval time and
 Azure reporting delays; recent charges can arrive late or change.
+
+`--rolling-days DAYS` (1-90; SDK `rolling_days`) adds each resource group's
+**ActualCost** for the past DAYS days ending today UTC, beside the calendar
+month. `--include-foundry-resources` (SDK `include_foundry_resources`) adds the
+actual cost of each Foundry resource (`Microsoft.CognitiveServices/accounts`,
+with its projects) inside its resource group, month to date and, with
+`--rolling-days`, in that window. A Foundry resource the report does not list
+has no amount, which is not zero. Both are actual cost only: no forecast.
+Without these options the request and the report are unchanged. An API older
+than the two fields refuses them with HTTP 422; use neither option against it.
+The MAUI Agent & model map sends `rolling_days: 30` with
+`include_foundry_resources: true` for an agent's **COST**.
 
 Inventory is reconciled with billed groups, including deleted groups with charges.
 Managed groups attributed through service ownership contribute once to their

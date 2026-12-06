@@ -180,19 +180,22 @@ def test_status_requires_sign_in_and_reports_capabilities(app):
     assert body["embedded_voice_version"] == 0
 
 
-@pytest.mark.parametrize("mode,enabled", [("speech_shell", True), ("realtime", True), ("realtime", False)])
+@pytest.mark.parametrize("mode,enabled", [
+    ("speech_shell", True), ("realtime", True), ("realtime", False),
+    ("delegated", True), ("delegated", False),
+])
 def test_embedded_voice_requires_explicit_opt_in_and_native_backend(conversation, mode, enabled):
     app = build(make_settings(mode=mode, enabled=enabled,
-                              model="gpt-realtime-mini" if mode == "realtime" else "gpt-4.1-nano"),
+                              model="gpt-realtime-mini" if mode in {"realtime", "delegated"} else "gpt-4.1-nano"),
                 conversation, FakeGateway())
     with TestClient(app) as client:
         for query in ("host=esaif-maui", "host=esaif-maui&voice=off", "voice=off"):
             assert client.get("/?" + query).headers["permissions-policy"].startswith("microphone=()")
         policy = client.get("/?host=esaif-maui&voice=on").headers["permissions-policy"]
-        assert policy.startswith("microphone=(self)" if mode == "realtime" and enabled else "microphone=()")
+        assert policy.startswith("microphone=(self)" if mode in {"realtime", "delegated"} and enabled else "microphone=()")
         if enabled:
             status = client.get("/api/voice/status", headers={"Authorization": "Bearer " + GOOD}).json()
-            assert status["embedded_voice_version"] == (1 if mode == "realtime" else 0)
+            assert status["embedded_voice_version"] == (1 if mode in {"realtime", "delegated"} else 0)
 
 
 def test_language_selection_is_allowlisted_server_profile_and_text_auth_survives_voice_failure(conversation):
@@ -341,6 +344,50 @@ def test_a_governed_spoken_turn_uses_the_token_principal_the_hello_scope_and_the
     assert principal.object_id == OBJECT_ID
     spoken = app.state.voice_gateway.upstreams[0].of("response.create")[0]
     assert spoken["response"]["pre_generated_assistant_message"]["content"][0]["text"] == "Open the wizard."
+
+
+def test_each_spoken_question_emits_one_chat_event_in_the_voice_session_conversation(app, conversation):
+    from aifactory_agent.chat_events import ChatEvents
+
+    sink = []
+    current = app.state.settings
+    placement = {"factory_id": "0b6f1c9e-8d0a-4e8f-9d43-1f2a3b4c5d6e", "scale_set_id": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+                 "project_number": "001", "environment": "dev"}
+    placed = current.model_copy(update={
+        "telemetry": current.telemetry.model_copy(update=placement),
+        "azure": current.azure.model_copy(update={"application_insights_connection_string": "InstrumentationKey=x"}),
+    })
+    app.state.chat_events = ChatEvents.from_settings(placed, sink=sink.append)
+    with TestClient(app) as client, client.websocket_connect("/api/voice/ws") as socket:
+        socket.send_text(hello())
+        collect(socket, got("ready"))
+        socket.send_bytes(PCM)
+        collect(socket, lambda seen: states(seen)[-2:] == ["speaking", "listening"])
+        socket.send_text(json.dumps({"type": "end"}))
+        collect(socket, ended)
+    assert len(conversation.calls) == 1 and len(sink) == 1
+    event = sink[0]
+    assert event["kind"] == "question" and event["project"] == "001"
+    assert len(event["conversation_id"]) == 32 and int(event["conversation_id"], 16) >= 0
+    assert not {OBJECT_ID, OBJECT_ID.replace("-", ""), "How do I add a project?"} & set(event.values())
+
+
+def test_native_voice_questions_share_the_session_conversation():
+    from aifactory_agent.chat_events import ChatEvents
+    from test_conversation import caller, injected
+
+    settings = make_settings(mode="realtime", model="gpt-realtime-mini")
+    harness = injected(settings)
+    app = build(settings, harness.conversation, FakeGateway())
+    sink = []
+    app.state.chat_events = ChatEvents({"factory": "f", "scaleset": "s", "project": "001", "environment": "dev"},
+                                       sink=sink.append)
+    session = "0123456789abcdef0123456789abcdef"
+    prepare, _ = voice_routes._native_handlers(app, caller(settings), "project001-dev", "project", conversation_id=session)
+    anyio.run(prepare, "Explain setup")
+    anyio.run(prepare, "And the network?")
+    assert [event["conversation_id"] for event in sink] == [session, session]
+    assert sink[0]["question_id"] != sink[1]["question_id"]
 
 
 @pytest.mark.parametrize("refresh_status", ["blocked", "failed", "refreshing", "ready"])

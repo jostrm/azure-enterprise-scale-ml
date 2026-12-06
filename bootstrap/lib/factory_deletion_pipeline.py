@@ -5,10 +5,16 @@ and offline consumers use the same validation, identities, leases and receipts.
 """
 
 import copy
+import importlib.util
 import json
+from pathlib import Path
 import re
 import time
 from urllib.parse import quote, unquote, urlsplit
+
+_github_spec = importlib.util.spec_from_file_location("aifactory_github_host", Path(__file__).with_name("github_host.py"))
+github_host = importlib.util.module_from_spec(_github_spec)
+_github_spec.loader.exec_module(github_host)
 
 
 CONTRACT = "ordered-project-pipelines-v1"
@@ -98,11 +104,7 @@ def delete_condition(body):
 
 
 def manifest_bodies(bodies):
-    """The bodies a frozen manifest holds: a listed-only child's fingerprint body. Its body_hash is unchanged (the
-    fingerprint is idempotent) and a Log Analytics table drops its schema: aif-144 (2026-11-04 run5) froze 697 tables
-    into a 9.30 MB manifest against the protected worker's 8 MB."""
-    return {key: fl.fingerprint_body(body, fl.resource_type_from_id(key))
-            if fl.resource_type_from_id(key) in fl.LISTED_ONLY_CHILDREN else body for key, body in bodies.items()}
+    return fl.manifest_bodies(bodies)
 
 
 def platform_child(item):
@@ -113,6 +115,24 @@ def platform_child(item):
 # A private endpoint may outlive the service it connects to: deleting the service only disconnects it, and the
 # endpoint still leaves in the network phase (aif-138 2026-11-01: the common group's Key Vault, storage and ACR PEs).
 OUTLIVING_TYPES = {"microsoft.network/privateendpoints", "microsoft.network/privateendpoints/privatelinkserviceproxies"}
+
+
+ACCOUNT_CAPABILITY_HOST = "microsoft.cognitiveservices/accounts/capabilityhosts"
+PROJECT_CAPABILITY_HOST = "microsoft.cognitiveservices/accounts/projects/capabilityhosts"
+
+
+def account_capability_hosts(identifier, row, deleted):
+    """The account capability hosts a project capability host must leave before.
+
+    aif-156 (2026-12-05, video 11 Scenario 6, worker run 2816): ARM answered 400 UserError to the account capability
+    host's DELETE while the project's own capability host still existed. Both are phase 0 with no reviewed
+    dependency, so id order sent the account host (".../capabilityhosts/...") before the project's (".../projects/...").
+    """
+    if str(row.get("type", "")).lower() != PROJECT_CAPABILITY_HOST:
+        return set()
+    account = identifier.rsplit("/projects/", 1)[0]
+    return {key for key, value in deleted.items() if key.startswith(account + "/capabilityhosts/")
+            and str(value.get("type", "")).lower() == ACCOUNT_CAPABILITY_HOST}
 
 
 def ordered_resources(rows):
@@ -129,6 +149,7 @@ def ordered_resources(rows):
         dependencies = {value.lower() for value in row.get("depends_on", []) if value.lower() in deleted}
         dependencies.update(inherited.get(identifier, ()))
         dependencies.update(parent for parent in deleted if identifier.startswith(parent + "/"))
+        dependencies.update(account_capability_hosts(identifier, row, deleted))
         if str(row.get("type", "")).lower() in OUTLIVING_TYPES:
             dependencies = {value for value in dependencies if phase(deleted[value]) >= phase(row)}
         fl.require(all(phase(row) <= phase(deleted[value]) for value in dependencies),
@@ -307,24 +328,31 @@ def require_unique_hub_links(documents):
 
 def unlink_shared_hub(cloud, locks, document, receipt, persist, sleep=time.sleep):
     """Last step: remove the recorded hub-side links only once their spoke VNet is verifiably gone."""
+    _unlink_hub_links(cloud, locks, document, receipt, persist, document["deletion"]["hub_links"],
+                      "factory-delete-hub-link", sleep)
+
+
+def _unlink_hub_links(cloud, locks, document, receipt, persist, links, code, sleep):
+    """Delete each reviewed hub-side link whose spoke VNet this run verifiably deleted (shared by the shared hub and
+    the own hub); a link Azure already cleared counts as removed."""
     data = document["deletion"]
     removed = {value.lower() for value in receipt.setdefault("deleted_hub_links", [])}
     deleted = {value.lower() for value in receipt["deleted_resources"]}
     versions = {row["id"].lower(): row["api_version"] for row in data["resources"]}
-    for link in data["hub_links"]:
+    for link in links:
         if link["id"].lower() in removed:
             continue
         remote = link["remote_virtual_network_id"]
-        fl.require(remote in deleted, "factory-delete-hub-link-before-spoke")
+        fl.require(remote in deleted, code + "-before-spoke")
         locks.authorize(document)
         locks.assert_held()
         cloud.verify_identity()
         status, _, _ = cloud.arm("GET", remote, versions[remote], allowed=(200, 404))
-        fl.require(status == 404, "factory-delete-hub-link-spoke-present")
+        fl.require(status == 404, code + "-spoke-present")
         status, _, body = cloud.arm("GET", link["id"], link["api_version"], allowed=(200, 404))
         if status != 404:
             # Azure usually clears a deleted VNet's DNS links itself; a hub peering stays Disconnected.
-            fl.require(_remote(body) == remote, "factory-delete-hub-link-changed")
+            fl.require(_remote(body) == remote, code + "-changed")
             verify_link_permissions(cloud, [link])
             locks.authorize(document)
             receipt.update(mutation_started=True, pending_resource=link["id"])
@@ -338,6 +366,119 @@ def unlink_shared_hub(cloud, locks, document, receipt, persist, sleep=time.sleep
         persist()
     receipt["hub_unlink_complete"] = True
     persist()
+
+
+# An added scale set of a Standalone-with-own-hub factory joins the bootstrap scale set's hub (purple 75887c83, aif-154
+# 2026-11-08): its common VNet peers to the hub VNet and its private endpoints' zone groups name the hub group's zones.
+# Deleting only that scale set (ESAF Scenario 5) must neither treat those references as unknown dependencies nor leave
+# the hub side's peering to the deleted VNet behind. Only these (source kind -> referenced kind) pairs are attachments.
+OWN_HUB_CONTRACT = "own-hub-spoke-attachments-v1"
+ZONE_GROUP_TYPE = "microsoft.network/privateendpoints/privatednszonegroups"
+ZONE_TYPE = "microsoft.network/privatednszones"
+# Gateway transit (useRemoteGateways): Azure lists the hub's VPN gateway in the spoke peering's remoteGateways, in the
+# peering and in the VNet's embedded copy (aif-154 video 06 Scenario 5, 2026-11-09). The gateway stays with the hub.
+GATEWAY_TYPE = "microsoft.network/virtualnetworkgateways"
+OWN_HUB_ATTACHMENTS = {VNET_TYPE: {VNET_TYPE, GATEWAY_TYPE},
+                       VNET_TYPE + "/virtualnetworkpeerings": {VNET_TYPE, GATEWAY_TYPE},
+                       ZONE_GROUP_TYPE: {ZONE_TYPE}}
+
+
+def own_hub_group(body, target):
+    """Live proof that a group outside the deletion belongs to a sibling scale set of the same factory: its enrollment
+    tags name this factory and another scale set, and it is neither a project group nor marked shared."""
+    tags = (body or {}).get("tags") or {}
+    fl.require(isinstance(tags, dict), "malformed-project-ownership-tags")
+    tags = {str(key).lower(): str(value) for key, value in tags.items()}
+    scale = tags.get(fl.TAG_KEYS["scaleset_id"])
+    return (tags.get(fl.TAG_KEYS["factory_id"]) == target["factory_id"] and bool(scale)
+            and scale != target["scaleset_id"] and not tags.get(fl.TAG_KEYS["project_id"])
+            and not fl.project_resource_shared(body))
+
+
+def _own_hub_candidates(document, resources):
+    """Referenced id -> referencing ids, for every reference outside the deletion's lock scopes of an attachment kind."""
+    ids = {row["id"].lower() for row in resources}
+    external = {value.lower() for value in document["locks"]["scopes"] + document["locks"]["common_dependencies"]}
+    found = {}
+    for row in resources:
+        kinds = OWN_HUB_ATTACHMENTS.get(str(row.get("type", "")).lower(), ())
+        for value in row.get("depends_on", []):
+            key = value.lower()
+            if (key not in ids and fl.NESTED_ID.fullmatch(key) and fl.arm_scope(key) not in external
+                    and fl.resource_type_from_id(key) in kinds):
+                found.setdefault(key, set()).add(row["id"].lower())
+    return found
+
+
+def _spoke_vnets(resources):
+    return {row["id"].lower() for row in resources
+            if row.get("delete") is True and str(row.get("type", "")).lower() == VNET_TYPE}
+
+
+def freeze_own_hub(cloud, document, resources):
+    """The own-hub plan of a whole-group scale-set deletion, or None: proven sibling hub groups, the attachments the
+    deleted resources name there, and the hub-side peerings and links that target a deleted VNet. A reference into a
+    group no live tag proves stays out, so validation still refuses it (unknown-resource-dependency)."""
+    found = _own_hub_candidates(document, resources)
+    groups = []
+    for group in sorted({fl.arm_scope(key) for key in found}):
+        status, _, body = cloud.arm("GET", group, fl.RG_API, allowed=(200, 404))
+        if status == 200 and own_hub_group(body, document["target"]):
+            groups.append(group)
+    attachments = sorted(key for key in found if fl.arm_scope(key) in groups)
+    if not attachments:
+        return None
+    spokes = _spoke_vnets(resources)
+    live, _ = _hub_inventory(cloud, groups, "own-hub-inventory-incomplete")
+    links = sorted(({"id": row["id"].lower(), "type": row["type"], "api_version": row["api_version"],
+                     "remote_virtual_network_id": row["remote_virtual_network_id"]}
+                    for row in live if row["remote_virtual_network_id"] in spokes), key=lambda row: row["id"])
+    # Azure clears a deleted VNet's zone links itself; the hub peering stays (Disconnected) and must be deleted.
+    verify_link_permissions(cloud, [row for row in links if row["type"] == PEERING_TYPE])
+    return {"contract": OWN_HUB_CONTRACT, "resource_group_ids": groups, "attachments": attachments, "links": links}
+
+
+def validate_own_hub(document, resources):
+    """Pure check of a frozen own-hub plan; returns allows(source_type, reference) for the dependency check."""
+    hub = document["deletion"]["own_hub"]
+    scopes = {value.lower() for value in document["locks"]["scopes"] + document["locks"]["common_dependencies"]}
+    found, spokes = _own_hub_candidates(document, resources), _spoke_vnets(resources)
+    groups = hub.get("resource_group_ids") if isinstance(hub, dict) else None
+    attachments = hub.get("attachments") if isinstance(hub, dict) else None
+    links = hub.get("links") if isinstance(hub, dict) else None
+    fl.require(isinstance(hub, dict) and set(hub) == {"contract", "resource_group_ids", "attachments", "links"}
+               and hub["contract"] == OWN_HUB_CONTRACT and _sorted_ids(groups, fl.RG_ID)
+               and not any(_overlaps(group, scope) for group in groups for scope in scopes)
+               and _sorted_ids(attachments, fl.NESTED_ID) and set(attachments) <= set(found)
+               and {fl.arm_scope(value) for value in attachments} == set(groups)
+               and isinstance(links, list) and all(isinstance(row, dict) for row in links)
+               and [row.get("id") for row in links] == _sorted_unique([row.get("id") for row in links])
+               and all(set(row) == {"id", "type", "api_version", "remote_virtual_network_id"}
+                       and _sorted_ids([row["id"]], fl.NESTED_ID) and row["type"] in HUB_LINK_TARGETS
+                       and row["type"] == fl.resource_type_from_id(row["id"])
+                       and row["api_version"] == HUB_LINK_COLLECTIONS[row["type"].rsplit("/", 1)[0]][1]
+                       and fl.arm_scope(row["id"]) in groups and row["remote_virtual_network_id"] in spokes
+                       for row in links),
+               "own-hub-attachments-invalid")
+    allowed = set(attachments)
+    return lambda kind, value: (value.lower() in allowed
+                                and fl.resource_type_from_id(value.lower()) in OWN_HUB_ATTACHMENTS.get(kind, ()))
+
+
+def verify_own_hub(cloud, document):
+    """Before the first DELETE: every hub group is still a sibling scale set's and the hub peerings stay deletable."""
+    hub = document["deletion"]["own_hub"]
+    for group in hub["resource_group_ids"]:
+        status, _, body = cloud.arm("GET", group, fl.RG_API, allowed=(200, 404))
+        fl.require(status == 200 and own_hub_group(body, document["target"]), "own-hub-group-ownership-changed")
+    verify_link_permissions(cloud, [row for row in hub["links"] if row["type"] == PEERING_TYPE])
+
+
+def unlink_own_hub(cloud, locks, document, receipt, persist, sleep=time.sleep):
+    """After the scale set's groups are gone: only its spoke VNet's peerings and links on the hub side."""
+    verify_own_hub(cloud, document)
+    _unlink_hub_links(cloud, locks, document, receipt, persist, document["deletion"]["own_hub"]["links"],
+                      "own-hub-link", sleep)
 
 
 def teardown_order(document, rows):
@@ -524,11 +665,16 @@ def freeze(cloud, document, ownership_records, registered_projects):
                        "factory-delete-project-resource-unregistered")
         metadata = closure["groups"].get(key, closure["resources"].get(key))
         keep = protected(body, explicit, hub) or fl.arm_scope(key) in connectivity
+        stage = number if owned and number in project_map else None
+        attached = common_stage_attachment(key, bodies, hub, core_owner, stage)
+        if attached:
+            proof = {**proof, "common_stage_attached_virtual_network_ids": attached}
+            stage = None
         if key in explicit:
             fl.require(not selected, "factory-delete-protected-resource-selected")
         entries[key] = {"id": body["id"], **metadata, **proof,
                         "delete": selected and fl.arm_scope(key) in writable and not keep,
-                        "project_number": number if owned and number in project_map else None,
+                        "project_number": stage,
                         "managed_group_ids": sorted(fl.managed_group_cascades(
                             body, document["target"]["subscription_id"])),
                         "depends_on": fl.project_resource_dependencies(body)}
@@ -555,6 +701,12 @@ def freeze(cloud, document, ownership_records, registered_projects):
                     if ((records.get(key) or {}).get("owner") or {}).get("project_id") == project["project_number"]]
         if matches or len(gone) > 1 or recorded:
             gone = recorded
+        if not matches and not gone:
+            # The project's own pipeline deleted its group and, with it, the ownership record (aif-152 2026-11-07,
+            # job 4d970c77). AI Factory names a project group with project<NNN>: a gone registered group carrying
+            # this project's number is its own group, already deleted. Still only a label for a gone group.
+            gone = [key for key in sorted(absent & set(project["registered_resource_ids"]))
+                    if re.search(r"project" + project["project_number"] + r"(?![0-9])", key.rsplit("/", 1)[-1])]
         fl.require(len(matches) + len(gone) == 1, "factory-delete-exact-project-group-required")
         if gone:
             project["resource_group_id"] = gone[0]
@@ -700,6 +852,10 @@ def validate(document):
         owned = all(row.get("owner", {}).get(field) == document["target"][field]
                     for field in ("factory_id", "scaleset_id"))
         expected_number = owner_number if owned and owner_number in document["target"]["project_ids"] else None
+        attached = common_stage_attachment(key, data["bodies"], hub, {
+            field: document["target"][field] for field in ("factory_id", "scaleset_id")}, expected_number)
+        if attached and row.get("common_stage_attached_virtual_network_ids") == attached:
+            expected_number = None
         fl.require(row.get("project_number") == expected_number, "factory-delete-project-stage-mismatch")
         if not row["delete"]:
             continue
@@ -953,6 +1109,14 @@ def run_worker(envelope, source_root, expected_run, expected_hash, cloud=None, s
     return receipt
 
 
+def _github_route(repository, code):
+    """The route's GitHub repository: gh api --hostname HOST with repos/OWNER/REPO, gh --repo HOST/OWNER/REPO."""
+    try:
+        return github_host.parse_github_repository(repository)
+    except github_host.GitHubHostError:
+        fl.require(False, code)
+
+
 def resume_dispatch(cloud, locks, document, receipt, persist, sleep=time.sleep):
     remote = receipt.get("remote_run")
     if not remote:
@@ -965,9 +1129,9 @@ def resume_dispatch(cloud, locks, document, receipt, persist, sleep=time.sleep):
     for _ in range(PROVIDER_RUN_POLLS):
         locks.assert_held()
         if route["kind"] == "gha":
-            repo = urlsplit(route["repository"]).path.strip("/").removesuffix(".git")
+            github = _github_route(route["repository"], "factory-delete-run-identity-unverified")
             result = json.loads(cloud.command(["gh", "api", "--method", "GET",
-                f"repos/{repo}/actions/runs/{remote['run_id']}", "--hostname", "github.com"]))
+                f"repos/{github.path}/actions/runs/{remote['run_id']}", "--hostname", github.host]))
             fl.require(result.get("id") == remote["run_id"] and result.get("head_sha") == route["commit"]
                        and result.get("display_title") == "factory-lifecycle [" + document["run_id"] + "]",
                        "factory-delete-run-identity-unverified")
@@ -1008,8 +1172,9 @@ def cleanup_resumed_artifacts(cloud, document, receipt, persist):
                and artifacts.get("auth_namespace") == namespace
                and type(artifacts.get("chunks")) is int and 1 <= artifacts["chunks"] <= 16,
                "factory-delete-remote-artifacts-unverified")
-    repo = urlsplit(document["route"]["repository"]).path.strip("/").removesuffix(".git")
-    existing = json.loads(cloud.command(["gh", "secret", "list", "--repo", "github.com/" + repo,
+    github = _github_route(document["route"]["repository"], "factory-delete-remote-artifacts-unverified")
+    repo = github.path
+    existing = json.loads(cloud.command(["gh", "secret", "list", "--repo", github.gh_repo,
                                         "--env", namespace, "--json", "name"]))
     fl.require(isinstance(existing, list) and all(isinstance(row, dict) and isinstance(row.get("name"), str)
                                                 for row in existing), "factory-delete-secret-inventory-unverified")
@@ -1017,16 +1182,16 @@ def cleanup_resumed_artifacts(cloud, document, receipt, persist):
     for index in range(artifacts["chunks"]):
         name = prefix + "_" + str(index)
         if name in names:
-            cloud.command(["gh", "secret", "delete", name, "--repo", "github.com/" + repo, "--env", namespace])
+            cloud.command(["gh", "secret", "delete", name, "--repo", github.gh_repo, "--env", namespace])
     refs = json.loads(cloud.command(["gh", "api", "--method", "GET", "repos/" + repo
-        + "/git/matching-refs/" + ref.removeprefix("refs/"), "--hostname", "github.com"]))
+        + "/git/matching-refs/" + ref.removeprefix("refs/"), "--hostname", github.host]))
     fl.require(isinstance(refs, list), "factory-delete-run-tag-unverified")
     matches = [row for row in refs if row.get("ref") == ref]
     fl.require(len(matches) <= 1 and all(row.get("object", {}).get("sha") == document["route"]["commit"]
                                        for row in matches), "factory-delete-run-tag-changed")
     if matches:
         cloud.command(["gh", "api", "--method", "DELETE", "repos/" + repo + "/git/" + ref,
-                       "--hostname", "github.com"])
+                       "--hostname", github.host])
     receipt["remote_artifacts_cleaned"] = True
     persist()
 
@@ -1450,7 +1615,15 @@ def attached_subnet_owner(key, bodies, hub, core_owner):
     receipts cover only the project group, so the common VNet was retained. A VNet is owned by this factory's tags or
     the access-hub proof; the NSG then leaves with the common teardown, owned by the scale set (no project)."""
     if fl.resource_type_from_id(key) not in ATTACHED_SUBNET_TYPES:
-        return None
+        # A nested child (an NSG's built-in defaultSecurityRules, which have no ARM delete) leaves with the NSG this
+        # proves. aif-154 (2026-11-09, ESAF jobs 3b2e6a7e, 49200019): unowned they were retained and the whole-group
+        # teardown refused; a managed-parent proof through the untagged NSG then failed the worker's re-proof.
+        scope, _, relative = key.partition("/providers/")
+        parts = relative.split("/")
+        parent = scope + "/providers/" + "/".join(parts[:-2]) if len(parts) > 3 else ""
+        if fl.resource_type_from_id(parent) not in ATTACHED_SUBNET_TYPES or parent not in bodies:
+            return None
+        return attached_subnet_owner(parent, bodies, hub, core_owner)
     subnets = (bodies[key].get("properties") or {}).get("subnets")
     if not isinstance(subnets, list) or not subnets:
         return None
@@ -1466,6 +1639,22 @@ def attached_subnet_owner(key, bodies, hub, core_owner):
             return None
         vnets.add(vnet)
     return sorted(vnets), dict(core_owner)
+
+
+def common_stage_attachment(key, bodies, hub, core_owner, number):
+    """The owned VNets that send a project-tagged NSG or route table to the common teardown, or None.
+
+    aif-156 (2026-12-04, video 11 Scenario 6, run 2812): project 001's subnets in the common VNet are owned by the scale
+    set, but their NSGs carry project 001's tags, so the NSGs fell into the project stage before their subnets and
+    Prepare stopped with factory-delete-common-before-project-dependency (ARM refuses to delete an NSG a subnet uses).
+    Like an untagged one (attached_subnet_owner, aif-144), an NSG in a group without a project owner that only
+    subnets of owned VNets use leaves with the common teardown, after the subnets; its recorded owner stays. Its
+    children (rules, defaultSecurityRules) follow it: attached_subnet_owner resolves a nested child through its parent.
+    """
+    if number is None or tag_owner(bodies.get(fl.arm_scope(key)) or {}).get("project_id"):
+        return None
+    attached = attached_subnet_owner(key, bodies, hub, core_owner)
+    return attached[0] if attached else None
 
 
 def absent_groups(cloud, scopes):

@@ -715,7 +715,45 @@ Shared snapshot publication remains explicit.
 Azure DevOps uses configured service connections; GitHub uses configured workload
 identity federation. Required reviewers and protected environments must be set up
 separately: an environment name alone is not an approval policy.
-There is no automatic production-promotion stage.
+The `ci.py` route above has no production-promotion stage; the ESML v2 route below does.
+
+### Dev to Stage to Prod on GitHub Actions (ESML v2 route)
+
+To run it step by step, follow [Quickstart: MLOps and GenAIOps from Dev to Prod](../quickstarts/06-mlops-genaiops.md).
+
+The same template folder installs four workflows and one setup action into a consumer repository
+(`python scripts\install.py --consumer <repository> --scenario air-passengers`; `python mlops\scripts\configure.py
+--environment <env>` then fills each environment's configuration from the Factory's own names). They call the `esml` CLI, a thin
+client over the `ModelLifecycle` facade in `azure_esml.domain_layer.mlops`. First run on a live factory:
+aif-220, 2026-12-03 and 2026-12-04.
+
+| Workflow | What it does |
+| --- | --- |
+| `mlops-setup.yml` | Once per environment: binds the lake datastore, creates the pinned Azure ML environment, publishes the scenario's data to the lake |
+| `mlops-dev.yml` | A scenario change (or a manual run) retrains in Dev, compares the candidate with the registry's leading version, registers and tags only a winner (`leading=true`), packages it and starts Stage |
+| `mlops-stage.yml` | Registers the same artifact in the Stage (`test`) workspace, smoke-tests it, runs the batch scoring pipeline, waits at the approval gate, then registers it in Prod |
+| `genaiops-dev.yml` | Runs the [agent use case 49](../../../usecase_code/40-agent-factory/49-agent-training-ml-churn-prediction/readme.md) on the Dev leader: a Foundry agent retrains, compares and scores |
+
+**Promotion is a package, never a relabel.** `esml mlops-export` writes the registered artifact with a SHA-256 per
+file and its origin; `esml mlops-import` verifies the hashes and registers a new version in the target workspace
+with `origin_environment`, `origin_workspace`, `origin_model_version` and the package hash as tags. Importing the
+same package twice registers once. The artifact is not rewritten, so its embedded tags still name the environment
+that trained it; the scoring request therefore names that origin (`PipelineRequest.model_origin`, filled from the
+registry tags), and the runtime accepts the artifact only when it matches exactly that origin.
+
+**Approval gate.** `MLOPS_APPROVAL_MODE=environment` uses a GitHub environment with required reviewers. Without
+that rule (private repositories on plans that do not offer it), the default gate opens an issue with the evidence
+and waits for `/approve` or `/reject` from a login in `MLOPS_APPROVERS`; a rejection fails the run and skips Prod.
+
+**What each environment needs before the first run:**
+
+- A runner that reaches the workspace and the private common lake of that environment (`MLOPS_RUNNER_DEV`,
+  `MLOPS_RUNNER_TEST`, `MLOPS_RUNNER_PROD`).
+- The workflow identity with Storage Blob Data Owner on the lake container (the factory grants it) and Storage
+  Blob Data Contributor on the Stage and Prod workspaces' default storage account (the import uploads the model
+  with that identity; Dev does not need it).
+- `mlops/config/esml-rollout.<env>.json` and `shared-lake.<env>.json` filled with that environment's workspace,
+  compute and lake, then one `mlops-setup.yml` run for it.
 
 ## 6. Responsible AI and validation evidence
 

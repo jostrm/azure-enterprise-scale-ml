@@ -18,7 +18,7 @@ from azure.core.exceptions import ResourceNotFoundError
 
 from .config import Settings, credential
 from .ports import AuditPort, DualGraphPort, FactoryToolPort, KnowledgePort, ModelGateway, ModelResponse, ModelSession
-from .security import Principal
+from .security import Principal, authorize, read_tool_permissions
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from agent_factory.catalog import validate_agent_name
@@ -109,14 +109,16 @@ def live_state(settings: Settings, scope_key: str) -> dict:
 
 def create_response(client, settings, messages, reference):
     from openai import RateLimitError
+    from .model_usage import tracked_request
     waited = 0.0
     for attempt in range(3):
         try:
-            return client.responses.create(
+            return tracked_request(settings, lambda request_id: client.responses.create(
                 input=messages, store=False,
                 include=["reasoning.encrypted_content"], max_output_tokens=settings.max_output_tokens,
                 **({"extra_body": {"agent_reference": reference}} if reference is not None else {}),
-            )
+                **({"extra_headers": {"x-ms-client-request-id": request_id}} if request_id else {}),
+            ), messages=messages, reference=reference or {"type": "agent_endpoint"}, attempt=attempt + 1)
         except RateLimitError as exc:
             # HTTP 429 rejected inference; no client-side tool executed. Never retry
             # unknown/lost inference replies or replay any external write.
@@ -203,6 +205,12 @@ class Conversation:
         self.live_state_reader = live_state_reader if live_state_reader is not None else live_state
 
     def answer(self, question: str, audience: str, principal: Principal, scope_key: str) -> dict:
+        from .model_usage import request_context
+        authorize(self.settings, principal, scope_key, "knowledge.read")
+        with request_context(self.settings, principal, scope_key):
+            return self._answer(question, audience, principal, scope_key)
+
+    def _answer(self, question: str, audience: str, principal: Principal, scope_key: str) -> dict:
         turn = self.prepare(question, audience, principal, scope_key)
         messages = turn.messages
         tokens = {"input_tokens": 0, "output_tokens": 0}
@@ -214,6 +222,7 @@ class Conversation:
                 from openai import OpenAIError
                 from .telemetry import MODEL_FAILURES
                 try:
+                    authorize(self.settings, principal, scope_key, "knowledge.read")
                     response = session.respond(messages, reference)
                 except OpenAIError:
                     MODEL_FAILURES.add(1, {"scope": scope_key})
@@ -236,8 +245,6 @@ class Conversation:
 
     def prepare(self, question: str, audience: str, principal: Principal, scope_key: str) -> PreparedTurn:
         """Prepare governed evidence and read tools without making an answer-model request."""
-        from .security import authorize
-
         if audience not in {"platform", "project"}:
             raise ValueError("Audience must be platform or project.")
         if not question.strip() or len(question) > 8000:
@@ -249,7 +256,8 @@ class Conversation:
         knowledge_status = knowledge.status()
         if not knowledge_available(knowledge_status):
             raise IndexingError("No verified complete committed knowledge snapshot is available.")
-        correlation = str(uuid4())
+        from .model_usage import conversation_id
+        correlation = conversation_id() or str(uuid4())
         audit = self.audit_factory(self.settings, principal, scope_key, correlation)
         started = time.monotonic()
         citations: list[dict] = []
@@ -258,6 +266,7 @@ class Conversation:
         graph_ids: set[str] = set()
 
         def evidence(query: str) -> dict:
+            authorize(self.settings, principal, scope_key, "knowledge.read")
             from azure.core.exceptions import HttpResponseError
             from .telemetry import RETRIEVAL_REQUESTS, RETRIEVAL_FAILURES
             RETRIEVAL_REQUESTS.add(1, {"scope": scope_key})
@@ -268,6 +277,7 @@ class Conversation:
                     RETRIEVAL_FAILURES.add(1, {"scope": scope_key})
                     raise
                 event["outcome"] = "completed"
+            authorize(self.settings, principal, scope_key, "knowledge.read")
             result = []
             for document in documents:
                 key = document["id"]
@@ -333,6 +343,11 @@ class Conversation:
         })
         if self.settings.dual_graph:
             allowed_tools.update({descriptor["name"]: descriptor for descriptor in graph_tools()})
+        if principal.permission_ceiling is not None:
+            allowed_tools = {
+                name: descriptor for name, descriptor in allowed_tools.items()
+                if set(read_tool_permissions(name)) <= principal.permission_ceiling
+            }
         messages = [
             {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": json.dumps({
                 "audience": audience, "active_scope": self.settings.scopes[scope_key].model_dump(mode="json"),
@@ -366,11 +381,8 @@ class Conversation:
                     raise ValueError("Tool arguments exceed the approved bound.")
                 arguments = json.loads(raw_arguments)
                 validate_tool_arguments(arguments, allowed_tools[name]["parameters"])
-                permission = ("graph.read" if name == "graph_query" else
-                              "knowledge.read" if name.startswith("knowledge_") else "factory.read")
-                authorize(self.settings, principal, scope_key, permission)
-                if name.startswith("cost_"):
-                    authorize(self.settings, principal, scope_key, "cost.read")
+                for permission in read_tool_permissions(name):
+                    authorize(self.settings, principal, scope_key, permission)
                 if name == "graph_query":
                     output = graph_evidence(**arguments)
                 elif name == "knowledge_search":
@@ -381,6 +393,8 @@ class Conversation:
                     output = self.live_state_reader(self.settings, scope_key)
                 else:
                     output = tools.execute(name, arguments)
+                for permission in read_tool_permissions(name):
+                    authorize(self.settings, principal, scope_key, permission)
                 event["outcome"] = "failed" if output.get("ok") is False else "completed"
             observed_tools.append({"name": name, "call_id": call_id})
             from .telemetry import TOOL_CALLS, TOOL_FAILURES
@@ -420,6 +434,7 @@ class Conversation:
                 result["citation_validation"] = "sources_attached" if citations and not references else "passed"
             return result
 
+        authorize(self.settings, principal, scope_key, "knowledge.read")
         return PreparedTurn(messages, list(allowed_tools.values()), execute, finish)
 
 

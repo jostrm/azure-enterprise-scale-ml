@@ -5,11 +5,21 @@ sources:
   - environment_setup/aifactory/bicep/README.md
   - environment_setup/aifactory/bicep/esml-common/main/12-networkCommon.bicep
   - environment_setup/aifactory/bicep/esml-genai-1/01-foundation.bicep
+  - environment_setup/aifactory/bicep/esml-genai-1/04-databases.bicep
+  - environment_setup/aifactory/bicep/modules/databases/redis-managed/redis-managed.bicep
+  - environment_setup/aifactory/bicep/scripts/redis_managed_config.py
   - environment_setup/aifactory/bicep/esml-genai-1/02-core-infrastructure.bicep
   - environment_setup/aifactory/bicep/copy_to_local_settings/azure-devops/esml-yaml-pipelines/esml-infra-project/jobs/job-2-genai-services.yaml
   - environment_setup/aifactory/bicep/copy_to_local_settings/github-actions/infra-project-phase.yml
   - environment_setup/aifactory/bicep/esml-genai-1/31-network.bicep
   - environment_setup/aifactory/bicep/esml-genai-1/11-integration.bicep
+  - environment_setup/aifactory/bicep/modules/botService.bicep
+  - environment_setup/aifactory/bicep/scripts/prepare-foundry-publishing.py
+  - usecase_code/40-agent-factory/agent_factory/foundry_publishing.py
+  - usecase_code/40-agent-factory/agent_factory/m365_publishing.py
+  - usecase_code/40-agent-factory/agent_factory/publishing_project.py
+  - environment_setup/aifactory/bicep/scripts/publish-foundry-agent.py
+  - environment_setup/aifactory/bicep/copy_to_local_settings/automation/projectteam/foundry-publishing/FoundryPublishing.psm1
   - environment_setup/aifactory/bicep/scripts/subnetCalc_v2.ps1
   - environment_setup/aifactory/bicep/scripts/genDynamicNetworkParamFile.ps1
   - environment_setup/aifactory/bicep/scripts/getProjectSubnetState.ps1
@@ -36,12 +46,18 @@ sources:
   - environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep
   - environment_setup/aifactory/bicep/esml-common/ai-gateway/apim/apim-configuration.bicep
 tests:
+  - usecase_code/40-agent-factory/tests/test_foundry_publishing.py
+  - usecase_code/40-agent-factory/tests/test_m365_publishing.py
+  - environment_setup/unit-tests/test-bicep/unit/test_foundry_publishing_wrappers.py
+  - environment_setup/unit-tests/test-bicep/unit/test_publishing_project_cli.py
+  - environment_setup/unit-tests/test-bicep/unit/test_foundry_publishing_wiring.py
   - environment_setup/unit-tests/test-bicep/unit/test_aks_outbound_type.py
   - environment_setup/unit-tests/test-bicep/unit/test_shared_acr_update.py
   - environment_setup/unit-tests/test-bicep/unit/test_common_network_preservation.py
   - environment_setup/unit-tests/test-bicep/unit/test_subnet_scaling_capacity.py
   - environment_setup/unit-tests/test-bicep/unit/test_logic_app_subnet.py
   - environment_setup/unit-tests/test-bicep/unit/test_private_data_services.py
+  - environment_setup/unit-tests/test-bicep/unit/test_redis_managed.py
   - environment_setup/unit-tests/test-bicep/test_aifactory_dashboard.py
   - environment_setup/unit-tests/test-bicep/test_my_project_workbook.py
   - environment_setup/unit-tests/test-bicep/test_generic_project_workbook.py
@@ -62,6 +78,67 @@ reviewed_source: '3e9102ee + working tree; observed 2026-10-07'
 The maintained infrastructure path is Bicep-first, invoked through provider templates. Common networking and project phases are distinct. `esml-genai-1` contains foundation, core, cognitive/search, database, compute, AI/ML, RBAC, Foundry, dashboard and integration templates; flags and orchestration select the actual resources. A numbered filename is not proof that every deployment executes it.
 
 Foundation resolves common/project scopes, private DNS routing and managed identities. `centralDnsZoneByPolicyInHub` changes whether zone creation is local or delegated to central governance; explicit DNS subscription/resource-group parameters can differ from project placement. Private endpoint creation alone does not prove name resolution, connectivity or caller data-plane authorization.
+
+Native Foundry channel preparation (2026-11-09): `enableBotService` also gates
+the optional late `prepare-foundry-publishing.py` step. Explicit JSON
+`botFoundryProjectResourceId` and `botFoundryAgentName` select an existing native
+agent; empty targets skip all Azure access. The shared `agent_factory`
+preparation service uses the existing OAuth transport, validates target/tenant/
+identity, plans an additive Activity + BotServiceRbac change, preserves other
+protocols and routing, and verifies read-back. Private accounts require explicit
+`botEnableM365PublicEndpoint` for the Microsoft-source-filtered Activity exception;
+account-wide PNA and private endpoints never change. Native selection suppresses
+creation of an unrelated standalone bot, without deleting existing bots. No
+catalog publication, Agent Application, connection, RBAC grant, secret, or
+Microsoft App ID replacement is performed. Endpoint readiness is not evidence
+of Microsoft 365 publication, backend registration availability, or a Teams
+conversation; see the Bicep README for the Microsoft contracts and manual boundary.
+
+Project-team `publich-agent-to-TEAMS.ps1` and `publich-agent-to-Copilot.ps1` are
+thin operator entry points over one shared PowerShell UI and Python publication
+service. They select access instructions for one joint Teams/M365 publication,
+not independent bots or exclusive catalog targets. The existing CI preparation
+step remains preparation-only. Interactive publication resolves explicit project
+configuration, reads native identity and publish defaults, previews outbound
+metadata and any channel-authorization change, then requires confirmation.
+`WhatIf` is GET-only and creates no profile/receipt files. The shared preparation
+engine preserves non-channel auth, protocols, version routing and account PNA.
+Local profiles are target/environment-bound; durable pending receipts and an
+exclusive local lock prevent silent retry after an uncertain publish request.
+The POST is never blindly retried, and a publication receipt is not proof of
+store availability or a successful end-user conversation. Native registration
+feature availability, M365 approval and tenant app policy remain service/admin
+boundaries. Tokens are obtained through the existing explicit-subscription
+OAuth transport and are never saved in the project profile or receipt.
+
+Azure Managed Redis (main `789beb55` plus working tree, 2026-11-07):
+`enableRedisManaged` is an independent default-false flag, carried from JSON
+overrides and public GHA/ADO defaults through validation to `64-databases`.
+It conditionally upserts `Microsoft.Cache/redisEnterprise@2025-07-01` with a
+Managed Balanced SKU, required `default` database and project MI/optional SP
+Entra data-access assignments. Access keys/public networking are disabled;
+TLS 1.2 and a private endpoint are mandatory even in perimeter mode.
+Legacy `enableRedisCache`, its identity/secret contract and its resource remain
+unchanged. No secrets or new Key Vault RBAC grants are introduced.
+
+Managed naming, endpoint type and `privatelink.redis.azure.net` DNS entry are
+separate from legacy Redis. Shared/common/bootstrap DNS inventories include the
+zone; project foundation discovers its actual zone/link state rather than
+assuming every historical bootstrap already contains it. Existing bootstrap or
+customer link names are preserved. Missing links use the existing deterministic
+zone-link convention. Noncentral DNS uses the established VNet RG scope;
+central-policy mode does not take ownership of hub zones, links or groups.
+Central Managed Redis policy coverage and client-side name resolution remain
+external prerequisites, not inferred from the presence of the DNS zone.
+
+Disabling the service skips its incremental deployment, not deletion. There is
+no per-service Managed Redis cleanup or implicit migration/recreation; existing
+explicit whole-project teardown remains destructive. The returned host/port/auth
+metadata contains no credentials. Cluster metrics and database connection logs
+target the existing common workspace. Offline exporter, real mocked CI command,
+compiled-ARM and DNS-discovery contracts do not prove live region/SKU capacity,
+Entra refresh, private connectivity or policy/RBAC readiness. See the module
+readme for supported settings, upgrade limits and Microsoft API/DNS references.
 
 Shared-registry reuse (source reviewed at `e2e1f55c` plus this change,
 2026-10-16): project core infrastructure defaults `updateCommonACR` to true.
@@ -341,6 +418,12 @@ Defender scan of a deployed factory):
   rules, private endpoints and `bypass: 'AzureServices'`, and the common lake is Deny. Only
   `enablePublicAccessWithPerimeter` (true in the shipped templates) opens storage with `Allow`, by design
   of that public-perimeter mode; the recommendation clears when that flag is false.
+- Cosmos DB network rules: `modules/databases/cosmosdb/cosmosdb.bicep` enables the virtual network filter
+  whenever `04-databases.bicep` passes subnets, and always carries those rules (the genai, aks and both aca
+  subnets; the Foundry agent service runs in `aca-002`). Until 2026-12-04 the public-perimeter mode emptied the
+  rules while the filter stayed on and no private endpoint exists in that mode, so Cosmos refused the agent
+  service (aif-220). Unlike storage, Cosmos therefore stays VNet-only in that mode. The module runs only when
+  the account is created; an existing perimeter-mode account needs `az cosmosdb network-rule add` once.
 - Databricks private link: `07` injects the workspace into the VNet by default (premium SKU), and with
   `enablePublicAccessWithPerimeter` false it sets `publicNetworkAccess: 'Disabled'`,
   `NoAzureDatabricksRules` and creates the `databricks_ui_api` and `browser_authentication` private

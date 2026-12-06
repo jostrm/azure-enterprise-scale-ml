@@ -41,7 +41,8 @@
     "cost-reader": "72fafb9e-0641-4937-9268-a91bfd8191a3",
     "network-contributor": "4d97b98b-1d4f-4787-a291-c67834d212e7",
     "key-vault-administrator": "00482a5a-887f-4fb3-b363-3b7fe8e74483",
-    "search-index-data-contributor": "8ebe5a00-799e-43f5-93ac-243d3dce84a7"
+    "search-index-data-contributor": "8ebe5a00-799e-43f5-93ac-243d3dce84a7",
+    "eventhub-receiver": "a638d3c7-ab3a-418d-83e6-5f17a39d4fde"
   },
   "builtin_data_actions": {
     "search-index-data-contributor": [
@@ -81,6 +82,22 @@
     "Microsoft.CognitiveServices/accounts/projects/connections/listsecrets/action"
   ],
   "roles": {
+    "runtime-identity-user": {
+      "actions": [
+        "Microsoft.ManagedIdentity/userAssignedIdentities/read",
+        "Microsoft.ManagedIdentity/userAssignedIdentities/assign/action"
+      ]
+    },
+    "project-artifacts": {
+      "actions": ["Microsoft.Storage/storageAccounts/blobServices/containers/read"],
+      "dataActions": [
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write",
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete",
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action",
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/move/action"
+      ]
+    },
     "member": {"actions": ["*"], "management_exclusions": true, "metadata_read": true},
     "admin": {
       "actions": ["*"], "management_exclusions": true, "metadata_read": true,

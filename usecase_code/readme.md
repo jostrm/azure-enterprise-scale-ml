@@ -1,6 +1,9 @@
 # Welcome to the use case code templates
 
-Choose from **147 non-legacy implementation templates** for DataOps, MLOps and GenAIOps on the AI Factory infrastructure. Browse agents, machine-learning patterns and full stack examples, then follow the selected template's own prerequisites and setup instructions.
+Choose from **147 non-legacy implementation templates** for DataOps, MLOps and GenAIOps on the AI Factory infrastructure. Browse agents, machine-learning patterns and full stack examples, then follow the selected template's own prerequisites and setup instructions.<br>
+- <a href="https://jostrm.github.io/azure-enterprise-scale-ml/code-templates/" target="_blank"><b>Code Template Library</b></a> - with <b>search and filter</b> template by type<br>
+- <a href="https://jostrm.github.io/azure-enterprise-scale-ml/resources/" target="_blank"><b>Resources Library</b></a> - to see what Azure Resources you can use plug-and-play, in categories.<br>
+- <a href="https://jostrm.github.io/azure-enterprise-scale-ml/architectures/" target="_blank"><b>Architecture library</b></a> Azure Resources connected with <b>Teams, Copilot, Fabric, Sharepoint</b> and which <b>Code template</b> to use.
 
 | Category | Non-legacy templates | What is counted |
 | --- | ---: | --- |
@@ -13,6 +16,29 @@ There are also **3 archived full stack examples**: including those gives **150 e
 
 > **Availability is not deployment certification.** These counts describe checked-in template implementations, not unique business problems or successful Azure runs. The ML factory's [recorded Azure matrix](50-ml-model-factory/readme.md#azure-test-status) reports only 8 of 105 implementation slots as “Tested and works”; prerequisites and limitations still apply.
 
+## Use case template example
+
+### Live Voice Agent Chat
+
+Meet your AI colleague: the [ESAF Agent](40-agent-factory/40-aifactory-agent/readme.md#use-case-template-example) runs as a full-stack application in your **ESAF project in Azure**, combining **Azure Container Apps**, **Microsoft Foundry**, **Azure AI Search**, and optional **Azure Voice Live** with private networking and firewall controls. Use it standalone in a **web browser** to type or talk about your project and explore grounded answers.
+
+For **double-encryption** requirements, publishing the same agent to **Microsoft Teams chat and Microsoft 365 Copilot** (`enableBotService`, `botFoundryAgentName`), or inviting it into a **Teams meeting as a live voice participant** (the opt-in `teams_meetings.enabled` flag), see the [template's security and Teams caveats](40-agent-factory/40-aifactory-agent/readme.md#use-case-template-example). These are not enabled automatically by deploying the browser template.
+
+<table>
+<tr>
+<td align="center" valign="top" width="50%">
+<a href="../documentation/v2/20-29/images/26-esaf-agent-chat-voice-light.png"><img src="../documentation/v2/20-29/images/26-esaf-agent-chat-voice-light.png" width="480" alt="Live Voice Agent Chat in light appearance, with a grounded answer and source citations"></a><br>
+<sub><b>Light appearance:</b> grounded answers, source citations and the active project scope.</sub>
+</td>
+<td align="center" valign="top" width="50%">
+<a href="../documentation/v2/20-29/images/26-esaf-agent-chat-voice-purple.png"><img src="../documentation/v2/20-29/images/26-esaf-agent-chat-voice-purple.png" width="480" alt="Live Voice Agent Chat with the Purple theme in dark appearance, showing voice controls and conversation starters"></a><br>
+<sub><b>Purple theme, dark appearance:</b> voice controls and suggested conversation starters.</sub>
+</td>
+</tr>
+</table>
+
+*Illustrative companion UI screenshots; appearance and enabled features depend on the deployed version and configuration. Select an image to view it at full size.*
+
 ## Explore six illustrated starting points
 
 The first row features three Agent Factory use cases. The second reproduces all three illustrated ML Factory entries: **usecase type**, **data**, and **ml environment**. Data and ML environment are supporting areas, not additional model templates in the totals.
@@ -20,10 +46,10 @@ The first row features three Agent Factory use cases. The second reproduces all 
 <table>
 <tr>
 <td align="center" valign="top" width="33%">
-<a href="40-agent-factory/40-aifactory-agent/readme.md"><img src="40-agent-factory/images/aifactory-agent-thumb.gif" width="260" alt="Animated RAG flow behind the Enterprise Scale AI Factory Agent"></a><br>
-<a href="40-agent-factory/40-aifactory-agent/readme.md"><b>Enterprise Scale AI Factory Agent</b></a><br>
-<sub>Versioned Foundry prompt agent grounded in Azure AI Search, with a private web frontend.</sub><br>
-<sub><code>Agent</code> <code>RAG</code> <code>Web app</code></sub>
+<a href="40-agent-factory/40-aifactory-agent/readme.md"><img src="40-agent-factory/images/aifactory-agent-thumb.gif" width="260" alt="Animated RAG flow behind the ESAF Agent"></a><br>
+<a href="40-agent-factory/40-aifactory-agent/readme.md"><b>ESAF Agent</b></a><br>
+<sub>Versioned Foundry prompt agent grounded in Azure AI Search, with a private web chat, Teams chat, or as a Teams meeting live voice participant.</sub><br>
+<sub><code>Agent</code> <code>RAG</code> <code>Web app</code> <code>Teams</code></sub>
 </td>
 <td align="center" valign="top" width="33%">
 <a href="40-agent-factory/45-rag-agent/readme.md"><img src="40-agent-factory/images/rag-agent-thumb.gif" width="260" alt="Animated RAG flow from documents to a grounded answer"></a><br>

@@ -100,6 +100,13 @@ def settings_from_rollout_config(config: dict, scenarios: Path) -> tuple[dict, l
         path = Path(scenarios) / f"{name}.json"
         if name in consumer and not path.is_file():
             raise ValueError(f"{name}: a reviewed model number needs its user-config scenario file {name}.json")
+        if not path.is_file():
+            # A consumer keeps only the scenarios it uses; the rest of the built-in catalog is listed, not required.
+            if name in chosen:
+                raise ValueError(f"{name}: the selected scenario needs its file {name}.json in {scenarios}")
+            catalog.append({"scenario": name, "model_number": number, "model_alias": f"M{number:02d}", "task": None,
+                            "dataset_status": None, "selected": False, "status": "not_installed"})
+            continue
         scenario = load_json(path)
         if name in consumer and scenario.get("name") != name:
             raise ValueError(f"Scenario file {name}.json must declare the name {name!r}")

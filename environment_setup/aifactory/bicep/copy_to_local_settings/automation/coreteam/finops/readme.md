@@ -2,6 +2,30 @@
 
 **Governance, visibility and control for AI / token-based cloud consumption.**
 
+## AI gateway usage and cost by application and user
+
+`ai-gateway-finops.workbook.json` is the Azure Monitor workbook for native APIM
+token usage and optional trusted application/end-user attribution. Its shared
+builder is `ai_gateway_finops.py`, with canonical queries in
+`ai-gateway-finops.kql` and an empty, safe configuration in
+`ai-gateway-finops.config.json`. Missing rates or usage details are unpriced,
+not zero; calculated amounts are estimates, not Azure invoice charges.
+
+The default window is 30 days. `foundry_billing.py` adds separate live Azure
+Cost Management views by Foundry resource, deployment tag and daily raw meter
+(input, output, cache read/write and other charges). Requester estimates have
+daily totals and a requester -> Foundry -> deployment -> day tree; validated
+Entra tenant/object/kind identity can aggregate across gateways and direct calls.
+Missing historical identity/usage remains unavailable, never inferred from owners.
+
+The existing dashboard deployment paths publish the workbook and a launch tile
+on the AI Factory common dashboard. See the
+[AI gateway setup and run instructions](../../../../../../aigateway/readme.md)
+for telemetry prerequisites, persistent rate/application configuration, optional
+per-user instrumentation, standalone import, and dashboard-only plan/deploy.
+This report is separate from the offline evidence bridge below; neither workflow
+silently enables log collection or changes gateway policies.
+
 ## Offline evidence bridge and optional native workbook
 
 From the copied `automation` directory, the following only prints a local sample:
@@ -177,7 +201,7 @@ Two turn-key capabilities ship today, mapped to the FinOps Framework:
 - Works with teams calling Foundry **directly** (no AI Gateway) **and** teams behind an **AI
   Gateway** — with **zero change** to the project team's solution.
 
-➡ `./logicapps/aimodel-throttling-via-networkrule` (aimodel-throttling)
+➡ `./logicapps/aimodel-throttle` (aimodel-throttling)
 
 ---
 
@@ -210,7 +234,7 @@ Two turn-key capabilities ship today, mapped to the FinOps Framework:
 
 | Path | What it is |
 |------|------------|
-| `logicapps/aimodel-throttling-via-networkrule` | Consumption circuit breaker (Logic App + managed identity, budget / token triggers). |
+| `logicapps/aimodel-throttle` | Consumption circuit breaker (Logic App + managed identity, budget / token triggers). |
 | `../runbooks` | Foundry Token Report + PAYGO/PTU recommendations. |
 | `../runbooks/showback` | FinOps Showback report — cost per project / environment / cost center (replaces the legacy ADO `gov-cross-charging.yaml` pipeline). |
 

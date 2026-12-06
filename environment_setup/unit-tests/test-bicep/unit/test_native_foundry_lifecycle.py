@@ -53,6 +53,8 @@ def test_convergence_completion_revalidates_instances_and_authorization(monkeypa
                     if key not in cloud.bodies:
                         cloud.bodies[key] = {**copy.deepcopy(cloud.identity), "id": key}
                     cloud.bodies[key]["etag"] = '"replacement"'
+                    if defect == "nsg":
+                        cloud.bodies[key]["properties"]["securityRules"] = [{"name": "unreviewed"}]
         return original(*args, **kwargs)
     monkeypatch.setattr(fl, "collect_resource_closure", closure)
     result = fl.run_deployment_worker({"manifest": document, "lease_context": locks.held},
@@ -79,7 +81,10 @@ def test_convergence_inventory_follows_last_readiness_get(monkeypatch, boundary,
         result = original_request(method, url, *args, **kwargs)
         if active and method == "GET" and "/capabilityhosts/" in url.lower() and not changed:
             changed.append(len(cloud.executed))
-            cloud.bodies[UAMI if instance == "uami" else NSG]["etag"] = '"replacement"'
+            replacement = cloud.bodies[UAMI if instance == "uami" else NSG]
+            replacement["etag"] = '"replacement"'
+            if instance == "nsg":
+                replacement["properties"]["securityRules"] = [{"name": "unreviewed"}]
         return result
     monkeypatch.setattr(fl, "verify_foundry_live_readiness", readiness)
     monkeypatch.setattr(cloud, "request", request)
@@ -163,6 +168,8 @@ def test_convergence_pending_intent_cannot_authorize_another_phase_put(monkeypat
             else:
                 key = UAMI if revocation == "uami" else NSG
                 cloud.bodies[key]["etag"] = '"replacement"'
+                if revocation == "nsg":
+                    cloud.bodies[key]["properties"]["securityRules"] = [{"name": "unreviewed"}]
         return result
     monkeypatch.setattr(cloud, "request", request)
     result = fl.run_deployment_worker({"manifest": document, "lease_context": locks.held},
@@ -722,6 +729,7 @@ def continued_native_worker(monkeypatch, *, omit_cognitive=False, repinned=False
     cloud = FoundryCloud(document, producer.templates)
     cloud.runs = copy.deepcopy(producer.runs)
     cloud.bodies = copy.deepcopy(producer.bodies)
+    monkeypatch.setattr(fl, "collect_resource_closure", native_closure)
     cloud.planned[UAMI] = copy.deepcopy(cloud.bodies[UAMI])
     if not omit_cognitive:
         definition = GROUP.lower() + "/providers/microsoft.authorization/roledefinitions/5e0bd9bd-7b93-4f28-af87-19fc36ad61bd"
@@ -947,6 +955,12 @@ BICEP_GUID_NAMESPACE = uuid.UUID("11fb06fb-712d-4ddd-98c7-e71bbd588830")
 class FoundryCloud(PlanCloud):
     arm = fl.Cloud.arm
 
+    def collection(self, path, api_version, extension=False):
+        """A parent's list as ARM returns it: every child body directly below the path."""
+        prefix = path.lower() + "/"
+        return [copy.deepcopy(body) for key, body in self.bodies.items()
+                if key.startswith(prefix) and "/" not in key[len(prefix):]], None
+
     def __init__(self, document, templates, failure=None):
         super().__init__(document, templates)
         self.failure = failure
@@ -1101,8 +1115,8 @@ class FoundryCloud(PlanCloud):
                  if identifier not in self.bodies else self.planned[identifier] for identifier in resources}
         changes = sorted([{
             "resource_id": identifier, "change_type": "NoChange" if identifier in self.bodies else "Create",
-            "before_hash": fl.digest(self.bodies[identifier]) if identifier in self.bodies else None,
-            "after_hash": fl.digest(after[identifier]),
+            "before_hash": fl.resource_digest(self.bodies[identifier]) if identifier in self.bodies else None,
+            "after_hash": fl.resource_digest(after[identifier]),
         } for identifier in resources], key=lambda row: row["resource_id"])
         if resource_payloads is not None:
             resource_payloads.update(copy.deepcopy(after))
@@ -1116,10 +1130,12 @@ class FoundryCloud(PlanCloud):
 def native_closure(cloud, scopes, resource_versions=None):
     selected = {scope.lower() for scope in scopes}
     bodies = {key: copy.deepcopy(body) for key, body in cloud.bodies.items() if fl.arm_scope(key) in selected}
-    groups = {key: {"body_hash": fl.digest(body), "etag": body.get("etag")}
+    groups = {key: {"body_hash": fl.resource_digest(body), "etag": body.get("etag")}
               for key, body in bodies.items() if fl.RG_ID.fullmatch(key)}
+    # As collect_resource_closure: a resource is fingerprinted as its own kind, which a listed body may not name.
     closure = {"providers": {}, "collections": {}, "groups": groups,
-               "resources": {key: {"body_hash": fl.digest(body), "etag": body.get("etag"),
+               "resources": {key: {"body_hash": fl.resource_digest(body, fl.resource_type_from_id(key)),
+                                   "etag": fl.resource_etag(body, {}, fl.resource_type_from_id(key)),
                                    "api_version": "2024-05-01"} for key, body in bodies.items() if key not in groups}}
     for identifier, row in closure["resources"].items():
         row["type"] = fl.resource_type_from_id(identifier)
@@ -1315,8 +1331,9 @@ class ActualWhatIfCloud(FoundryCloud):
     def request(self, method, url, audience, data=None, headers=None, allowed=(200,)):
         if method == "POST" and "/whatIf?" in url:
             selected = data["step_ids"]
-            identifiers = [identifier for ids, values in self.expanded.items() if set(ids) <= set(selected)
-                           for identifier in values]
+            # ARM lists a resource once however many of the selected steps declare it.
+            identifiers = list(dict.fromkeys(identifier for ids, values in self.expanded.items()
+                                             if set(ids) <= set(selected) for identifier in values))
             changes = []
             for identifier in identifiers:
                 before, after = self.bodies.get(identifier), self.planned[identifier]
@@ -1349,6 +1366,192 @@ def observation_case(monkeypatch, disposition="owned"):
     document["deployment"]["changes"] = fl.evaluate_what_if(
         cloud, document, {"id": "factory", "scope": "subscription"}, payload)
     return document, cloud, before, after
+
+
+def test_foundry_inventory_accepts_listed_log_analytics_tables_without_a_type(monkeypatch):
+    # aif-174 run 2560 (2026-11-27): the common group's 700 Log Analytics tables come from their workspace's list,
+    # whose rows carry no "type". The closure fingerprints them as tables (schema and state are volatile), and the
+    # Foundry inventory and phase observations rehashed them as untyped bodies: native-foundry-inventory-body-mismatch
+    # before any write. The same tables must also pass each phase's observation.
+    document, cloud, before, after = observation_case(monkeypatch)
+    table = (fl.arm_scope(RESOURCE.lower()) + "/providers/microsoft.operationalinsights/workspaces/la-cmn"
+             "/tables/appevents")
+    cloud.bodies[table] = {"id": table, "name": "AppEvents",
+                           "properties": {"retentionInDays": 30, "plan": "Analytics", "provisioningState": "Succeeded",
+                                          "schema": {"name": "AppEvents", "columns": [{"name": "TimeGenerated"}]}}}
+    fl.freeze_foundry_lifecycle(cloud, document, ROOT)
+    seal(document)
+    closure, bodies = native_closure(cloud, document["locks"]["scopes"])
+    initial = fl.foundry_inventory_observations(document, closure, bodies)
+    assert initial[table]["body_hash"] == fl.resource_digest(cloud.bodies[table], closure["resources"][table]["type"])
+    receipt = {"deployments": [], "run_id": document["run_id"], "manifest_hash": document["manifest_hash"],
+               "status": "running", "foundry_initial_observations": initial}
+    cloud.bodies[table]["properties"]["schema"]["columns"].append({"name": "Platform-added"})
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    assert len(cloud.executed) == 3
+    assert all(table in phase["resources"] for phase in receipt["foundry_phase_observations"])
+
+
+def test_foundry_phase_reads_listed_tables_from_their_workspace_list(monkeypatch):
+    # aif-175 run 2567 (2026-11-28): observations key a resource by its lowercase id, and ARM finds a Log Analytics
+    # table by its exact name only (GET .../tables/aacaudit answers 404 ResourceNotFound, AACAudit exists). The phase
+    # re-read sent one GET per lowercase id, so 699 of the common group's 700 tables looked deleted:
+    # native-foundry-phase-instance-changed before any write. A listed table is read from its workspace's list.
+    document, cloud, before, after = observation_case(monkeypatch)
+    workspace = fl.arm_scope(RESOURCE.lower()) + "/providers/microsoft.operationalinsights/workspaces/la-cmn"
+    table = workspace + "/tables/aacaudit"
+    cloud.bodies[table] = {"id": workspace + "/tables/AACAudit", "name": "AACAudit",
+                           "properties": {"retentionInDays": 30, "plan": "Analytics", "provisioningState": "Succeeded",
+                                          "schema": {"name": "AACAudit", "columns": [{"name": "TimeGenerated"}]}}}
+    served, lists = cloud.request, []
+
+    def case_sensitive(method, url, audience, data=None, headers=None, allowed=(200,)):
+        path = unquote(urlsplit(url).path)
+        if method == "GET" and path.lower() == table and path != cloud.bodies[table]["id"]:
+            return 404, {}, {"error": {"code": "ResourceNotFound",
+                                       "message": "The specified table: 'aacaudit' does not exist."}}
+        return served(method, url, audience, data, headers, allowed)
+
+    def collection(path, api_version, extension=False):
+        assert path.lower() == workspace + "/tables"
+        lists.append(api_version)
+        return [copy.deepcopy(cloud.bodies[table])], None
+
+    cloud.request, cloud.collection = case_sensitive, collection
+    fl.freeze_foundry_lifecycle(cloud, document, ROOT)
+    seal(document)
+    closure, bodies = native_closure(cloud, document["locks"]["scopes"])
+    receipt = {"deployments": [], "run_id": document["run_id"], "manifest_hash": document["manifest_hash"],
+               "status": "running", "foundry_initial_observations": fl.foundry_inventory_observations(
+                   document, closure, bodies)}
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    assert len(cloud.executed) == 3 and lists
+    assert all(table in phase["resources"] for phase in receipt["foundry_phase_observations"])
+
+
+def appearing_table_case(monkeypatch):
+    """observation_case with one listed workspace table; returns a switch that lets Azure create AzureDiagnostics
+    and the table body that changes AACAudit as the workspace's list and its GET then answer."""
+    document, cloud, before, after = observation_case(monkeypatch)
+    workspace = fl.arm_scope(RESOURCE.lower()) + "/providers/microsoft.operationalinsights/workspaces/la-cmn"
+    table = {"id": workspace + "/tables/AACAudit", "name": "AACAudit",
+             "properties": {"retentionInDays": 30, "plan": "Analytics", "provisioningState": "Succeeded",
+                            "schema": {"name": "AACAudit", "columns": [{"name": "TimeGenerated"}]}}}
+    created = {"id": workspace + "/tables/AzureDiagnostics", "name": "AzureDiagnostics",
+               "properties": {"retentionInDays": 30, "plan": "Analytics", "provisioningState": "Succeeded",
+                              "schema": {"name": "AzureDiagnostics", "columns": [{"name": "identity_claim_oid_g"}]}}}
+    cloud.bodies[workspace] = {"id": workspace, "name": "la-cmn", "type": "Microsoft.OperationalInsights/workspaces",
+                               "location": "swedencentral", "properties": {"retentionInDays": 30}}
+    cloud.bodies[table["id"].lower()] = table
+    state = {"created": False}
+
+    def collection(path, api_version, extension=False):
+        assert path.lower() == workspace + "/tables"
+        return [copy.deepcopy(table)] + ([copy.deepcopy(created)] if state["created"] else []), None
+
+    def create():
+        state["created"] = True
+        cloud.bodies[created["id"].lower()] = copy.deepcopy(created)
+
+    cloud.collection = collection
+    fl.freeze_foundry_lifecycle(cloud, document, ROOT)
+    seal(document)
+    closure, bodies = native_closure(cloud, document["locks"]["scopes"])
+    receipt = {"deployments": [], "run_id": document["run_id"], "manifest_hash": document["manifest_hash"],
+               "status": "running", "foundry_initial_observations": fl.foundry_inventory_observations(
+                   document, closure, bodies)}
+    return document, cloud, receipt, created["id"].lower(), create, table
+
+
+def test_foundry_phases_accept_a_table_azure_creates_mid_run(monkeypatch):
+    # aif-177 run 2581 (2026-11-28): Key Vault audit logs reached the common workspace while project001's worker ran,
+    # so Log Analytics created AzureDiagnostics after the initial observations. 957 of 958 observed resources were
+    # unchanged, yet the live inventory check before the first phase's write refused the new table
+    # (native-foundry-phase-instance-changed). Rule T (approved 2026-11-24): Azure creates workspace tables, so a
+    # new table of an observed workspace is accepted and observed from then on; every observed body still counts.
+    document, cloud, receipt, created, create, _ = appearing_table_case(monkeypatch)
+    create()
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    assert len(cloud.executed) == 3
+    assert created not in receipt["foundry_initial_observations"]
+    assert all(created in phase["resources"] for phase in receipt["foundry_phase_observations"])
+    fl.verify_foundry_observation_history(document, receipt)
+    last = receipt["foundry_phase_observations"][-1]
+    fl.verify_foundry_live_inventory(cloud, Mock(spec=["assert_held"]), document, last["resources"],
+                                     closure_hash=last["closure_hash"])
+
+
+def test_foundry_final_inventory_accepts_a_table_azure_creates_after_the_last_phase(monkeypatch):
+    document, cloud, receipt, created, create, _ = appearing_table_case(monkeypatch)
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    last = receipt["foundry_phase_observations"][-1]
+    assert created not in last["resources"]
+    create()
+    fl.verify_foundry_live_inventory(cloud, Mock(spec=["assert_held"]), document, last["resources"],
+                                     closure_hash=last["closure_hash"])
+    closure, bodies = native_closure(cloud, document["locks"]["scopes"])
+    assert fl.foundry_observations_match(fl.foundry_inventory_observations(document, closure, bodies), last["resources"])
+    assert fl.foundry_closure_hash(closure) == last["closure_hash"]
+
+
+def test_foundry_phases_still_refuse_a_changed_table(monkeypatch):
+    document, cloud, receipt, created, create, table = appearing_table_case(monkeypatch)
+    create()
+    table["properties"]["retentionInDays"] = 90
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+        fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    assert not cloud.executed
+
+
+def what_if_representation(monkeypatch):
+    """ARM what-if answers in its own resource representation: before and after carry apiVersion and leave out
+    etag and systemData, so neither ever fingerprints like the same resource's GET body."""
+    served = ActualWhatIfCloud.request
+
+    def request(self, method, url, audience, data=None, headers=None, allowed=(200,)):
+        status, answer_headers, body = served(self, method, url, audience, data, headers, allowed)
+        if method == "POST" and "/whatIf?" in url:
+            for change in body["properties"]["changes"]:
+                for side in ("before", "after"):
+                    if isinstance(change.get(side), dict):
+                        change[side] = {**{key: value for key, value in change[side].items()
+                                           if key not in ("etag", "systemData")}, "apiVersion": "2024-06-01"}
+        return status, answer_headers, body
+
+    monkeypatch.setattr(ActualWhatIfCloud, "request", request)
+
+
+def test_foundry_phases_compare_what_if_rows_with_what_if_rows(monkeypatch):
+    # aif-176 run 2574 (2026-11-28): Prepare froze phase 1's rows from ARM's what-if, whose before body is not a GET
+    # body. The worker compared each declared row's what-if before hash with its GET observation, so the 14 private
+    # DNS zones and links, the registry, its endpoint and the project group project001 redeploys unchanged or
+    # modified all looked changed (native-foundry-initial-instance-changed) though COMMON's own receipt proved the
+    # same GET hashes. Re-running each reviewed preview proves the what-if side; observations prove the GET side.
+    what_if_representation(monkeypatch)
+    document, cloud, before, after = observation_case(monkeypatch)
+    zone = fl.arm_scope(RESOURCE.lower()) + "/providers/microsoft.network/privatednszones/privatelink.redis.azure.net"
+    cloud.bodies[zone] = {"id": zone, "type": "Microsoft.Network/privateDnsZones", "location": "global",
+                          "etag": "fd9e7417-84f5-4959-8a43-7555c4339037", "properties": {"provisioningState": "Succeeded"}}
+    cloud.planned[zone] = copy.deepcopy(cloud.bodies[zone])
+    phases = document["deployment"]["foundry_lifecycle"]["phases"]
+    cloud.expanded[tuple(phases[0]["step_ids"])].append(zone)
+    # A resource several phases declare (in project001 the project group) is a row of each phase's own preview.
+    cloud.expanded.setdefault(tuple(phases[1]["step_ids"]), []).extend([zone, RESOURCE.lower()])
+    document["deployment"]["changes"] = fl.evaluate_what_if(
+        cloud, document, {"id": "factory", "scope": "subscription"}, fl.combined_plan_payload(cloud, document, ROOT))
+    fl.freeze_foundry_lifecycle(cloud, document, ROOT)
+    seal(document)
+    rows = {row["resource_id"]: row for row in document["deployment"]["foundry_lifecycle"]["phases"][0]["changes"]}
+    assert rows[zone]["change_type"] == "NoChange" and rows[RESOURCE.lower()]["change_type"] == "Modify"
+    closure, bodies = native_closure(cloud, document["locks"]["scopes"])
+    receipt = {"deployments": [], "run_id": document["run_id"], "manifest_hash": document["manifest_hash"],
+               "status": "running", "foundry_initial_observations": fl.foundry_inventory_observations(
+                   document, closure, bodies)}
+    assert receipt["foundry_initial_observations"][zone]["body_hash"] != rows[zone]["before_hash"]
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    assert len(cloud.executed) == 3
+    assert cloud.bodies[RESOURCE.lower()] == after
+    fl.verify_foundry_phase_receipts(document, receipt)
 
 
 def test_real_multiphase_what_if_accepts_only_reviewed_owned_postphase_observations(monkeypatch):
@@ -1528,7 +1731,9 @@ def preserved_network_case(monkeypatch, *, grant_exists):
         result, bodies = simple_plan_closure(cloud, scopes, versions)
         for identifier, row in result["resources"].items():
             row.update(type=fl.resource_type_from_id(identifier),
-                       api_version=(versions or {}).get(identifier, row["api_version"]))
+                       api_version=(versions or {}).get(identifier, row["api_version"]),
+                       body_hash=fl.resource_digest(bodies[identifier]),
+                       etag=fl.resource_etag(bodies[identifier], {}))
         for identifier, row in result["groups"].items():
             row.update(body_hash=fl.digest(bodies[identifier]), etag=bodies[identifier].get("etag"))
         return result, bodies
@@ -2356,3 +2561,505 @@ def test_the_recorded_drift_cannot_be_hidden_after_review(monkeypatch):
     document["deployment"]["foundry_identity_continuation"].pop("revalidation")
     with pytest.raises(fl.Blocked):
         fl.validate_foundry_identity_continuation(document)
+
+
+# Rule S (Joakim, 2026-11-28 ~22:50 UTC: "Accept Azure side resources"). aif82 run 2615: after foundry-prerequisites
+# the live closure held 260 resources the plan never named (NSG rules, PE NICs, zone-group A records, role assignments
+# our own RBAC steps wrote, an App Insights Failure Anomalies rule, VNet tagged traffic consumers) and lacked 18 planned
+# ids of types the closure never reads (zone groups, Cosmos SQL databases/containers, blob containers, file shares).
+SIDE_G = GROUP.lower()
+SIDE_NSG = SIDE_G + "/providers/microsoft.network/networksecuritygroups/nsg-one"
+SIDE_PE = SIDE_G + "/providers/microsoft.network/privateendpoints/sa-blob-pend"
+SIDE_NIC = SIDE_G + "/providers/microsoft.network/networkinterfaces/sa-blob-pend-nic"
+SIDE_ZONE = SIDE_G + "/providers/microsoft.network/privatednszones/privatelink.blob.core.windows.net"
+SIDE_COMPONENT = SIDE_G + "/providers/microsoft.insights/components/ain-one"
+SIDE_VNET = SIDE_G + "/providers/microsoft.network/virtualnetworks/vnt-one"
+SIDE_ACR = SIDE_G + "/providers/microsoft.containerregistry/registries/acr-one"
+SIDE_GUID = "9ca5399e-3ba7-417c-a235-8ac217a97330"
+SIDE_DEPLOYMENT = "/subscriptions/" + GROUP.split("/")[2] + "/providers/Microsoft.Resources/deployments/phase-step"
+SIDE_NESTED = GROUP + "/providers/Microsoft.Resources/deployments/nested-rbac"
+SIDE_FOREIGN_GRANT = SIDE_ACR + "/providers/microsoft.authorization/roleassignments/22222222-2222-2222-2222-222222222222"
+
+
+def side_case():
+    """Known (planned or observed) ids, the phase's written ids, and a snapshot whose extras are Azure's side effects,
+    a role assignment of the phase's own nested deployment, and three resources nothing explains."""
+    rule = SIDE_NSG + "/securityrules/allow-https"
+    ipconfig = SIDE_NIC + "/ipconfigurations/privateendpointipconfig"
+    record = SIDE_ZONE + "/a/saone"
+    forged = SIDE_ZONE + "/a/forged"
+    detector = SIDE_G + "/providers/microsoft.alertsmanagement/smartdetectoralertrules/failure anomalies - ain-one"
+    consumer = SIDE_VNET + "/taggedtrafficconsumers/microsoft.storage.swedencentral"
+    granted = SIDE_G + "/providers/microsoft.authorization/roleassignments/11111111-1111-1111-1111-111111111111"
+    foreign = SIDE_G + "/providers/microsoft.storage/storageaccounts/foreign"
+    bodies = {
+        SIDE_PE: {"id": SIDE_PE, "properties": {"resourceGuid": SIDE_GUID, "networkInterfaces": [{"id": SIDE_NIC}]}},
+        SIDE_NIC: {"id": SIDE_NIC, "properties": {"privateEndpoint": {"id": SIDE_PE.replace("privateendpoints",
+                                                                                            "privateEndpoints")}}},
+        record: {"id": record, "properties": {"metadata": {
+            "creator": "created by private endpoint sa-blob-pend with resource guid " + SIDE_GUID}}},
+        forged: {"id": forged, "properties": {"metadata": {
+            "creator": "created by private endpoint sa-blob-pend with resource guid " + str(uuid.uuid4())}}},
+        detector: {"id": detector, "properties": {"detector": {"id": "FailureAnomaliesDetector"},
+                                                  "scope": [SIDE_COMPONENT.replace("components", "Components")]}},
+    }
+    known = {SIDE_G, SIDE_NSG, SIDE_PE, SIDE_ZONE, SIDE_COMPONENT, SIDE_VNET, SIDE_ACR}
+    snapshot = {key: {"body_hash": "0" * 64} for key in known | {
+        rule, SIDE_NIC, ipconfig, record, forged, detector, consumer, granted, SIDE_FOREIGN_GRANT, foreign}}
+    accepted = {rule: "nested-child", SIDE_NIC: "endpoint-nic", ipconfig: "nested-child",
+                record: "endpoint-dns-record", detector: "failure-anomalies-rule",
+                consumer: "tagged-traffic-consumer", granted: "deployment-operation"}
+    return known, {SIDE_NSG, SIDE_PE}, snapshot, bodies, accepted, {forged, SIDE_FOREIGN_GRANT, foreign}
+
+
+class OperationsCloud:
+    """ARM's deployment operations: the phase's deployment nests another that created one role assignment; a Read
+    operation (an existing resource the template only references) creates nothing."""
+
+    def __init__(self, granted):
+        self.urls = []
+        self.pages = {
+            SIDE_DEPLOYMENT.lower(): [
+                {"properties": {"provisioningOperation": "Create", "targetResource": {
+                    "id": SIDE_NESTED, "resourceType": "Microsoft.Resources/deployments"}}},
+                {"properties": {"provisioningOperation": "Read", "targetResource": {
+                    "id": SIDE_FOREIGN_GRANT, "resourceType": "Microsoft.Authorization/roleAssignments"}}},
+                {"properties": {"provisioningOperation": "EvaluateDeploymentOutput"}}],
+            SIDE_NESTED.lower(): [{"properties": {"provisioningOperation": "Create", "targetResource": {
+                "id": granted, "resourceType": "Microsoft.Authorization/roleAssignments"}}}]}
+
+    def request(self, method, url, audience, data=None, headers=None, allowed=(200,)):
+        assert method == "GET" and url.startswith(fl.ARM) and "/operations?api-version=" in url
+        self.urls.append(url)
+        path = unquote(urlsplit(url).path).lower().removesuffix("/operations")
+        return 200, {}, {"value": copy.deepcopy(self.pages[path])}
+
+
+def test_foundry_side_resources_accept_only_azure_side_effects_and_own_deployment_targets():
+    known, written, snapshot, bodies, accepted, refused = side_case()
+    granted = next(key for key, reason in accepted.items() if reason == "deployment-operation")
+    cloud = OperationsCloud(granted)
+    receipt = {"deployments": [{"step_id": "step-rbac", "id": SIDE_DEPLOYMENT, "status": "succeeded"},
+                               {"step_id": "other-phase", "id": SIDE_DEPLOYMENT + "-other", "status": "succeeded"}]}
+    side = fl.foundry_side_resources(cloud, receipt, {"step_ids": ["step-rbac"]}, snapshot, bodies, known, written)
+    assert side == accepted
+    assert not set(side) & refused
+    assert len(cloud.urls) == 2  # the phase's own deployment and its nested one; never another phase's deployment
+
+
+def test_foundry_side_resources_read_no_deployment_operations_without_leftover_extras():
+    known, written, snapshot, bodies, accepted, refused = side_case()
+    granted = next(key for key, reason in accepted.items() if reason == "deployment-operation")
+    for key in refused | {granted}:
+        snapshot.pop(key)
+    cloud = OperationsCloud(granted)
+    side = fl.foundry_side_resources(cloud, {"deployments": []}, {"step_ids": []}, snapshot, bodies, known, written)
+    assert side == {key: reason for key, reason in accepted.items() if key != granted}
+    assert cloud.urls == []
+
+
+def test_foundry_unread_planned_ids_are_checked_through_their_observed_parent():
+    account = SIDE_G + "/providers/microsoft.storage/storageaccounts/saone"
+    cosmos = SIDE_G + "/providers/microsoft.documentdb/databaseaccounts/cosmos-one"
+    container = account + "/blobservices/default/containers/data"
+    share = account + "/fileservices/default/shares/files"
+    zone_group = SIDE_PE + "/privatednszonegroups/default"
+    database = cosmos + "/sqldatabases/db"
+    cosmos_container = database + "/containers/items"
+    orphan = SIDE_G + "/providers/microsoft.storage/storageaccounts/gone/blobservices/default/containers/data"
+    planned = {container, share, zone_group, database, cosmos_container, orphan, SIDE_NSG}
+    snapshot = {key: {} for key in (SIDE_G, account, cosmos, SIDE_PE)}
+    assert fl.foundry_unread_planned(planned, snapshot) == {container, share, zone_group, database, cosmos_container}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_foundry_phases_observe_azure_side_resources_and_still_refuse_a_foreign_one(monkeypatch, foreign):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    child = ACCOUNT + "/privateendpointconnections/pec-one"
+    granted = SIDE_G + "/providers/microsoft.authorization/roleassignments/33333333-3333-3333-3333-333333333333"
+    outsider = SIDE_G + "/providers/microsoft.storage/storageaccounts/outsider"
+    phases = document["deployment"]["foundry_lifecycle"]["phases"]
+    served, children = cloud.request, set()
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        path = unquote(urlsplit(url).path).lower()
+        if method == "GET" and path.endswith("/operations"):
+            targets = [granted] if path.removesuffix("/operations") in children else []
+            return 200, {}, {"value": [{"properties": {"provisioningOperation": "Create", "targetResource": {
+                "id": target, "resourceType": "Microsoft.Authorization/roleAssignments"}}} for target in targets]}
+        answer = served(method, url, audience, data, headers, allowed)
+        if (method == "PUT" and "/providers/microsoft.resources/deployments/" in path and ACCOUNT in cloud.bodies
+                and child not in cloud.bodies):
+            children.update(fl.deployment_endpoint(document, step).removeprefix(fl.ARM).lower()
+                            for step in document["deployment"]["steps"] if step["id"] in phases[1]["step_ids"])
+            cloud.bodies[child] = {"id": child, "properties": {"privateLinkServiceConnectionState": {
+                "status": "Approved"}}}
+            cloud.bodies[granted] = {"id": granted, "properties": {"principalId": UAMI_PRINCIPAL, "scope": GROUP}}
+            if foreign:
+                cloud.bodies[outsider] = {"id": outsider, "tags": {}, "properties": {}}
+        return answer
+
+    cloud.request = request
+    if foreign:
+        with pytest.raises(fl.Blocked, match="native-foundry-phase-observation-incomplete"):
+            fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(),
+                                  Mock())
+        assert len(receipt["foundry_phase_observations"]) == 1
+        return
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    first, second, third = receipt["foundry_phase_observations"]
+    assert child not in first["resources"] and second["side_resources"] == {
+        child: "nested-child", granted: "deployment-operation"}
+    assert child in third["resources"] and granted in third["resources"] and third["side_resources"] == {}
+    fl.verify_foundry_observation_history(document, receipt)
+    fl.verify_foundry_live_inventory(cloud, Mock(spec=["assert_held"]), document, third["resources"],
+                                     closure_hash=third["closure_hash"])
+    tampered = copy.deepcopy(receipt)
+    tampered["foundry_phase_observations"][1]["side_resources"][child] = "looks-harmless"
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-observations-incomplete"):
+        fl.verify_foundry_observation_history(document, tampered)
+
+
+# Rule S, embedded children (aif84 run 2629 / worker 2630, 2026-11-29): project001's network step created eight
+# snt-prj001-* subnets as child resources of the common VNet. The VNet's own what-if row stayed NoChange, but its GET
+# body embeds every subnet (and each subnet the ipConfigurations of the NICs in it), so foundry-prerequisites refused
+# it (native-foundry-phase-instance-changed). Removing exactly those eight embedded subnets gave back the VNet's
+# initial hash. A known resource the phase did not write passes only that way; any other change still blocks.
+def embedded_vnet_case():
+    old = {"id": SIDE_VNET.replace("resourcegroups", "resourceGroups") + "/subnets/snet-cmn", "name": "snet-cmn",
+           "properties": {"addressPrefix": "10.0.0.0/24"}}
+    before = {"id": SIDE_VNET, "type": "Microsoft.Network/virtualNetworks", "etag": 'W/"1"',
+              "properties": {"addressSpace": {"addressPrefixes": ["10.0.0.0/16"]}, "subnets": [copy.deepcopy(old)]}}
+    subnet = SIDE_VNET + "/subnets/snt-prj001-genai"
+    ipconfig = SIDE_NIC + "/ipconfigurations/privateendpointipconfig"
+    after = copy.deepcopy(before)
+    after["etag"] = 'W/"2"'
+    after["properties"]["subnets"][0]["properties"]["ipConfigurations"] = [{"id": ipconfig.upper()}]
+    after["properties"]["subnets"].append({"id": subnet.replace("resourcegroups", "resourceGroups"),
+                                           "name": "snt-prj001-genai", "properties": {
+                                               "addressPrefix": "10.0.6.0/25",
+                                               "ipConfigurations": [{"id": ipconfig.upper()}]}})
+    return before, after, subnet, ipconfig
+
+
+def test_foundry_embedded_children_restore_the_expected_body_only_with_new_children():
+    before, after, subnet, ipconfig = embedded_vnet_case()
+    expected = fl.observed_digest(SIDE_VNET, before)
+    assert fl.observed_digest(SIDE_VNET, after) != expected
+    assert fl.foundry_embedded_children(SIDE_VNET, after, expected, {subnet, ipconfig, SIDE_NIC}) == sorted(
+        {subnet, ipconfig})
+    # A reference to something this phase did not create stays, so the body never matches.
+    assert fl.foundry_embedded_children(SIDE_VNET, after, expected, {subnet}) is None
+    # Any other change of the parent still blocks.
+    changed = copy.deepcopy(after)
+    changed["properties"]["subnets"][0]["properties"]["addressPrefix"] = "10.0.1.0/24"
+    assert fl.foundry_embedded_children(SIDE_VNET, changed, expected, {subnet, ipconfig}) is None
+    # Nothing removed is never a match, even for an equal body.
+    assert fl.foundry_embedded_children(SIDE_VNET, before, expected, {subnet, ipconfig}) is None
+    assert fl.foundry_embedded_children(SIDE_VNET, after, None, {subnet, ipconfig}) is None
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_foundry_phases_accept_a_known_parent_that_embeds_children_the_phase_created(monkeypatch, foreign):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    workspace = fl.arm_scope(RESOURCE.lower()) + "/providers/microsoft.operationalinsights/workspaces/la-cmn"
+    assert workspace in receipt["foundry_initial_observations"]
+    phases = document["deployment"]["foundry_lifecycle"]["phases"]
+    assert any(row["resource_id"] == ACCOUNT and row["change_type"] == "Create" for row in phases[1]["changes"])
+    assert all(row["resource_id"] != workspace for phase in phases for row in phase["changes"]
+               if row["change_type"] in ("Create", "Modify"))
+    reference = (GROUP + "/providers/Microsoft.Storage/storageAccounts/elsewhere" if foreign
+                 else ACCOUNT.replace("resourcegroups", "resourceGroups"))
+    served = cloud.request
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        answer = served(method, url, audience, data, headers, allowed)
+        path = unquote(urlsplit(url).path).lower()
+        if (method == "PUT" and "/providers/microsoft.resources/deployments/" in path and ACCOUNT in cloud.bodies
+                and "linkedResources" not in cloud.bodies[workspace]["properties"]):
+            cloud.bodies[workspace]["properties"]["linkedResources"] = [{"id": reference}]
+        return answer
+
+    cloud.request = request
+    if foreign:
+        with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+            fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(),
+                                  Mock())
+        assert len(receipt["foundry_phase_observations"]) == 1
+        return
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    first, second, third = receipt["foundry_phase_observations"]
+    assert first["embedded_children"] == {} and third["embedded_children"] == {}
+    assert second["embedded_children"] == {workspace: [ACCOUNT]}
+    assert second["resources"][workspace] != first["resources"][workspace]
+    assert third["resources"][workspace] == second["resources"][workspace]
+    fl.verify_foundry_observation_history(document, receipt)
+    fl.verify_foundry_live_inventory(cloud, Mock(spec=["assert_held"]), document, third["resources"],
+                                     closure_hash=third["closure_hash"])
+    for children in ([workspace], [], [ACCOUNT, ACCOUNT]):
+        tampered = copy.deepcopy(receipt)
+        tampered["foundry_phase_observations"][1]["embedded_children"][workspace] = children
+        with pytest.raises(fl.Blocked, match="native-foundry-phase-observations-incomplete"):
+            fl.verify_foundry_observation_history(document, tampered)
+    tampered = copy.deepcopy(receipt)
+    del tampered["foundry_phase_observations"][1]["embedded_children"][workspace]
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+        fl.verify_foundry_observation_history(document, tampered)
+
+
+# aif86 run 2638 / worker 2639 (2026-11-29): foundry-prerequisites created twelve resources Azure owns or derives
+# (private endpoint NICs, the App Insights "Failure Anomalies" smart detector rule), which the phase observation
+# accepted as Rule S side resources. They did not exist at Prepare, so no reviewed cumulative preview lists them; the
+# account phase's own what-if returns them as Ignore rows, which arm_changes proves against the previous observation
+# and reports as NoChange. Such a row passes only when it is that exact proof: NoChange with before and after equal
+# to the observed body hash. Any other unreviewed row still refuses.
+def test_phase_what_if_accepts_unreviewed_rows_only_as_proofs_of_the_previous_observation():
+    reviewed = [{"resource_id": GROUP.lower(), "change_type": "Create", "before_hash": None, "after_hash": "a" * 64}]
+    nic = GROUP.lower() + "/providers/microsoft.network/networkinterfaces/kv-p001-pend-nic"
+    observed = {nic: {"body_hash": "b" * 64}}
+    proof = {"resource_id": nic, "change_type": "NoChange", "before_hash": "b" * 64, "after_hash": "b" * 64}
+    fl.verify_foundry_phase_changes(reviewed + [proof], reviewed, {}, observed)
+    for row, observations in (
+            (proof, None),
+            (proof, {nic: {"body_hash": "c" * 64}}),
+            ({**proof, "after_hash": "c" * 64}, observed),
+            ({**proof, "before_hash": "c" * 64}, observed),
+            ({**proof, "change_type": "Modify"}, observed),
+            ({**proof, "change_type": "Create", "before_hash": None}, observed)):
+        with pytest.raises(fl.Blocked, match="foundry-phase-what-if-changed"):
+            fl.verify_foundry_phase_changes(reviewed + [row], reviewed, {}, observations)
+    # The proof never stands in for a reviewed row the phase must still apply.
+    with pytest.raises(fl.Blocked, match="foundry-phase-what-if-incomplete"):
+        fl.verify_foundry_phase_changes([proof], reviewed, {}, observed)
+
+
+# Bug D (aif87 worker 2646, 2026-11-29): the readiness proof read the new Foundry account at FOUNDRY_API
+# (2025-04-01-preview), while the account phase's closure read it at the provider schema's newest version
+# (2026-11-01), whose body adds a365LoggingEnabled and a365Status. The unchanged account failed
+# native-foundry-readiness-instance-changed. A resource the run has observed is read again at that observation's
+# api-version, so two fingerprints of one resource always compare the same read.
+NEWEST_ACCOUNT_API = "2026-11-01"
+
+
+def newest_account_api_closure(cloud, scopes, resource_versions=None):
+    """native_closure where the Foundry account, unless pinned, is read at the provider's newest version."""
+    closure, bodies = native_closure(cloud, scopes, resource_versions)
+    api = (resource_versions or {}).get(ACCOUNT, NEWEST_ACCOUNT_API)
+    if ACCOUNT in bodies and api != fl.FOUNDRY_API:
+        bodies[ACCOUNT]["properties"] = {**bodies[ACCOUNT].get("properties", {}), "a365Status": "Disabled"}
+        closure["resources"][ACCOUNT].update(api_version=api, body_hash=fl.observed_digest(ACCOUNT, bodies[ACCOUNT]))
+    return closure, bodies
+
+
+def test_foundry_phases_read_an_observed_resource_again_at_the_api_version_it_was_observed_at(monkeypatch):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    monkeypatch.setattr(fl, "collect_resource_closure", newest_account_api_closure)
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    assert len(receipt["foundry_phase_observations"]) == 3
+    last = receipt["foundry_phase_observations"][-1]
+    assert last["resources"][ACCOUNT]["api_version"] == fl.FOUNDRY_API
+    fl.verify_foundry_observation_history(document, receipt)
+    locks = Mock(spec=["assert_held"])
+    fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+    # A real change of the account still blocks.
+    cloud.bodies[ACCOUNT]["properties"]["publicNetworkAccess"] = "Enabled"
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+        fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+
+
+def test_worker_final_closure_reads_the_account_at_its_readiness_api_version(monkeypatch):
+    document, cloud, locks = native_worker(monkeypatch, injected=False)
+    monkeypatch.setattr(fl, "collect_resource_closure", newest_account_api_closure)
+    result = fl.run_deployment_worker({"manifest": document, "lease_context": locks.held},
+        ROOT, document["run_id"], document["manifest_hash"], cloud, Mock())
+    assert result.get("error_code") is None, result.get("error_code")
+    assert result["status"] == "succeeded", result
+    assert result["foundry_final_closure"]["resources"][ACCOUNT]["api_version"] == fl.FOUNDRY_API
+
+
+# Rule G (aif87, 2026-11-29): the subscription's governance policy (DeployIfNotExists) added the diagnostic setting
+# setByPolicy-MCAPSGovernance to the new Foundry account minutes after the account phase created it, sending its logs
+# to a workspace outside the factory. It was the only one of 1,283 resources the account-phase observation could not
+# explain (native-foundry-phase-observation-incomplete), and it can appear after any later check. Like a Log Analytics
+# table (Rule T), a setByPolicy* diagnostic setting of an observed resource is accepted whenever it appears, observed
+# from then on, and left out of a closure hash (its row, references and its parent's diagnostic-settings list).
+GOVERNANCE_SETTING = ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/setbypolicy-mcapsgovernance"
+
+
+def governance_setting_body():
+    return {"id": GOVERNANCE_SETTING.replace("diagnosticsettings/setbypolicy-mcapsgovernance",
+                                             "diagnosticSettings/setByPolicy-MCAPSGovernance"),
+            "type": "Microsoft.Insights/diagnosticSettings", "name": "setByPolicy-MCAPSGovernance",
+            "properties": {"workspaceId": "/subscriptions/" + "0" * 8 + "-0000-4000-8000-000000000000/resourceGroups/"
+                           "McapsGovernance/providers/Microsoft.OperationalInsights/workspaces/mcaps-la",
+                           "logs": [{"categoryGroup": "allLogs", "enabled": True}]}}
+
+
+def test_governance_diagnostic_settings_of_observed_resources_are_azure_created():
+    recorded = {ACCOUNT: {}}
+    own = ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/default"
+    other = GROUP.lower() + "/providers/microsoft.storage/storageaccounts/elsewhere"
+    current = {ACCOUNT: {}, GOVERNANCE_SETTING: {}, own: {},
+               other + "/providers/microsoft.insights/diagnosticsettings/setbypolicy-mcapsgovernance": {}}
+    assert fl.azure_created_tables(current, recorded) == {GOVERNANCE_SETTING}
+
+
+def test_closure_hash_leaves_out_governance_diagnostic_settings():
+    collection = ACCOUNT + "/providers/microsoft.insights/diagnosticsettings"
+    own = {"id": collection + "/default", "name": "default", "properties": {"workspaceId": "la-cmn"}}
+
+    def closure(extra):
+        rows = [copy.deepcopy(own)] + ([governance_setting_body()] if extra else [])
+        result = {"providers": {}, "groups": {}, "inline": {},
+                  "resources": {ACCOUNT: {"body_hash": "a" * 64}, collection + "/default": {"body_hash": "b" * 64}},
+                  "references": {collection + "/default": ["la-cmn"]},
+                  "collections": {collection: {"api_version": "2021-05-01-preview",
+                                               "ids": sorted(row["id"].lower() for row in rows), "items": rows,
+                                               "body_hash": fl.digest(rows), "unsupported": None}}}
+        if extra:
+            result["resources"][GOVERNANCE_SETTING] = {"body_hash": "c" * 64}
+            result["references"][GOVERNANCE_SETTING] = ["mcaps-la"]
+        return result
+
+    assert fl.foundry_closure_hash(closure(True)) == fl.foundry_closure_hash(closure(False))
+    changed = closure(True)
+    changed["collections"][collection]["items"][0]["properties"]["workspaceId"] = "elsewhere"
+    assert fl.foundry_closure_hash(changed) != fl.foundry_closure_hash(closure(False))
+
+
+@pytest.mark.parametrize("after_last_phase", [False, True])
+def test_foundry_phases_accept_a_governance_diagnostic_setting_on_the_new_account(monkeypatch, after_last_phase):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    served, tables, settings = cloud.request, cloud.collection, GOVERNANCE_SETTING.rsplit("/", 1)[0]
+
+    def collection(path, api_version, extension=False):
+        if path.lower() == settings:  # the account's diagnostic settings list (read_ignored_instances)
+            return [copy.deepcopy(body) for key, body in cloud.bodies.items() if key.startswith(settings + "/")], None
+        return tables(path, api_version, extension)
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        answer = served(method, url, audience, data, headers, allowed)
+        if not after_last_phase and ACCOUNT in cloud.bodies and GOVERNANCE_SETTING not in cloud.bodies:
+            cloud.bodies[GOVERNANCE_SETTING] = governance_setting_body()
+        return answer
+
+    cloud.request, cloud.collection = request, collection
+    fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt, Mock(), Mock())
+    last = receipt["foundry_phase_observations"][-1]
+    assert (GOVERNANCE_SETTING in last["resources"]) is not after_last_phase
+    fl.verify_foundry_observation_history(document, receipt)
+    cloud.bodies[GOVERNANCE_SETTING] = governance_setting_body()
+    locks = Mock(spec=["assert_held"])
+    fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+    # Any other unplanned diagnostic setting still blocks.
+    cloud.bodies[ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/export"] = {
+        **governance_setting_body(), "id": ACCOUNT + "/providers/microsoft.insights/diagnosticsettings/export"}
+    with pytest.raises(fl.Blocked, match="native-foundry-phase-instance-changed"):
+        fl.verify_foundry_live_inventory(cloud, locks, document, last["resources"], closure_hash=last["closure_hash"])
+
+
+def test_observed_diagnostic_settings_are_read_again_from_their_parent_list():
+    # aif87 rehearsal (2026-11-29): ARM echoes the requested name in a diagnostic setting's body, so the GET of
+    # .../diagnosticsettings/setbypolicy-mcapsgovernance (the lowercase observed id) answered name
+    # "setbypolicy-mcapsgovernance" and its fingerprint differed from the recorded one, which the parent's list gives
+    # as "setByPolicy-MCAPSGovernance". A diagnostic setting is read again from that list, as the closure recorded it.
+    listed = governance_setting_body()
+    parent = GOVERNANCE_SETTING.rsplit("/", 1)[0]
+
+    class Echo:
+        def arm(self, method, identifier, api, allowed=(200,)):
+            body = copy.deepcopy(listed)
+            body["id"], body["name"] = identifier, identifier.rsplit("/", 1)[-1]
+            return 200, {}, body
+
+        def collection(self, path, api):
+            assert path == parent
+            return [copy.deepcopy(listed)], None
+
+    bodies = fl.read_observed_bodies(Echo(), {GOVERNANCE_SETTING: {"api_version": "2021-05-01-preview"}})
+    assert bodies[GOVERNANCE_SETTING] == listed
+    assert fl.observed_digest(GOVERNANCE_SETTING, bodies[GOVERNANCE_SETTING]) == fl.observed_digest(
+        GOVERNANCE_SETTING, listed)
+
+
+def test_diagnostic_setting_fingerprints_leave_out_the_retired_retention_policy():
+    # aif87 rehearsal (2026-11-29): step 09 declares the Foundry account's "default" diagnostic setting again in the
+    # project phase. Its Prepare row was a Create without retentionPolicy; now that the account phase created it, the
+    # what-if row is a Modify whose "after" carries the retentionPolicy {"enabled": false} ARM keeps on every log and
+    # metric entry (and whose delta only deletes ARM's own defaults), so the reviewed after hash no longer matched
+    # (foundry-phase-what-if-changed). Diagnostic-setting retention policies are retired; fingerprints leave them out.
+    def setting(retention):
+        extra = {"retentionPolicy": {"enabled": False, **({"days": 0} if retention == "get" else {})}} if retention else {}
+        return {"id": ACCOUNT + "/providers/Microsoft.Insights/diagnosticSettings/default", "name": "default",
+                "type": "Microsoft.Insights/diagnosticSettings", "apiVersion": "2021-05-01-preview",
+                "properties": {"workspaceId": "la-cmn", "logs": [{"categoryGroup": "allLogs", "enabled": True, **extra}],
+                               "metrics": [{"category": "AllMetrics", "enabled": True, **extra}]}}
+
+    created = fl.resource_digest(setting(None))
+    assert fl.resource_digest(setting("what-if")) == created
+    assert fl.resource_digest(setting("get")) == created
+    changed = setting("what-if")
+    changed["properties"]["logs"][0]["enabled"] = False
+    assert fl.resource_digest(changed) != created
+
+
+# aif89 worker 2660 (2026-11-30): the project phase created the Foundry project, its private endpoint and AI Search's
+# shared private links, so Azure filled in the account's associatedProjects and defaultProject, listed four
+# privateEndpointConnections and changed its etag. The account itself was not written again (lastModifiedAt stayed
+# its createdAt), yet the readiness proof hashed its raw body, so the phase observation stopped with
+# native-foundry-readiness-instance-changed. Those fields only mirror child resources the closure inventories on
+# their own; the account's fingerprint leaves them out, as it is used for the readiness proof and every later check.
+# Any change of the account's own configuration still blocks.
+def account_derived_change(body):
+    body["etag"] = '"after-project"'
+    body.setdefault("properties", {}).update(
+        associatedProjects=["project"], defaultProject="project",
+        privateEndpointConnections=[{"id": ACCOUNT + "/privateendpointconnections/pe.1", "name": "pe.1",
+                                     "properties": {"privateLinkServiceConnectionState": {"status": "Approved"}}}])
+
+
+def test_foundry_account_fingerprint_leaves_out_what_its_children_mirror():
+    body = {"id": ACCOUNT, "type": "Microsoft.CognitiveServices/accounts", "etag": '"1"', "kind": "AIServices",
+            "identity": {"principalId": "p"}, "properties": {"publicNetworkAccess": "Disabled",
+                                                             "privateEndpointConnections": []}}
+    changed = copy.deepcopy(body)
+    account_derived_change(changed)
+    assert fl.observed_digest(ACCOUNT, changed) == fl.observed_digest(ACCOUNT, body)
+    for field, value in (("publicNetworkAccess", "Enabled"), ("disableLocalAuth", False)):
+        configured = copy.deepcopy(changed)
+        configured["properties"][field] = value
+        assert fl.observed_digest(ACCOUNT, configured) != fl.observed_digest(ACCOUNT, body)
+    swapped = copy.deepcopy(changed)
+    swapped["identity"]["principalId"] = "other"
+    assert fl.observed_digest(ACCOUNT, swapped) != fl.observed_digest(ACCOUNT, body)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_foundry_project_phase_keeps_readiness_when_azure_mirrors_new_children(monkeypatch, configured):
+    document, cloud, receipt, _, _, _ = appearing_table_case(monkeypatch)
+    served, writes = cloud.request, []
+
+    def request(method, url, audience, data=None, headers=None, allowed=(200,)):
+        existed = ACCOUNT in cloud.bodies
+        answer = served(method, url, audience, data, headers, allowed)
+        path = unquote(urlsplit(url).path).lower()
+        if method == "PUT" and "/providers/microsoft.resources/deployments/" in path and existed:
+            writes.append(path)
+            if len(writes) == 1:
+                account_derived_change(cloud.bodies[ACCOUNT])
+                if configured:
+                    cloud.bodies[ACCOUNT]["properties"]["publicNetworkAccess"] = "Enabled"
+        return answer
+
+    cloud.request = request
+    run = lambda: fl.run_foundry_phases(cloud, Mock(spec=["assert_held", "authorize"]), document, ROOT, receipt,
+                                        Mock(), Mock())
+    if configured:
+        with pytest.raises(fl.Blocked, match="native-foundry-(phase|readiness)-instance-changed"):
+            run()
+        return
+    run()
+    assert writes and len(receipt["foundry_phase_observations"]) == 3
+    fl.verify_foundry_observation_history(document, receipt)
+    fl.verify_foundry_live_readiness(cloud, Mock(spec=["assert_held", "authorize"]), document, receipt,
+                                     lambda seconds: None)

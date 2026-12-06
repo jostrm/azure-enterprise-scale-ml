@@ -16,7 +16,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, build_opener
 from urllib.response import addinfourl
@@ -1536,6 +1536,8 @@ def test_accepted_source_keeps_exact_checkout_without_reresolving_a_moving_ref(w
             return fl.SOURCE_ORIGIN
         if argv[1] == "show":
             return Path(fl.__file__).read_text(encoding="utf-8").strip()
+        if argv[1] == "merge-base":
+            raise fl.Blocked("command-failed")  # a local ancestry read: unrelated history still blocks
         raise AssertionError("Accepted source must not fetch, checkout, or query its moving ref")
 
     cloud.command = command
@@ -1738,6 +1740,63 @@ def test_scoped_templates_guard_commits_and_use_protected_input():
         compile(script.split("\n", 1)[1].rsplit("\nPY", 1)[0], "protected-worker-transport", "exec")
 
 
+def ado_worker_input(variables, template="factory-lifecycle-single-writer-ado.yml"):
+    """Run the ADO worker step's inline transport as the agent does: a macro of a queued variable expands, an
+    undefined one stays literal text. Returns the bytes the transport pipes to the worker."""
+    def steps(node):
+        if isinstance(node, dict):
+            if "factory_lifecycle.py" in str(node.get("inputs", {}).get("inlineScript", "")):
+                yield node
+            for value in node.values():
+                yield from steps(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from steps(value)
+
+    step = next(steps(yaml.safe_load((ROOT / "bootstrap/templates" / template).read_text())))
+    env = {}
+    for key, value in step["env"].items():
+        value = str(value)
+        name = value[2:-1] if value.startswith("$(") and value.endswith(")") else None
+        env[key] = variables[name]["value"] if name in variables else value
+    script = step["inputs"]["inlineScript"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    captured = {}
+
+    def run(args, input, shell):
+        captured["input"] = input
+        return SimpleNamespace(returncode=0)
+
+    with patch.dict(os.environ, env), patch("subprocess.run", run):
+        try:
+            exec(compile(script, "protected-worker-transport", "exec"), {"__name__": "__main__"})
+        except SystemExit as stop:
+            if stop.code != 0:
+                raise
+    return captured["input"]
+
+
+@pytest.mark.parametrize("template", ["factory-lifecycle-ado.yml", "factory-lifecycle-single-writer-ado.yml"])
+def test_ado_worker_envelope_fits_the_linux_per_variable_limit(template):
+    # aif-173 run 2552 (2026-11-27): project001's 824 KB envelope went to the worker as one secret variable. Linux caps
+    # one environment string at 128 KiB (MAX_ARG_STRLEN), so the agent could not start git ("Argument list too long")
+    # and the worker failed before checkout. The envelope now travels compressed in chunks, as on GitHub.
+    document = {"run_id": "run", "blob": os.urandom(300 * 1024).hex()}
+    locks = SimpleNamespace(held={"run_id": "run"})
+    variables = fl.ado_envelope_variables(document, locks)
+    assert len(variables) > 3 and "AIFACTORY_ENVELOPE_JSON" not in variables
+    assert all(len(name) + len(row["value"]) < 64 * 1024 for name, row in variables.items())
+    assert all(row["isSecret"] is True for name, row in variables.items() if name != "AIFACTORY_ENVELOPE_CHUNKS")
+    assert ado_worker_input(variables, template) == fl.protected_worker_envelope(document, locks)
+
+
+def test_ado_worker_transport_refuses_an_incomplete_envelope():
+    document = {"run_id": "run", "blob": os.urandom(100 * 1024).hex()}
+    variables = fl.ado_envelope_variables(document, SimpleNamespace(held={"run_id": "run"}))
+    variables.pop("AIFACTORY_ENVELOPE_1")
+    with pytest.raises(SystemExit, match="incomplete"):
+        ado_worker_input(variables)
+
+
 def successful_worker_receipt(document):
     return {"schema": 1, "run_id": document["run_id"], "manifest_hash": document["manifest_hash"],
             "source_commit": document["source"]["commit"], "target": document["target"], "status": "succeeded",
@@ -1870,8 +1929,57 @@ def test_new_ado_scoped_template_uses_namespaced_connection_exact_commit_and_wor
     assert payload["resources"]["repositories"]["self"]["version"] == document["route"]["commit"]
     assert payload["templateParameters"]["serviceConnection"] == document["route"]["auth_namespace"]
     assert payload["templateParameters"]["vmImage"] == "ubuntu-latest"
-    assert payload["variables"]["AIFACTORY_ENVELOPE_JSON"]["isSecret"]
+    assert payload["variables"]["AIFACTORY_ENVELOPE_0"]["isSecret"]
+    assert json.loads(ado_worker_input(payload["variables"], "factory-lifecycle-ado.yml"))["manifest"] == document
     assert receipt["worker_receipt"]["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("consumer_newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("template_name", ["factory-lifecycle-ado.yml"])
+def test_ado_scoped_self_hosted_dispatch_omits_empty_template_parameters(template_name, consumer_newline):
+    # aif-180 run 2599 (2026-11-28): the consumer's copy was committed with CRLF, the template's own line endings, and
+    # git show answers LF; line endings are not template content, so either copy is the trusted template.
+    # ADO answers 400 "The 'vmImage' parameter is not a valid String." for "" (aif-163 run 2493);
+    # omitted parameters take the template's '' default instead.
+    document, _ = scoped_manifest()
+    document["route"]["runner"] = {"kind": "self-hosted", "os": "linux", "pool": "esaf-lifecycle-external"}
+    cloud = FakeCloud()
+    cloud.enrollment = scoped_enrollment(document)
+    document["locks"]["coordination_hash"] = fl.digest(cloud.enrollment)
+    seal(document)
+    cloud.runs["runs/" + document["run_id"] + ".worker.json"] = successful_worker_receipt(document)
+    locks = fl.BlobLocks(cloud, document)
+    locks.acquire()
+    template = (ROOT / "bootstrap/templates" / template_name).read_text().strip()
+    cloud.command = Mock(return_value=template)
+    original = cloud.request
+    calls = []
+
+    def request(method, url, audience, data=None, **kwargs):
+        if not url.startswith("https://dev.azure.com/"):
+            return original(method, url, audience, data, **kwargs)
+        calls.append((method, url, data))
+        if "/serviceendpoint/endpoints?" in url:
+            result = {"value": [{"name": document["route"]["auth_namespace"],
+                                 "authorization": {"scheme": "WorkloadIdentityFederation", "parameters": {"tenantid": TENANT}},
+                                 "data": {"subscriptionId": SUB}}]}
+        elif "/items?" in url:
+            result = {"content": template.replace("\n", consumer_newline) + consumer_newline}
+        elif "/build/definitions?" in url:
+            result = {"value": [{"id": 7, "repository": {"name": "consumer"}, "process": {"yamlFilename": fl.SCOPED_ADO}}]}
+        elif method == "POST":
+            result = {"id": 43}
+        else:
+            result = {"state": "completed", "result": "succeeded",
+                      "resources": {"repositories": {"self": {"version": document["route"]["commit"]}}}}
+        return 200, {}, result
+
+    cloud.request = request
+    fl.ado_scoped(cloud, locks, document, ROOT, {}, lambda: None, sleep=Mock())
+    parameters = next(data for method, _, data in calls if method == "POST")["templateParameters"]
+    assert parameters["runnerKind"] == "self-hosted" and parameters["agentPool"] == "esaf-lifecycle-external"
+    assert "vmImage" not in parameters and "agentName" not in parameters
+    assert all(value != "" for value in parameters.values())
 
 
 def test_combined_template_keeps_secret_values_out_of_template_and_orders_nested_phases():
@@ -3074,3 +3182,37 @@ def test_closure_walk_inventories_platform_managed_tables_from_their_list_withou
     changed.tables[0]["properties"]["plan"] = "Basic"
     assert fl.collect_resource_closure(changed, [GROUP])[0]["resources"] != closure["resources"]
     assert closure == fl.collect_resource_closure(WorkspaceTablesCloud(), [GROUP])[0]
+
+
+def test_failed_command_names_the_command_and_sanitized_stderr(capsys):
+    """Live 2026-11-17: Prepare showed only command-failed; the operator could not tell which command failed."""
+    jwt = "eyJ" + "a" * 20 + "." + "b" * 20 + "." + "c" * 20
+    result = SimpleNamespace(returncode=1, stdout="", stderr=(
+        "ERROR: AADSTS700016 token " + jwt + " for https://user:secret@dev.azure.com/org failed\n"))
+    cloud = fl.Cloud(manifest(), command_runner=lambda *args, **kwargs: result, opener=Mock())
+    with pytest.raises(fl.Blocked) as raised:
+        cloud.command(["az", "account", "get-access-token", "--resource", "https://management.azure.com",
+                       "--subscription", "s"])
+    assert raised.value.args[0] == "command-failed"
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    event = [item for item in events if item.get("event") == "command-failed"][0]
+    assert event["command"] == "az account get-access-token" and event["returncode"] == 1
+    assert "AADSTS700016" in event["stderr"]
+    assert jwt not in event["stderr"] and "secret" not in event["stderr"] and len(event["stderr"]) <= 600
+
+
+def test_relative_source_root_compiles_templates_and_loads_network_helper(tmp_path, monkeypatch):
+    """Live 2026-11-17: pipelines pass --source-root azure-enterprise-scale-ml (relative); every template was refused."""
+    template = tmp_path / "src" / "environment_setup" / "main.bicep"
+    template.parent.mkdir(parents=True)
+    template.write_text("param a string")
+    helper = tmp_path / "src" / "bootstrap" / "lib" / "common_network_preservation.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("MARKER = 7\n")
+    monkeypatch.chdir(tmp_path)
+    result = SimpleNamespace(returncode=0, stdout=json.dumps({"parameters": {"a": {"type": "string"}}}), stderr="")
+    cloud = fl.Cloud(manifest(), command_runner=lambda *args, **kwargs: result, opener=Mock())
+    assert cloud.compile_template(Path("src"), "environment_setup/main.bicep")["parameters"] == {"a": {"type": "string"}}
+    assert fl._network_preservation_helper(Path("src")).MARKER == 7
+    with pytest.raises(fl.Blocked, match="canonical-template-unavailable"):
+        cloud.compile_template(Path("src"), "../outside.bicep")
