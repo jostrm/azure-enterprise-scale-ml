@@ -653,7 +653,7 @@ class NativeExecutor:
                     from pipeline_lifecycle_reconciliation import _not_found
                     _not_found(body, fl.absence_codes(row["id"], ("ResourceGroupNotFound",) if fl.RG_ID.fullmatch(row["id"])
                                else ("ResourceNotFound", "ParentResourceNotFound", "ResourceGroupNotFound")),
-                               "deleted-resource-absence-unverified")
+                               "deleted-resource-absence-unverified", row["id"])
                     removed.append(row["id"])
                     if row.get("already_absent") is True:
                         absent_at_review.add(row["id"].lower())

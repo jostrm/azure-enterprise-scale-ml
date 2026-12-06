@@ -2722,6 +2722,34 @@ def absence_codes(resource_id, codes):
     return tuple(codes)
 
 
+CAPABILITY_HOST_ID = re.compile(
+    r"/providers/microsoft\.cognitiveservices/accounts/[^/]+(?:/projects/[^/]+)?/capabilityhosts/[^/]+\Z", re.I)
+
+
+def proves_absence(resource_id, body, codes):
+    """Whether an ARM 404 answer's body proves resource_id is gone: the one rule every absence check asks.
+
+    Its error code is one of absence_codes(resource_id, codes), or it is a Cognitive Services capability host's own
+    not-found answer. aif-156 (2026-12-06, video 11 Scenario 6, run 2822): a GET for a deleted account or project
+    capability host (api-version 2025-06-01) answers 404 UserError, "CapabilityHost '...' not found in workspace
+    '...'", with an additionalInfo InnerError whose code is NotFoundError, instead of ResourceNotFound. UserError alone
+    is any caller mistake, so it proves absence only with that inner NotFoundError and only for a capability host.
+    A gone parent account still answers ParentResourceNotFound.
+    """
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in absence_codes(resource_id, codes):
+        return True
+    if error.get("code") != "UserError" or not CAPABILITY_HOST_ID.search(str(resource_id)):
+        return False
+    details = error.get("additionalInfo")
+    return isinstance(details, list) and any(
+        isinstance(item, dict) and item.get("type") == "InnerError" and isinstance(item.get("info"), dict)
+        and isinstance(item["info"].get("value"), dict) and item["info"]["value"].get("code") == "NotFoundError"
+        for item in details)
+
+
 def retired_project_remnant(owner, target):
     """The project id of a deleted project's remnant that the scale-set deletion owns, or None.
 

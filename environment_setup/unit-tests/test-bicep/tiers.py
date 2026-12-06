@@ -164,6 +164,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_bootstrap_scoped_creation_guard.py",
         "unit/test_bootstrap_teardown.py",
         "unit/test_bot_channel_etag_volatile.py",
+        "unit/test_capability_host_absence.py",
         "unit/test_closure_unlisted_child_type_reference.py",
         "unit/test_cloud_keepalive_reads.py",
         "unit/test_enrollment_grant_ownership.py",

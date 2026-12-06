@@ -80,9 +80,8 @@ def _evidence_warnings(observed, reviewed):
     ) else ["reconciliation-live-evidence-drift-new-review-required"]
 
 
-def _not_found(body, expected, code):
-    error = body.get("error") if isinstance(body, dict) else None
-    require(isinstance(error, dict) and error.get("code") in expected, code)
+def _not_found(body, expected, code, resource_id=None):
+    require(fl.proves_absence(resource_id, body, expected), code)
 
 
 def _journal_key(operation_id):
@@ -780,7 +779,7 @@ class NativeReconciliationEvidence:
                     status, _, body = cloud.arm("GET", resource_id, row.get("api_version", fl.RG_API), allowed=(200, 404))
                     require(status == 404, "reconciliation-pending-delete-unverified")
                     _not_found(body, fl.absence_codes(resource_id, ("ResourceNotFound", "ParentResourceNotFound")),
-                               "reconciliation-pending-delete-absence-unverified")
+                               "reconciliation-pending-delete-absence-unverified", resource_id)
                 # The native receipt predates DELETE and has no terminal response.
                 # A still-present resource cannot prove its asynchronous delete ended.
                 proofs.append({"resource_id": resource_id.lower(), "present": False})
@@ -842,7 +841,7 @@ class NativeReconciliationEvidence:
                         require(status == 404, "reconciliation-completed-delete-reappeared")
                         _not_found(body, fl.absence_codes(key, ("ResourceGroupNotFound",) if fl.RG_ID.fullmatch(key)
                                    else ("ResourceNotFound", "ParentResourceNotFound")),
-                                   "reconciliation-completed-delete-absence-unverified")
+                                   "reconciliation-completed-delete-absence-unverified", key)
                     outcome["effects"].append({"id": key, "present": False})
                 else:
                     status, _, body = cloud.arm("GET", row["id"], row.get("api_version", fl.RG_API),
