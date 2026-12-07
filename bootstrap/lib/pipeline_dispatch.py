@@ -167,8 +167,10 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class ProviderTransport:
     """Credentials stay in the environment and HTTP headers, never artifacts/argv."""
-    def __init__(self, provider, base, *, opener=None, max_bytes=MAX_BYTES):
+    def __init__(self, provider, base, *, opener=None, max_bytes=MAX_BYTES, public=False):
         self.provider, self.base = provider, base
+        # A public repository read (the purple source compare, Bug #16 part 3) may go without a token.
+        self.public = public is True and provider == "gha"
         # The GitHub host decides the token variable and artifact hosts: a github.com token never leaves github.com.
         self.host = _github_api_host(base) if provider == "gha" else None
         require(type(max_bytes) is int and 1 <= max_bytes <= 65 * 1024 * 1024, "response-limit-invalid")
@@ -180,8 +182,8 @@ class ProviderTransport:
                 "provider-url-outside-binding")
         if self.provider == "gha":
             token = github_host.token_from_environment(self.host, os.environ)
-            require(bool(token), "-or-".join(github_host.token_variables(self.host)) + "-required")
-            authorization = "Bearer " + token
+            require(bool(token) or self.public, "-or-".join(github_host.token_variables(self.host)) + "-required")
+            authorization = "Bearer " + token if token else None
         else:
             token = os.environ.get("SYSTEM_ACCESSTOKEN")
             if token:
@@ -192,6 +194,8 @@ class ProviderTransport:
                 authorization = "Basic " + base64.b64encode((":" + token).encode()).decode()
         headers = {"Authorization": authorization, "Accept": "application/json",
                    "Content-Type": "application/json", "User-Agent": "ESAF-pipelines/1"}
+        if authorization is None:
+            headers.pop("Authorization")
         if self.provider == "gha":
             headers["X-GitHub-Api-Version"] = "2022-11-28"
         payload = json.dumps(body).encode() if body is not None else None

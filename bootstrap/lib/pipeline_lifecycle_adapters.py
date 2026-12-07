@@ -961,5 +961,6 @@ def build_service(snapshot, *, repo_root, source_root, state_root, provider_cont
     adapters.reconciliation = admission.reconciliation = reconciliation
     from pipeline_lifecycle_bootstrap_recovery import BootstrapReconciliation
     adapters.bootstrap_reconciliation = admission.bootstrap_reconciliation = BootstrapReconciliation(provider, bootstrap)
+    from pipeline_provider import purple_source_descent
     return LifecycleService(store=journal, planner=adapters, executor=adapters, review=review,
-                            admission=admission, configuration=admission)
+                            admission=admission, configuration=admission, source_descent=purple_source_descent)

@@ -3,6 +3,7 @@ import argparse
 import copy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -32,8 +33,7 @@ def descends_from(transport, base, provider, repository, ancestor, commit):
     """Recovery may start from a newer consumer commit only when the stuck run's commit is its merge base."""
     if provider == "gha":
         _, _, value = transport.request("GET", f"{base}/compare/{ancestor}...{commit}")
-        valid = (isinstance(value, dict) and value.get("status") == "ahead" and value.get("behind_by") == 0
-                 and (value.get("merge_base_commit") or {}).get("sha") == ancestor)
+        valid = _github_ahead(value, ancestor)
     else:
         name = quote(unquote(urlsplit(repository).path).split("/")[4], safe="")
         _, _, value = transport.request(
@@ -44,8 +44,42 @@ def descends_from(transport, base, provider, repository, ancestor, commit):
     require(valid, "recovery-consumer-commit-not-descendant")
 
 
+def _github_ahead(value, ancestor):
+    """A GitHub compare answer proving ``ancestor`` is the merge base of a strictly newer commit."""
+    return (isinstance(value, dict) and value.get("status") == "ahead" and value.get("behind_by") == 0
+            and (value.get("merge_base_commit") or {}).get("sha") == ancestor)
+
+
+def source_descends_from(ancestor, commit, *, transport=None):
+    """A recovery may run newer purple code only when the stuck run's purple commit is its ancestor.
+
+    Bug #16 part 3: a product-bug stop is fixed on purple main and recovered onto that fix. The proof is the
+    same GitHub compare as descends_from, read from the public purple repository (with a token when the runner
+    has one). A diverged, behind, unknown or unanswered compare refuses: fail-closed. Returns the proof that the
+    recovery plan and its reconciliation audit record (old commit -> new commit).
+    """
+    from factory_lifecycle import SOURCE_ORIGIN
+    from pipeline_dispatch import ProviderTransport
+    require(all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{40}", value) for value in (ancestor, commit))
+            and ancestor != commit, "recovery-source-commit-not-descendant")
+    base = "https://api.github.com/repos/" + SOURCE_ORIGIN.removeprefix("https://github.com/")
+    transport = transport or ProviderTransport("gha", base, public=True)
+    try:
+        _, _, value = transport.request("GET", f"{base}/compare/{ancestor}...{commit}")
+    except DispatchError:
+        raise DispatchError("recovery-source-commit-not-descendant") from None
+    require(_github_ahead(value, ancestor), "recovery-source-commit-not-descendant")
+    return {"kind": "github-compare", "repository": SOURCE_ORIGIN, "base": ancestor, "head": commit,
+            "status": "ahead", "ahead_by": value.get("ahead_by"), "behind_by": 0, "merge_base": ancestor}
+
+
+def purple_source_descent(ancestor, commit):
+    """The descent proof LifecycleService.prepare_recovery uses (installed by build_service)."""
+    return source_descends_from(ancestor, commit)
+
+
 def wait_for_predecessor(operation_id, plan_hash, context, *, reader=None, transport=None,
-                         max_polls=120, poll_seconds=15, sleep=time.sleep, recovery=False):
+                         max_polls=120, poll_seconds=15, sleep=time.sleep, recovery=False, source_transport=None):
     """Continuation waits for its mutating finalizer; recovery waits for the old run."""
     from pipeline_dispatch import (
         GHA_WORKFLOW, ProviderReceiptReader, ProviderTransport, _ado_definition, _gha_identity, validate_binding,
@@ -57,13 +91,17 @@ def wait_for_predecessor(operation_id, plan_hash, context, *, reader=None, trans
     predecessor = parent["plan"].get("provider_context", {})
     # A recovery may run from a newer consumer commit (for example one that adds a missing worker pipeline);
     # descends_from proves the stuck run's commit is its ancestor. A continuation keeps the exact commit.
-    mutable = ("run_id", "correlation_id") + (("consumer_commit",) if recovery else ())
+    # Bug #16 part 3: a recovery may also run newer purple code. Its request digest then changes with its
+    # source_commit, both or neither, and source_descends_from proves the new purple commit descends.
+    mutable = ("run_id", "correlation_id") + (("consumer_commit", "source_commit", "request_digest") if recovery else ())
     immutable = lambda value: {key: item for key, item in value.items() if key not in mutable}
     require(parent["plan_hash"] == plan_hash
             and parent["status"] in (("running", "cancel-pending", "reconciliation-required",
                                      "succeeded", "continuation-required") if recovery
                                     else ("continuation-required",))
             and immutable(predecessor) == immutable(context)
+            and (predecessor.get("source_commit") == context.get("source_commit"))
+            == (predecessor.get("request_digest") == context.get("request_digest"))
             and type(predecessor.get("run_id")) is int and predecessor["run_id"] > 0
             and predecessor["run_id"] != context.get("run_id")
             and type(predecessor.get("run_attempt")) is int and predecessor["run_attempt"] == 1,
@@ -84,6 +122,8 @@ def wait_for_predecessor(operation_id, plan_hash, context, *, reader=None, trans
                 return
             sleep(poll_seconds)
         raise DispatchError("continuation-predecessor-finalizer-timeout")
+    if predecessor.get("source_commit") != context.get("source_commit"):
+        source_descends_from(predecessor.get("source_commit"), context.get("source_commit"), transport=source_transport)
     binding = {"schema": 1, "provider": provider, "repository": context["repository"],
                "consumer_commit": predecessor.get("consumer_commit")}
     base = validate_binding({"provider": provider}, binding)

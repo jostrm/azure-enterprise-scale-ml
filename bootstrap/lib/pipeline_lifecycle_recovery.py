@@ -1,6 +1,7 @@
 """Receipt-bound continuation inputs; no retries, claim release, or cloud writes."""
 
 import copy
+import re
 
 import pipeline_inputs
 from pipeline_lifecycle import digest, require
@@ -8,6 +9,48 @@ from pipeline_lifecycle import digest, require
 
 def input_hash(record):
     return record["plan"].get("input_snapshot_hash", record["snapshot_hash"])
+
+
+def rebind_source(snapshot, commit):
+    """The same resolved request at another purple commit: only source.commit and request.source_commit differ."""
+    result = copy.deepcopy(snapshot)
+    result["source"]["commit"] = commit
+    if "source_commit" in result.get("request", {}):
+        result["request"]["source_commit"] = commit
+    return result
+
+
+def source_advance(record, resolved, prove):
+    """None when resolved is record's own input, else the proven old -> new purple commit (Bug #16 part 3).
+
+    A recovery after a product-bug stop runs the fix on purple main. Only source_commit may differ: resolved,
+    rebound to the stuck commit, must hash to the stuck input exactly, decided before any network call. The new
+    commit must then descend from the old one (prove returns its proof or raises). Anything else, or no proof,
+    is snapshot-changed: fail-closed.
+    """
+    if digest(resolved) == input_hash(record):
+        return None
+    old = record["snapshot"]["source"]["commit"]
+    new = resolved.get("source", {}).get("commit") if isinstance(resolved.get("source"), dict) else None
+    require(isinstance(new, str) and new != old and digest(rebind_source(resolved, old)) == input_hash(record),
+            "snapshot-changed")
+    try:
+        proof = prove(old, new) if callable(prove) else None
+    except Exception:  # A refused, failed or unanswered proof is no proof.
+        proof = None
+    require(isinstance(proof, dict) and proof.get("base") == old and proof.get("head") == new, "snapshot-changed")
+    return {"from": old, "to": new, "proof": copy.deepcopy(proof)}
+
+
+def advanced_snapshot(record, snapshot):
+    """The snapshot a residual of record plans from: rebound to its reviewed newer purple commit, if any."""
+    advance = record["plan"].get("source_advance")
+    if advance is None:
+        return snapshot
+    require(isinstance(advance, dict) and advance.get("from") == record["snapshot"]["source"]["commit"]
+            and isinstance(advance.get("to"), str) and re.fullmatch(r"[a-f0-9]{40}", advance["to"]) is not None
+            and advance["to"] != advance["from"], "source-advance-binding-mismatch")
+    return rebind_source(snapshot, advance["to"])
 
 
 def continuation_snapshot(record, resolved):
@@ -55,4 +98,4 @@ def finalized_snapshot(record):
             or stages and all(row.get("kind") in ("admission-installation", "retained-claim-reconciliation", "bootstrap-reconciliation")
                               for row in stages),
             "continuation-binding-not-persisted")
-    return result
+    return advanced_snapshot(record, result)

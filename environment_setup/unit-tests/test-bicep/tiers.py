@@ -261,6 +261,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_readonly_transport_recovery.py",
         "unit/test_reconciliation_subscription_deployments_paged.py",
         "unit/test_recovery_never_dispatched.py",
+        "unit/test_recovery_newer_source_commit.py",
         "unit/test_recovery_post_write_adoption.py",
         "unit/test_recovery_pre_mutation_stop.py",
         "unit/test_registered_creation.py",
