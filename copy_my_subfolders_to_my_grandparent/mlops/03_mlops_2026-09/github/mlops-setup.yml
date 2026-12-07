@@ -44,6 +44,14 @@ jobs:
           client_id: ${{ vars.AZURE_CLIENT_ID }}
           tenant_id: ${{ vars.AZURE_TENANT_ID }}
           subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Let the workflow identity write to the workspace storage
+        # MLOps Stage imports the approved model into the test and prod workspaces as this identity; the project
+        # pipeline gives it no blob data access. Create-only and repeatable; dev registers models in its own jobs.
+        if: inputs.environment != 'dev'
+        run: |
+          set -euo pipefail
+          python mlops/scripts/workspace_access.py --config "mlops/config/esml-rollout.${ENVIRONMENT}.json" | tee access.json
+          echo "Workspace storage \`$(jq -r .storage_account access.json)\`: $(jq -r .role access.json) for the workflow identity ($(jq -r .assignment access.json))" >> "$GITHUB_STEP_SUMMARY"
       - name: Bind the lake datastore and create the pinned environment
         run: |
           set -euo pipefail
