@@ -28,9 +28,12 @@ MAX_BYTES = 32 * 1024 * 1024
 # state.json. A state above COMPRESS_ABOVE_BYTES is stored as a zlib+base64 envelope (that state: 2.2 MB); smaller
 # states stay plain, readable JSON. Readers accept both forms. MAX_BYTES bounds the stored blob, MAX_STATE_BYTES the
 # inflated state.
+# aif-156 run 2826 (2026-12-07): a 20.2 MB envelope inflated to 269.8 MB, above the old 256 MiB read bound, and no run
+# could read the state again. The writer now refuses a state above MAX_STATE_BYTES before sending it, and the bound sits
+# above what an Azure DevOps push can carry at that ratio (about 351 MB), so the push limit stops growth first.
 ADO_PUSH_MAX_BYTES = 26214400
 COMPRESS_ABOVE_BYTES = 8 * 1024 * 1024
-MAX_STATE_BYTES = 256 * 1024 * 1024
+MAX_STATE_BYTES = 1024 * 1024 * 1024
 ENVELOPE_ENCODING = "zlib+base64"
 # Doubled 2026-10-27 (pinned in test_time_budgets.py): restarts of a moving-ref snapshot read.
 STATE_READ_ATTEMPTS = 6
@@ -73,7 +76,11 @@ def git_blob_id(raw):
 
 def encode(value):
     """The exact bytes stored as state.json: canonical JSON, or a zlib+base64 envelope above COMPRESS_ABOVE_BYTES."""
-    raw = canonical(value)
+    return pack(canonical(value))
+
+
+def pack(raw):
+    """Store canonical state bytes: plain up to COMPRESS_ABOVE_BYTES, else a zlib+base64 envelope."""
     if len(raw) <= COMPRESS_ABOVE_BYTES:
         return raw
     return canonical({"schema": 1, "encoding": ENVELOPE_ENCODING,
@@ -221,8 +228,11 @@ class ProviderState:
     def replace(self, expected, value):
         """One attempt only. Lost response/CAS conflict requires reconciliation."""
         self.require(not self.write_failed, "single-writer-write-reconciliation-required")
-        raw = encode(value)
-        # Bounded before anything is sent, so a state that cannot be stored names itself instead of a provider 400.
+        plain = canonical(value)
+        # Bounded before anything is sent, so a state that cannot be stored names itself instead of a provider 400,
+        # and a state its readers would refuse (the inflated bound) is never stored.
+        self.require(len(plain) <= MAX_STATE_BYTES, "single-writer-state-too-large")
+        raw = pack(plain)
         self.require(len(raw) <= MAX_BYTES, "single-writer-state-too-large")
         push = None
         if self.route["kind"] != "gha":
