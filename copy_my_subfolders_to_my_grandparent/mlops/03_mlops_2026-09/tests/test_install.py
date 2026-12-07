@@ -91,6 +91,18 @@ class InstallTests(unittest.TestCase):
                     self.assertTrue((self.consumer / reference).exists(), reference)
             self.assertNotIn("mlops/scoring", text)
 
+    def test_setup_gives_the_workflow_identity_its_storage_access_where_models_are_imported(self):
+        self.run_install()
+        self.assertTrue((self.consumer / "mlops/scripts/workspace_access.py").is_file())
+        text = (self.consumer / ".github/workflows/mlops-setup.yml").read_text(encoding="utf-8")
+        step = text.split("- name: Let the workflow identity write to the workspace storage", 1)
+        self.assertEqual(len(step), 2, "mlops-setup.yml has no workspace storage step")
+        step = step[1].split("      - name:", 1)[0]
+        self.assertIn("if: inputs.environment != 'dev'", step)
+        self.assertIn('python mlops/scripts/workspace_access.py --config "mlops/config/esml-rollout.${ENVIRONMENT}.json"',
+                      step)
+        self.assertLess(text.index("./.github/actions/esml-setup"), text.index("workspace_access.py"))
+
     def test_an_unknown_scenario_is_refused_before_anything_is_written(self):
         with self.assertRaises(ValueError):
             install.install(self.consumer, scenario="no-such-scenario", model_config=SCENARIOS)

@@ -1,7 +1,7 @@
 // ============================================================================
 // Kong API Gateway - Main Deployment (Subscription Level)
 // Deploys Kong Gateway OSS on Azure Container Instances with VNet injection
-// to proxy requests to Azure OpenAI (private endpoint)
+// to proxy requests to APIM, which owns model routing and token accounting
 // ============================================================================
 targetScope = 'subscription'
 
@@ -53,6 +53,16 @@ param apimGatewayHost string
 @description('Kong consumer API key. Clients must present this as x-api-key in addition to their APIM subscription key.')
 @secure()
 param kongConsumerApiKey string
+
+@description('Opt in to ACI stdout collection in an existing Log Analytics workspace; does not create a workspace or change its access policy.')
+param logAnalyticsEnabled bool = false
+
+@description('Existing Log Analytics workspace customer ID (UUID), not its ARM resource ID.')
+param logAnalyticsWorkspaceId string = ''
+
+@description('Existing workspace shared key. Supply only through a secret parameter, never repository configuration.')
+@secure()
+param logAnalyticsWorkspaceKey string = ''
 
 @description('User-assigned managed identity resource ID (optional)')
 param userAssignedIdentityId string = ''
@@ -122,6 +132,9 @@ module kongAci 'modules/kong-aci.bicep' = {
     fileShareName: kongStorage.outputs.fileShareName
     apimGatewayHost: apimGatewayHost
     kongConsumerApiKey: kongConsumerApiKey
+    logAnalyticsEnabled: logAnalyticsEnabled
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    logAnalyticsWorkspaceKey: logAnalyticsWorkspaceKey
     userAssignedIdentityId: userAssignedIdentityId
     commonResourceSuffix: commonResourceSuffix
   }
@@ -134,3 +147,4 @@ output kongResourceGroupName string = kongResourceGroupName
 output kongPrivateIp string = kongAci.outputs.kongPrivateIp
 output kongSubnetId string = kongNetworking.outputs.kongSubnetId
 output storageAccountName string = kongStorage.outputs.storageAccountName
+output containerGroupResourceId string = kongAci.outputs.containerGroupId

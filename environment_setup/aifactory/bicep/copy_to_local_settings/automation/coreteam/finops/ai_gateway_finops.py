@@ -16,6 +16,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 
 HERE = Path(__file__).resolve().parent
@@ -23,14 +24,20 @@ EVENT_NAME = "aifactory.ai-gateway.usage"
 SCHEMA = "aifactory.ai-gateway.usage/v1"
 IDENTITY_EVENT = "aifactory.ai-gateway.identity"
 IDENTITY_SCHEMA = "aifactory.ai-gateway.identity/v1"
+PROJECT_EVENT = "aifactory.ai-gateway.project"
+PROJECT_SCHEMA = "aifactory.ai-gateway.project/v1"
+KONG_SCHEMA = "aifactory.ai-gateway.kong-edge/v1"
 DISPLAY_NAME = "AI Gateway - Usage and Cost by App and User"
 MAX_EXACT_INT = 9007199254740991
 EMPTY_CONFIG = {"applications": [], "rates": [], "trustedTelemetryResourceIds": []}
-GROUPS = ["Application", "APIM subscription", "User", "Team", "Deployment", "Model", "Day"]
+GROUPS = ["Project", "Cost center", "Application", "APIM subscription", "User", "Team", "Deployment", "Model", "Day"]
 REPORT_VIEWS = ["Billed costs", "Requester costs", "Usage details"]
+GATEWAY_PATHS = ["All observed", "Kong → APIM", "No verified Kong link"]
 _UNSET = object()
 GUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 API_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}"
+PROJECT_ID_PATTERN = r"[a-z0-9][a-z0-9._-]{0,63}"
+EDGE_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 RESOURCE_PATTERN = (
     r"/subscriptions/[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}/resourceGroups/[^/]+/providers/"
     r"{provider}/{kind}/[^/]+"
@@ -99,12 +106,22 @@ def validate_config(configuration):
     """Validate exact mappings and half-open, nonoverlapping rate intervals."""
     config = copy.deepcopy(configuration)
     if not isinstance(config, dict) or not set(EMPTY_CONFIG) <= set(config) or set(config) - (
-            set(EMPTY_CONFIG) | {"gatewayApis"}):
-        raise ValueError(f"Configuration requires {', '.join(EMPTY_CONFIG)}; gatewayApis is optional")
+            set(EMPTY_CONFIG) | {"gatewayApis", "kongGateways"}):
+        raise ValueError(f"Configuration requires {', '.join(EMPTY_CONFIG)}; gatewayApis/kongGateways are optional")
     if any(not isinstance(config[key], list) for key in config):
         raise ValueError("Configuration values must be arrays")
     if any(len(config[key]) > 1000 for key in config):
         raise ValueError("Configuration supports at most 1000 entries per array")
+    containers = set()
+    for mapping in config.get("kongGateways", []):
+        if not isinstance(mapping, dict) or set(mapping) != {"containerGroupResourceId", "gatewayResourceId"}:
+            raise ValueError("kongGateways entries require exactly containerGroupResourceId/gatewayResourceId")
+        mapping["containerGroupResourceId"] = _resource(
+            mapping["containerGroupResourceId"], "Microsoft.ContainerInstance", "containerGroups")
+        mapping["gatewayResourceId"] = _resource(mapping["gatewayResourceId"], "Microsoft.ApiManagement", "service")
+        if mapping["containerGroupResourceId"] in containers:
+            raise ValueError("Duplicate or ambiguous Kong container group mapping")
+        containers.add(mapping["containerGroupResourceId"])
     gateway_keys = set()
     for gateway in config.get("gatewayApis", []):
         if not isinstance(gateway, dict) or set(gateway) != {"gatewayResourceId", "apiIds"}:
@@ -341,6 +358,115 @@ def gateway_identity(gateway_log, configuration):
     return _gateway_identity(gateway_log, _gateway_api_keys(validate_config(configuration)))
 
 
+def _gateway_project(rows, allowed):
+    variants = set()
+    for row in rows:
+        traces = row.get("TraceRecords")
+        if not isinstance(traces, list):
+            continue
+        for trace in traces:
+            if not isinstance(trace, dict) or trace.get("source") != PROJECT_EVENT or trace.get("message") != PROJECT_EVENT:
+                continue
+            try:
+                payload = trace["metadata"]["finopsProject"]
+                payload = json.loads(payload) if isinstance(payload, str) else payload
+                if (not _gateway_identity(row, allowed) or not isinstance(payload, dict)
+                        or payload.get("schema") != PROJECT_SCHEMA or payload.get("project_validated") is not True
+                        or type(payload.get("synthetic")) is not bool
+                        or _resource(payload.get("gateway_resource_id"), "Microsoft.ApiManagement", "service")
+                        != str(row.get("_ResourceId", "")).lower()
+                        or _guid(payload.get("correlation_id"), "correlation") != str(row.get("CorrelationId", "")).lower()
+                        or not isinstance(payload.get("api_id"), str)
+                        or payload["api_id"].lower() != str(row.get("ApiId", "")).lower()
+                        or any(not isinstance(payload.get(key), str) or not re.fullmatch(PROJECT_ID_PATTERN, payload[key])
+                               for key in ("project_id", "cost_center_id"))):
+                    return {}
+                variants.add((payload["project_id"], payload["cost_center_id"], payload["synthetic"]))
+            except (ValueError, KeyError, TypeError):
+                return {}
+    if len(variants) != 1:
+        return {}
+    project, cost_center, synthetic = next(iter(variants))
+    return {"Project": project, "CostCenter": cost_center, "Synthetic": synthetic}
+
+
+def _kong_edges(config, rows):
+    mappings = {item["containerGroupResourceId"]: item["gatewayResourceId"]
+                for item in config.get("kongGateways", [])}
+    observations = {}
+    for row in rows:
+        resource = str(row.get("_ResourceId", "")).lower()
+        # Legacy ACI logs do not document a container-name column. Trust the exact group,
+        # and reject another container whenever the platform supplies its name.
+        name = row.get("ContainerName") or row.get("ContainerName_s") or ""
+        if resource not in mappings or name not in ("", "kong-gateway"):
+            continue
+        try:
+            message = row.get("Message") or row.get("Message_s") or ""
+            payload = (json.loads(message) if isinstance(message, str) else message)["finops"]
+            if not isinstance(payload, dict) or payload.get("schema") != KONG_SCHEMA:
+                continue
+            edge_id = payload.get("edge_request_id")
+            if not isinstance(edge_id, str) or not re.fullmatch(EDGE_ID_PATTERN, edge_id):
+                continue
+        except (ValueError, TypeError, KeyError):
+            continue
+        correlation = payload.get("gateway_correlation_id")
+        code, duration = payload.get("response_code"), payload.get("duration_ms")
+        valid = ((correlation in (None, "") or isinstance(correlation, str)
+                  and re.fullmatch(GUID_PATTERN, correlation, re.I) is not None)
+                 and type(code) in (int, float) and 100 <= code <= 599 and int(code) == code
+                 and (duration is None or type(duration) in (int, float) and 0 <= duration <= MAX_EXACT_INT))
+        value = (str(correlation or "").lower(), code, duration)
+        observation = observations.setdefault((resource, edge_id), {
+            "variants": {}, "invalid": False, "time": row.get("TimeGenerated")})
+        observation["invalid"] |= not valid
+        observation["variants"][json.dumps(value)] = value
+    result = []
+    for (resource, edge_id), observation in sorted(observations.items()):
+        correlation, code, duration = next(iter(observation["variants"].values()))
+        conflict = len(observation["variants"]) != 1
+        invalid = observation["invalid"]
+        result.append({
+            "TimeGenerated": observation["time"], "ContainerGroupResourceId": resource,
+            "GatewayResourceId": mappings[resource], "EdgeRequestId": edge_id,
+            "CorrelationId": "" if conflict or invalid else correlation,
+            "ResponseCode": None if conflict or invalid else code,
+            "DurationMs": None if conflict or invalid else duration,
+            "EdgeStatus": "Conflicting" if conflict else "Invalid" if invalid else "Unmatched",
+            "EstimatedCost": None,
+        })
+    return result
+
+
+def kong_summary(configuration, *, container_logs=(), gateway_logs=(), native_logs=(), events=()):
+    """Reference ACI adapter: edge observations never supply usage, price or project."""
+    config = validate_config(configuration)
+    usage = request_audit(config, gateway_logs=gateway_logs, native_logs=native_logs, events=events)
+    authoritative = {(row["MeteringScope"], row["CorrelationId"]): row for row in usage
+                     if row["HasNative"] or row["HasGateway"]}
+    edges = _kong_edges(config, container_logs)
+    linked = set()
+    for edge in edges:
+        key = (edge["GatewayResourceId"], edge["CorrelationId"])
+        if edge["EdgeStatus"] == "Unmatched" and key in authoritative:
+            edge["EdgeStatus"] = "Linked"
+            linked.add(key)
+    for row in usage:
+        row["GatewayPath"] = ("Kong → APIM" if (row["MeteringScope"], row["CorrelationId"]) in linked
+                              else "No verified Kong link")
+    coverage = {
+        "Status": ("Not configured" if not config.get("kongGateways")
+                   else "Unavailable: no trusted edge observations" if not edges else "Observed edge coverage only"),
+        "EdgeRequests": len(edges), "LinkedApimRequests": len(linked),
+        "UnmatchedEdgeRequests": sum(edge["EdgeStatus"] == "Unmatched" for edge in edges),
+        "ConflictingEdgeRequests": sum(edge["EdgeStatus"] == "Conflicting" for edge in edges),
+        "InvalidEdgeRequests": sum(edge["EdgeStatus"] == "Invalid" for edge in edges),
+        "FailedEdgeRequests": sum(edge["ResponseCode"] is not None and edge["ResponseCode"] >= 400 for edge in edges),
+    }
+    return {"usage": usage, "edges": edges, "coverage": coverage}
+
+
 def _provider_usage(value):
     if not isinstance(value, dict):
         return {}
@@ -387,6 +513,11 @@ def request_audit(configuration, *, gateway_logs=(), native_logs=(), events=()):
         event = next(iter(sources.get("event", {}).values()), {})
         gateways = list(sources.get("gateway", {}).values())
         gateway = gateways[0] if gateways else {}
+        try:
+            gateway_backend = urlsplit(str(gateway.get("BackendUrl") or "")).hostname or ""
+        except ValueError:
+            gateway_backend = ""
+        event_backend = str(event.get("backend_host") or "").lower()
         variants = {(row.get("PromptTokens"), row.get("CompletionTokens"), row.get("TotalTokens"),
                      row.get("DeploymentName"), row.get("ModelName"))
                     for row in sources.get("native", {}).values()
@@ -410,6 +541,14 @@ def request_audit(configuration, *, gateway_logs=(), native_logs=(), events=()):
         if native_known and event_known:
             conflict = conflict or tuple(event[key] for key in (
                 "input_tokens", "output_tokens", "total_tokens")) != next(iter(variants))[:3]
+        conflict = conflict or any(
+            observed and produced and observed != produced for observed, produced in (
+                (gateway.get("ApimSubscriptionId"), event.get("apim_subscription_id")),
+                (gateway_backend, event_backend)))
+        for native_field, event_field in (("DeploymentName", "deployment"), ("ModelName", "model")):
+            observed = {row[native_field] for row in sources.get("native", {}).values() if row.get(native_field)}
+            conflict = conflict or len(observed) > 1 or (
+                bool(event.get(event_field)) and any(value != event[event_field] for value in observed))
         identity = _gateway_identity({**gateway, "TraceRecords": [
             trace for row in gateways for trace in (
                 row["TraceRecords"] if isinstance(row.get("TraceRecords"), list) else [])
@@ -419,6 +558,7 @@ def request_audit(configuration, *, gateway_logs=(), native_logs=(), events=()):
                 for key in ("entra_tenant_id", "entra_object_id", "validated_application_id", "requester_kind"))
         if identity_conflict:
             identity = {}
+        project = _gateway_project(gateways, allowed) if identity else {}
         requester_payload = {**event, **identity}
         if scope == str(event.get("foundry_resource_id", "")).lower():
             requester_payload.update(foundry_resource_id=scope, target_validated=True)
@@ -445,10 +585,14 @@ def request_audit(configuration, *, gateway_logs=(), native_logs=(), events=()):
             "RequestStatus": status, "ResponseCode": code, "Outcome": outcome or status,
             "Attempt": event.get("attempt") if _token(event.get("attempt")) and event["attempt"] > 0 else None,
             "HasEvent": bool(event), "HasNative": bool(native), "HasGatewayIdentity": bool(identity),
+            "HasGateway": bool(gateway), "Project": project.get("Project", "Unknown"),
+            "CostCenter": project.get("CostCenter", "Unknown"), "Synthetic": project.get("Synthetic"),
             "Requester": requester["label"], "RequesterKind": requester["kind"],
             "ValidatedApplication": requester_payload.get("validated_application_id", "")
                 if requester["kind"] != "unknown" else "",
             "Deployment": native.get("DeploymentName") or event.get("deployment") or "Unknown",
+            "Model": native.get("ModelName") or event.get("model") or "",
+            "BackendHost": gateway_backend or event_backend, "UsageKnown": known, "UsageConflict": conflict,
             "InputTokens": inputs if known else None, "OutputTokens": outputs if known else None,
             "TotalTokens": total if known else None,
             "CachedInputTokens": event.get("cached_input_tokens") if known else None,
@@ -547,11 +691,90 @@ def estimate_cost(payload, configuration):
     return _estimate_cost(payload, validate_config(configuration))
 
 
+def _aggregate_costs(estimates):
+    priced = [estimate for estimate in estimates if estimate["amount"] is not None]
+    unknown = sum(estimate["input_cost"] is None for estimate in priced)
+    result = {"Requests": len(estimates), "PricedRequests": len(priced),
+              "UnpricedRequests": len(estimates) - len(priced), "UnknownCategoryRequests": unknown}
+    for column, field in (("InputCost", "input_cost"), ("OutputCost", "output_cost"),
+                          ("CachedInputCost", "cached_input_cost"), ("CombinedInputCost", "combined_input_cost"),
+                          ("EstimatedSubtotal", "amount")):
+        result[column] = (sum((estimate[field] for estimate in priced), Decimal(0))
+                          if priced and not (unknown and field in ("input_cost", "cached_input_cost")) else None)
+    return result
+
+
+def summarize_projects(configuration, *, gateway_logs=(), native_logs=(), events=(),
+                       container_logs=(), gateway_path="All observed"):
+    """Reference project leaves/rollups using authoritative tags and existing pricing rules."""
+    config = validate_config(configuration)
+    _validate_saved_parameter("GatewayPath", gateway_path)
+    events = list(events)
+    report = kong_summary(config, gateway_logs=gateway_logs, native_logs=native_logs,
+                          events=events, container_logs=container_logs)
+    payloads, sampled = {}, set()
+    for row in events:
+        try:
+            if str(row.get("_ResourceId", "")).lower() not in config["trustedTelemetryResourceIds"]:
+                continue
+            payload = row["Properties"]["finops"]
+            payload = json.loads(payload) if isinstance(payload, str) else payload
+            if payload.get("schema") != SCHEMA or payload.get("phase", "") not in ("", "end"):
+                continue
+            key = (_scope(payload), payload["correlation_id"].lower())
+            payloads.setdefault(key, {})[json.dumps(payload, sort_keys=True)] = payload
+            if row.get("ItemCount", 1) > 1:
+                sampled.add(key)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    groups = {}
+    for row in report["usage"]:
+        if gateway_path != "All observed" and row["GatewayPath"] != gateway_path:
+            continue
+        key = (row["MeteringScope"], row["CorrelationId"])
+        variants = payloads.get(key, {})
+        payload = next(iter(variants.values()), {})
+        candidate = {**payload, "schema": SCHEMA, "observed_at": row["TimeGenerated"],
+                     "backend_host": row["BackendHost"], "deployment": row["Deployment"], "model": row["Model"]}
+        if row["Source"] == "Gateway":
+            candidate["gateway_resource_id"] = row["MeteringScope"]
+        else:
+            candidate.update(foundry_resource_id=row["MeteringScope"], target_validated=True)
+        if len(variants) != 1 or key in sampled or not row["UsageKnown"]:
+            candidate["usage_complete"] = False
+        estimate = _estimate_cost(candidate, config)
+        if row["UsageConflict"]:
+            estimate["foundry_resource_id"] = "Unknown"
+        requester_key = row["Requester"] if row["RequesterKind"] != "unknown" else json.dumps(["unknown", key[0]])
+        dimensions = (row["Project"], row["CostCenter"], row["Synthetic"], estimate["currency"] or "Unpriced",
+                      requester_key, estimate["foundry_resource_id"], row["Deployment"],
+                      _timestamp(row["TimeGenerated"]).date().isoformat())
+        for length, kind in ((4, "Project"), (5, "Requester"), (6, "Foundry resource"), (7, "Deployment"), (8, "Day")):
+            group = groups.setdefault(dimensions[:length], {"kind": kind, "row": row, "estimates": []})
+            group["estimates"].append(estimate)
+    totals, tree, daily = [], [], []
+    for key, group in sorted(groups.items(), key=lambda entry: json.dumps(entry[0])):
+        metrics = _aggregate_costs(group["estimates"])
+        base = dict(zip(("Project", "CostCenter", "Synthetic", "Currency"), key[:4]))
+        if len(key) == 4:
+            totals.append({**base, **metrics})
+        if len(key) == 8:
+            daily.append({**base, **metrics, **dict(zip(
+                ("RequesterKey", "FoundryResourceId", "Deployment", "Day"), key[4:])),
+                "Requester": group["row"]["Requester"]})
+        tree.append({**base, **metrics, "Kind": group["kind"],
+                     "Name": key[0] if len(key) == 4 else group["row"]["Requester"] if len(key) == 5 else key[-1],
+                     "Id": json.dumps(key, separators=(",", ":")),
+                     "ParentId": "" if len(key) == 4 else json.dumps(key[:-1], separators=(",", ":"))})
+    return {"totals": totals, "daily": daily, "tree": tree}
+
+
 def summarize_requesters(payloads, configuration):
     """Offline reference rollup of trusted unsampled events, not an ingestion adapter.
 
     Identical correlation copies count once. Conflicting copies become one unknown,
     unpriced request, matching the conservative workbook correlation semantics.
+    Event-only inputs cannot authorize project/synthetic tags; Synthetic stays unknown.
     """
     config = validate_config(configuration)
     correlations = {}
@@ -575,22 +798,13 @@ def summarize_requesters(payloads, configuration):
         leaves.setdefault(key, []).append((identity, estimate))
 
     def aggregate(records):
-        priced = [estimate for _, estimate in records if estimate["amount"] is not None]
-        unknown = sum(estimate["input_cost"] is None for estimate in priced)
-        result = {"Requests": len(records), "PricedRequests": len(priced),
-                  "UnpricedRequests": len(records) - len(priced), "UnknownCategoryRequests": unknown}
-        for column, field in (("InputCost", "input_cost"), ("OutputCost", "output_cost"),
-                              ("CachedInputCost", "cached_input_cost"), ("CombinedInputCost", "combined_input_cost"),
-                              ("EstimatedSubtotal", "amount")):
-            result[column] = (sum((estimate[field] for estimate in priced), Decimal(0))
-                              if priced and not (unknown and field in ("input_cost", "cached_input_cost")) else None)
-        return result
+        return _aggregate_costs([estimate for _, estimate in records])
 
     groups, daily, tree = {}, [], []
     for key, records in sorted(leaves.items()):
         identity = records[0][0]
         base = {"RequesterKey": key[0], "Requester": identity["label"], "RequesterKind": identity["kind"],
-                "IdentityScope": identity["scope"], "Currency": key[1],
+                "IdentityScope": identity["scope"], "Currency": key[1], "Synthetic": None,
                 "FoundryResourceId": key[2], "Deployment": key[3], "Day": key[4]}
         daily.append({**base, **aggregate(records)})
         for length, kind in ((2, "Requester"), (3, "Foundry resource"), (4, "Deployment"), (5, "Day")):
@@ -602,21 +816,22 @@ def summarize_requesters(payloads, configuration):
         base = group["base"]
         if len(key) == 2:
             totals.append({name: base[name] for name in (
-                "RequesterKey", "Requester", "RequesterKind", "IdentityScope", "Currency")} | aggregate(group["records"]))
+                "RequesterKey", "Requester", "RequesterKind", "IdentityScope", "Currency", "Synthetic")} | aggregate(group["records"]))
+        node_key = (*key[:2], None, *key[2:])
         tree.append({**aggregate(group["records"]), "Currency": key[1], "RequesterKind": base["RequesterKind"],
+                     "Synthetic": None,
                      "Kind": group["kind"], "Name": base["Requester"] if len(key) == 2 else key[-1],
-                     "Id": json.dumps(key, separators=(",", ":")),
-                     "ParentId": "" if len(key) == 2 else json.dumps(key[:-1], separators=(",", ":"))})
+                     "Id": json.dumps(node_key, separators=(",", ":")),
+                     "ParentId": "" if len(key) == 2 else json.dumps(node_key[:-1], separators=(",", ":"))})
     return {"totals": totals, "daily": daily, "tree": tree}
 
 
-def _requester_rollup(*dimensions):
-    return """RequesterLeaves
+def _cost_rollup(leaves, *dimensions):
+    return leaves + """
 | summarize Requests=sum(Requests), PricedRequests=sum(PricedRequests), UnpricedRequests=sum(UnpricedRequests),
     UnknownCategoryRequests=sum(UnknownCategoryRequests), InputCost=sum(InputCost), OutputCost=sum(OutputCost),
     CachedInputCost=sum(CachedInputCost), CombinedInputCost=sum(CombinedInputCost),
-    EstimatedSubtotal=sum(EstimatedSubtotal) by """ + ", ".join((
-        "RequesterKey", "Requester", "RequesterKind", "IdentityScope", "Currency", *dimensions)) + """
+    EstimatedSubtotal=sum(EstimatedSubtotal) by """ + ", ".join(dimensions) + """
 | extend InputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, InputCost, real(null)),
     CachedInputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, CachedInputCost, real(null)),
     OutputCost=iff(PricedRequests > 0, OutputCost, real(null)),
@@ -625,22 +840,56 @@ def _requester_rollup(*dimensions):
 """
 
 
+def _requester_rollup(*dimensions):
+    return _cost_rollup("RequesterLeaves", "RequesterKey", "Requester", "RequesterKind", "IdentityScope",
+                        "Currency", "Synthetic", *dimensions)
+
+
+def _project_rollup(*dimensions):
+    return _cost_rollup("ProjectLeaves", "Project", "CostCenter", "Synthetic", "Currency", *dimensions)
+
+
+def _project_tree():
+    base = ["Project", "CostCenter", "Synthetic", "Currency"]
+    levels = [
+        ("Project", "Project", [], []),
+        ("Requester", "Requester", ["RequesterKey"], ["Requester", "RequesterKind", "IdentityScope"]),
+        ("Foundry resource", "FoundryResourceId", ["RequesterKey", "FoundryResourceId"],
+         ["Requester", "RequesterKind", "IdentityScope"]),
+        ("Deployment", "Deployment", ["RequesterKey", "FoundryResourceId", "Deployment"],
+         ["Requester", "RequesterKind", "IdentityScope"]),
+        ("Day", "format_datetime(Day, 'yyyy-MM-dd')", ["RequesterKey", "FoundryResourceId", "Deployment", "Day"],
+         ["Requester", "RequesterKind", "IdentityScope"]),
+    ]
+    queries = []
+    for kind, name, keys, labels in levels:
+        identity = ", ".join(base + keys)
+        parent = "''" if not keys else "tostring(pack_array(" + ", ".join(base + keys[:-1]) + "))"
+        queries.append("(" + _project_rollup(*keys, *labels) +
+                       f"| extend Id=tostring(pack_array({identity})), ParentId={parent}, Kind='{kind}', Name={name})")
+    return "union " + ",\n".join(queries) + """
+| project Name, Kind, Project, CostCenter, Synthetic, Currency, Requests, PricedRequests, UnpricedRequests,
+    EstimatedSubtotal, InputCost, CachedInputCost, OutputCost, CombinedInputCost, UnknownCategoryRequests, Id, ParentId
+| order by Id asc
+"""
+
+
 def _requester_tree():
     return (
         "let RequesterNodes = " + _requester_rollup() + """
-| extend Id=tostring(pack_array(RequesterKey, Currency)), ParentId='', Kind='Requester', Name=Requester;
+| extend Id=tostring(pack_array(RequesterKey, Currency, Synthetic)), ParentId='', Kind='Requester', Name=Requester;
 let FoundryNodes = """ + _requester_rollup("FoundryResourceId") + """
-| extend Id=tostring(pack_array(RequesterKey, Currency, FoundryResourceId)),
-    ParentId=tostring(pack_array(RequesterKey, Currency)), Kind='Foundry resource', Name=FoundryResourceId;
+| extend Id=tostring(pack_array(RequesterKey, Currency, Synthetic, FoundryResourceId)),
+    ParentId=tostring(pack_array(RequesterKey, Currency, Synthetic)), Kind='Foundry resource', Name=FoundryResourceId;
 let DeploymentNodes = """ + _requester_rollup("FoundryResourceId", "Deployment") + """
-| extend Id=tostring(pack_array(RequesterKey, Currency, FoundryResourceId, Deployment)),
-    ParentId=tostring(pack_array(RequesterKey, Currency, FoundryResourceId)), Kind='Deployment', Name=Deployment;
+| extend Id=tostring(pack_array(RequesterKey, Currency, Synthetic, FoundryResourceId, Deployment)),
+    ParentId=tostring(pack_array(RequesterKey, Currency, Synthetic, FoundryResourceId)), Kind='Deployment', Name=Deployment;
 union RequesterNodes, FoundryNodes, DeploymentNodes, (
     RequesterLeaves
-    | extend Id=tostring(pack_array(RequesterKey, Currency, FoundryResourceId, Deployment, format_datetime(Day, 'yyyy-MM-dd'))),
-        ParentId=tostring(pack_array(RequesterKey, Currency, FoundryResourceId, Deployment)),
+    | extend Id=tostring(pack_array(RequesterKey, Currency, Synthetic, FoundryResourceId, Deployment, format_datetime(Day, 'yyyy-MM-dd'))),
+        ParentId=tostring(pack_array(RequesterKey, Currency, Synthetic, FoundryResourceId, Deployment)),
         Kind='Day', Name=format_datetime(Day, 'yyyy-MM-dd'))
-| project Name, Kind, RequesterKind, Currency, InputCost, OutputCost, CachedInputCost, CombinedInputCost,
+| project Name, Kind, RequesterKind, Synthetic, Currency, InputCost, OutputCost, CachedInputCost, CombinedInputCost,
     EstimatedSubtotal, Requests, PricedRequests, UnpricedRequests, UnknownCategoryRequests, IdentityScope, Id, ParentId
 | order by Id asc
 """)
@@ -648,7 +897,8 @@ union RequesterNodes, FoundryNodes, DeploymentNodes, (
 
 def _request_audit_query():
     return """Usage
-| project TimeGenerated, CorrelationId, Source, TelemetryResourceId, GatewayResourceId, ApiId,
+| project TimeGenerated, CorrelationId, Source, GatewayPath, Project, CostCenter, Synthetic,
+    TelemetryResourceId, GatewayResourceId, ApiId,
     ValidatedApplication, Requester, RequesterKind, RequestStatus, ResponseCode,
     Deployment, Model, ApiKind, InputTokens, OutputTokens, CachedInputTokens,
     Outcome, Attempt, ProviderRequestId, ProviderUsage, PricingStatus
@@ -679,6 +929,9 @@ def build_workbook(configuration=None):
           "label": "Usage grouping",
          "value": "Application", "multiSelect": False,
          "jsonData": json.dumps([{"value": value, "label": value} for value in GROUPS])},
+        {"id": "finops-gateway-path", "name": "GatewayPath", "type": 2, "isRequired": True,
+         "label": "Observed gateway path", "value": "All observed", "multiSelect": False,
+         "jsonData": json.dumps([{"value": value, "label": value} for value in GATEWAY_PATHS])},
         {"id": "finops-config", "name": "Configuration", "type": 1, "isRequired": True,
           "isHiddenWhenLocked": True,
          "value": json.dumps(config, separators=(",", ":")), "label": "Reviewed configuration JSON",
@@ -732,12 +985,58 @@ def build_workbook(configuration=None):
         "ProviderUsage is a numeric allowlist for unsupported embeddings/audio meters, not priced text usage. "
         "App admission rejections are listed separately because no upstream model request was sent. "
         "Neither this report nor newly enabled collection reconstructs missing history."
+        "\n\n**Project / cost center** comes only from the scoped native `aifactory.ai-gateway.project/v1` "
+        "trace paired with validated native identity on the same gateway request. Cost centers are "
+        "server-mapped from authorized projects, never inferred from callers, headers, application owners "
+        "or historical calls. Invalid/conflicting/missing tags stay Unknown; Synthetic stays blank when unknown. "
+        "Project totals span all requesters; expand project → requester → Foundry → deployment → day.\n\n"
+        "Cost rollups and trends separate Synthetic=true, false and unknown; an untagged historical "
+        "request is never assumed non-synthetic. Coverage counts all observed requests and explicitly "
+        "identifies synthetic, non-synthetic and unknown-status counts; it does not establish collection completeness.\n\n"
+        "**Kong is an optional edge, not a second meter.** Set optional `kongGateways` to exact "
+        "`containerGroupResourceId` / `gatewayResourceId` mappings. ContainerInstanceLog_CL (or "
+        "ContainerInstanceLog) stdout JSON supplies edge IDs and upstream response correlation only. "
+        "The full platform `_ResourceId` is trusted, not payload resource/project claims; a supplied native "
+        "container name must be `kong-gateway`. Legacy ACI logs may omit container name, so all writers "
+        "in the mapped container group must be trusted. APIM remains the usage authority. Linked retries "
+        "never multiply APIM usage. The path selector filters observed estimates, never Azure billed costs. "
+        "'No verified Kong link' does not prove a direct path. Unmatched/conflicting edge requests and failures "
+        "are separate, never priced zero. Empty mapping or absent logs means not configured/unavailable, "
+        "not successful coverage."
     )
     sections = [
+        ("project-totals", "Project totals across all requesters — observed estimates, separate currencies", "table",
+         _project_rollup() + """
+| project Project, CostCenter, Synthetic, Currency, Requests, PricedRequests, UnpricedRequests,
+    EstimatedSubtotal, UnknownCategoryRequests
+| order by Project asc, CostCenter asc, Currency asc
+"""),
+        ("project-hierarchy", "Expand project → requester → Foundry → deployment → day", "table", _project_tree()),
+        ("kong-coverage", "Kong edge coverage — selected period, independent of path filter", "table", """
+KongEdgeAudit
+| summarize EdgeRequests=count(), LinkedEdges=countif(EdgeStatus == 'Linked'),
+    UnmatchedEdgeRequests=countif(EdgeStatus == 'Unmatched'),
+    ConflictingEdgeRequests=countif(EdgeStatus == 'Conflicting'), InvalidEdgeRequests=countif(EdgeStatus == 'Invalid'),
+    FailedEdgeRequests=countif(ResponseCode >= 400)
+| extend LinkedApimRequests=toscalar(KongLinks | count),
+    Status=case(toscalar(KongMappings | count) == 0, 'Not configured',
+        EdgeRequests == 0, 'Unavailable: no trusted edge observations', 'Observed edge coverage only')
+| project Status, EdgeRequests, LinkedApimRequests, UnmatchedEdgeRequests,
+    FailedEdgeRequests, ConflictingEdgeRequests, InvalidEdgeRequests
+"""),
+        ("kong-unmatched", "Unmatched/conflicting Kong edge requests — no APIM usage or cost inferred", "table", """
+KongEdgeAudit | where EdgeStatus != 'Linked'
+| project TimeGenerated, ContainerGroupResourceId, GatewayResourceId, EdgeRequestId, CorrelationId,
+    ResponseCode, DurationMs, EdgeStatus, EstimatedCost
+| order by TimeGenerated desc | take 100
+"""),
         ("requester-coverage", "Requester estimates — telemetry and attribution coverage", "table", """
 Usage
 | summarize ObservedRequests=count(), TrustedAppEvents=countif(HasEvent),
     NativeIdentityRequests=countif(NativeIdentityKnown),
+    UnknownProjectRequests=countif(Project == 'Unknown'),
+    SyntheticRequests=countif(Synthetic == true), NonSyntheticRequests=countif(Synthetic == false),
+    UnknownSyntheticRequests=countif(isnull(Synthetic)),
     KnownRequesters=countif(RequesterKind != 'unknown'), KnownFoundryTargets=countif(FoundryResourceId != 'Unknown'),
     PricedRequests=countif(isnotnull(EstimatedCost)), UnpricedRequests=countif(isnull(EstimatedCost)),
     UnknownCategoryRequests=countif(isnotnull(EstimatedCost) and isnull(InputCost)),
@@ -753,7 +1052,8 @@ Usage
     TargetCoverage='Unknown remains unknown; no owner/deployer attribution or hostname-to-ARM inference',
     IgnoredUntrustedEvents=UntrustedEventCount
 | project Status, ObservedRequests, NativeIdentityRequests, TrustedAppEvents, KnownRequesters,
-    FailedRequests, IncompleteRequests, PricedRequests
+    UnknownProjectRequests, SyntheticRequests, NonSyntheticRequests, UnknownSyntheticRequests,
+    FailedRequests, IncompleteRequests, PricedRequests, UnpricedRequests
 """),
         ("requester-audit", "Request audit — most recent 500 observed correlations; blanks are unknown", "table",
          _request_audit_query()),
@@ -768,7 +1068,7 @@ Admissions
 """),
         ("requester-totals", "Requester TOTAL across observed Foundry resources and deployments — separate currencies", "table",
          _requester_rollup() + """
-| project Requester, RequesterKind, IdentityScope, Currency, InputCost, OutputCost, CachedInputCost,
+| project Requester, RequesterKind, IdentityScope, Synthetic, Currency, InputCost, OutputCost, CachedInputCost,
     CombinedInputCost, EstimatedSubtotal, Requests, PricedRequests, UnpricedRequests, UnknownCategoryRequests
 | order by Requester asc, Currency asc
 """),
@@ -776,7 +1076,7 @@ Admissions
          _requester_tree()),
         ("requester-daily", "Daily requester estimates by Foundry resource and deployment — unknown categories stay blank", "table", """
 RequesterLeaves
-| project Day, Requester, RequesterKind, IdentityScope, FoundryResourceId, Deployment, Currency,
+| project Day, Requester, RequesterKind, IdentityScope, Synthetic, FoundryResourceId, Deployment, Currency,
     InputCost, OutputCost, CachedInputCost, CombinedInputCost, EstimatedSubtotal,
     Requests, PricedRequests, UnpricedRequests, UnknownCategoryRequests
 | order by Day desc, Requester asc, FoundryResourceId asc, Deployment asc, Currency asc
@@ -785,12 +1085,15 @@ RequesterLeaves
          _requester_rollup("Day") + """
 | where PricedRequests > 0
 | project Day, Series=strcat(Requester, iff(RequesterKind == 'unknown', strcat(' (', IdentityScope, ')'), ''),
-    ' [', Currency, ']'), EstimatedSubtotal
+    ' [', Currency, '; synthetic=', coalesce(tostring(Synthetic), 'Unknown'), ']'), EstimatedSubtotal
 | order by Day asc
 """),
         ("coverage", "Observed request coverage and token totals (not all gateway traffic)", "table", """
 Usage
 | summarize ObservedRequests=count(), KnownUsage=countif(UsageKnown),
+    UnknownProjectRequests=countif(Project == 'Unknown'),
+    SyntheticRequests=countif(Synthetic == true), NonSyntheticRequests=countif(Synthetic == false),
+    UnknownSyntheticRequests=countif(isnull(Synthetic)),
     WithNativeLogs=countif(HasNative), WithTrustedEvents=countif(HasEvent),
     NativeIdentityRequests=countif(NativeIdentityKnown),
     FailedRequests=countif(RequestStatus in ('error', 'authentication_failed')),
@@ -813,14 +1116,14 @@ Usage
         ("cost-by-currency", "Estimated subtotal by currency — unpriced requests excluded, not zero", "table", """
 Usage
 | where isnotnull(EstimatedCost)
-| summarize EstimatedSubtotal=sum(EstimatedCost), PricedRequests=count() by Currency
+| summarize EstimatedSubtotal=sum(EstimatedCost), PricedRequests=count() by Currency, Synthetic
 | extend Basis='Estimated consumption tokens, not billed; reconcile separately with Cost Management'
 """),
         ("breakdown", "Usage and estimated cost by selected group — currencies and unknowns kept separate", "table", """
 Usage
 | summarize Requests=count(), KnownUsage=countif(UsageKnown), PricedRequests=countif(isnotnull(EstimatedCost)),
     InputTokens=sum(InputTokens), OutputTokens=sum(OutputTokens), TotalTokens=sum(TotalTokens),
-    EstimatedSubtotal=sum(EstimatedCost) by Group, Currency, PricingStatus
+    EstimatedSubtotal=sum(EstimatedCost) by Group, Synthetic, Currency, PricingStatus
 | extend InputTokens=iff(KnownUsage > 0, InputTokens, real(null)),
     OutputTokens=iff(KnownUsage > 0, OutputTokens, real(null)),
     TotalTokens=iff(KnownUsage > 0, TotalTokens, real(null)),
@@ -830,22 +1133,23 @@ Usage
         ("token-trend", "Daily observed token trend", "timechart", """
 Usage
 | summarize KnownUsage=countif(UsageKnown), InputTokens=sum(InputTokens), OutputTokens=sum(OutputTokens)
-    by Day=bin(TimeGenerated, 1d)
-| project Day, InputTokens=iff(KnownUsage > 0, InputTokens, real(null)),
+    by Day=bin(TimeGenerated, 1d), SyntheticStatus=coalesce(tostring(Synthetic), 'Unknown')
+| project Day, SyntheticStatus, InputTokens=iff(KnownUsage > 0, InputTokens, real(null)),
     OutputTokens=iff(KnownUsage > 0, OutputTokens, real(null))
 | order by Day asc
 """),
         ("cost-trend", "Daily priced-only estimate trend by currency (not a complete bill)", "timechart", """
 Usage
 | where isnotnull(EstimatedCost)
-| summarize EstimatedSubtotal=sum(EstimatedCost) by Day=bin(TimeGenerated, 1d), Currency
+| summarize EstimatedSubtotal=sum(EstimatedCost) by Day=bin(TimeGenerated, 1d), Currency, Synthetic
+| project Day, Series=strcat(Currency, ' [synthetic=', coalesce(tostring(Synthetic), 'Unknown'), ']'), EstimatedSubtotal
 | order by Day asc
 """),
         ("gaps", "Attribution and pricing gaps — repair configuration, never replace blanks with zero", "table", """
 Usage
 | where PricingStatus != 'Estimated (not billed)' or Application == 'Unknown' or User == 'Unknown'
 | summarize Requests=count() by GatewayResourceId, ApimSubscriptionId, BackendHost, Deployment, Model,
-    Application, Team, PricingStatus
+    Project, CostCenter, Synthetic, Application, Team, PricingStatus
 | order by Requests desc
 """),
     ]
@@ -877,7 +1181,7 @@ Usage
             "Choose a report below. Missing caller telemetry cannot be reconstructed from billing."}},
         parameter_step("finops-parameters", ("ReportView", "TimeRange", "Configuration")),
         parameter_step("billing-parameters", ("BillingSubscription", "BillingResource"), visible("Billed costs")),
-        parameter_step("telemetry-parameters", ("Workspaces",), visible("Billed costs", exclude=True)),
+        parameter_step("telemetry-parameters", ("Workspaces", "GatewayPath"), visible("Billed costs", exclude=True)),
         parameter_step("usage-parameters", ("GroupBy",), visible("Usage details")),
         group("billed-view", billing.billing_items(), "Billed costs"),
     ]
@@ -891,7 +1195,7 @@ Usage
             "visualization": visualization,
             "noDataMessage": "No matching observations/prices. Check coverage, collection, access and reviewed configuration; no data is not zero cost.",
         }}
-        if name == "requester-hierarchy":
+        if name in ("requester-hierarchy", "project-hierarchy"):
             queries[name]["content"]["gridSettings"] = {
                 "formatters": [{"columnMatch": column, "formatter": 5} for column in ("Id", "ParentId")],
                 "hierarchySettings": {"treeType": 0, "idColumn": "Id", "parentColumn": "ParentId",
@@ -902,11 +1206,16 @@ Usage
         "**Entra identity and model deployment** are shown below when trusted request metadata exists. "
         "User display names are not collected. Empty history means unavailable, not free. "
         "Identity-only and failed requests count as observations, not token usage or priced calls."}}
+    edge_details = group("kong-details", [
+        queries["kong-coverage"], queries["kong-unmatched"]], button="Show Kong edge coverage and unmatched requests")
+    edge_details["conditionalVisibility"] = visible("Billed costs", exclude=True)
+    items.append(edge_details)
     items.append(group("requester-view", [
-        requester_note, queries["requester-coverage"], queries["requester-audit"], queries["requester-daily"],
+        requester_note, queries["requester-coverage"], queries["project-totals"],
+        group("project-details", [queries["project-hierarchy"]], button="Expand project costs across all requesters"),
         group("requester-more", [queries[name] for name in (
-            "requester-totals", "requester-hierarchy", "requester-daily-trend")],
-              button="Show requester totals, hierarchy and trend"),
+            "requester-totals", "requester-hierarchy", "requester-daily", "requester-daily-trend", "requester-audit")],
+              button="Show requester totals, daily details and audit"),
         group("requester-help", [{"type": 1, "name": "requester-explanation", "content": {"json": intro}}],
               button="Setup, identity and pricing details"),
     ], "Requester costs"))
@@ -938,6 +1247,9 @@ def _validate_saved_parameter(name, value):
     if name == "ReportView":
         if value not in REPORT_VIEWS:
             raise ValueError("Saved ReportView must be a supported report")
+    elif name == "GatewayPath":
+        if value not in GATEWAY_PATHS:
+            raise ValueError("Saved GatewayPath must be a supported observed path")
     elif name == "BillingSubscription":
         if value not in (None, "", "value::1") and (
                 not isinstance(value, str) or not re.fullmatch(
@@ -1016,7 +1328,7 @@ def render_workbook(configuration=None, existing_serialized_data=None, *, config
                 parameters.extend(value for value in values if isinstance(value, dict)
                                   and value.get("name") in {
                                       "Configuration", "Workspaces", "TimeRange", "GroupBy",
-                                      "BillingSubscription", "BillingResource", "ReportView"})
+                                      "BillingSubscription", "BillingResource", "ReportView", "GatewayPath"})
             elif item.get("type") == 12:
                 collect(content.get("items", []))
 

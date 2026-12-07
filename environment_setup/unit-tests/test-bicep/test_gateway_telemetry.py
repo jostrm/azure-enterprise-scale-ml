@@ -42,6 +42,30 @@ def config():
     }
 
 
+def project_config():
+    return {**config(), "projects": [{
+        "projectId": "research-agent", "costCenterId": "engineering-42", "synthetic": False,
+        "allowedCallers": [{"objectId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                            "clientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                            "requesterKind": "serviceprincipal"}],
+    }, {
+        "projectId": "synthetic-probe", "costCenterId": "operations", "synthetic": True,
+        "allowedCallers": [{"objectId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                            "clientId": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+                            "requesterKind": "user"}],
+    }]}
+
+
+def legacy_policy(module, with_headers=True):
+    root = ET.fromstring(POLICY)
+    for index, node in enumerate(module._identity_policies(module.validate_config(config()))):
+        root.find("inbound").insert(index, node)
+    if with_headers:
+        for section, node in module._correlation_policies().items():
+            root.find(section).append(node)
+    return ET.tostring(root, encoding="unicode")
+
+
 def xml_response(policy):
     root = ET.fromstring(policy)
     def encode(value):
@@ -111,7 +135,9 @@ class PolicyTests(unittest.TestCase):
         root, before = ET.fromstring(result), ET.fromstring(POLICY)
         self.assertEqual(ET.tostring(root.find("backend")), ET.tostring(before.find("backend")))
         for section in ("outbound", "on-error"):
-            preserved = [node for node in root.find(section) if node.get("name") != "x-aifactory-request-id"]
+            preserved = [node for node in root.find(section)
+                         if node.get("name") != "x-aifactory-request-id" and
+                         node.get("id") not in self.module.PROJECT_POLICY_IDS]
             self.assertEqual([self.module._element_signature(node) for node in preserved],
                              [self.module._element_signature(node) for node in before.find(section)])
         inbound = list(root.find("inbound"))
@@ -167,20 +193,18 @@ class PolicyTests(unittest.TestCase):
                 self.assertIs(list(root.find(section))[-1], header)
                 self.assertNotIn("Request.Headers", ET.tostring(header, encoding="unicode"))
         self.assertEqual(root.findtext("outbound/set-header[@name='apim-request-id']/value"), "existing-backend-id")
-        self.assertEqual(len(root.findall(".//set-header[@name='x-aifactory-request-id']")), 2)
+        self.assertEqual(len(root.findall("./*/set-header[@name='x-aifactory-request-id']")), 2)
+        self.assertEqual(len(root.findall(".//return-response/set-header[@name='x-aifactory-request-id']")), 2)
 
-    def test_owned_three_node_policy_upgrade_adds_only_correlation_headers(self):
-        existing = ET.fromstring(self.module.build_policy(POLICY, config()))
-        for section in ("outbound", "on-error"):
-            for node in list(existing.find(section)):
-                if node.get("name") == "x-aifactory-request-id":
-                    existing.find(section).remove(node)
+    def test_owned_three_node_policy_upgrade_preserves_identity_and_adds_separate_project_guard(self):
+        existing = ET.fromstring(legacy_policy(self.module, with_headers=False))
         identity = [self.module._element_signature(node) for node in list(existing.find("inbound"))[:3]]
         result = self.module.build_policy(ET.tostring(existing, encoding="unicode"), config())
         root = ET.fromstring(result)
         self.assertEqual([self.module._element_signature(node) for node in list(root.find("inbound"))[:3]], identity)
-        self.assertEqual(len(root.findall(".//set-header[@name='x-aifactory-request-id']")), 2)
-        self.assertEqual(len(root.findall(".//trace")), 1)
+        self.assertEqual(len(root.findall("./*/set-header[@name='x-aifactory-request-id']")), 2)
+        self.assertEqual(len(root.findall(".//trace[@source='" + SOURCE + "']")), 1)
+        self.assertIsNotNone(root.find("inbound/choose[@id='aifactory-finops-project-inbound-v1']"))
         self.assertEqual(self.module.build_policy(result, config()), result)
 
     def test_foreign_or_modified_correlation_response_headers_fail_closed(self):
@@ -221,7 +245,7 @@ class PolicyTests(unittest.TestCase):
                 self.assertNotIn(gateway, result)
                 self.assertNotIn("context.Deployment", expression)
                 self.assertEqual(trace.findtext("message"), SOURCE)
-                self.assertEqual(len(ET.fromstring(result).findall(".//trace")), 1)
+                self.assertEqual(len(ET.fromstring(result).findall(".//trace[@source='" + SOURCE + "']")), 1)
                 self.assertEqual(self.module.build_policy(result, target), result)
 
     def test_format_aware_parser_decodes_only_xml_format_expressions_exactly_once(self):
@@ -275,6 +299,372 @@ class PolicyTests(unittest.TestCase):
         for change in changes:
             with self.subTest(change=change), self.assertRaises(self.module.GatewayError):
                 self.module.validate_config({**config(), **change})
+
+
+class ProjectPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.module = load()
+
+    def test_config_json_duplicate_keys_fail_before_runner_without_exposing_values(self):
+        for duplicate in ('"projects": [], "projects": []',
+                          '"projects": [{"projectId": "must-not-echo", "projectId": "override"}]',
+                          '"projects": [{"allowedCallers": [{"objectId": "one", "objectId": "two"}]}]'):
+            raw = json.dumps(config())[:-1] + ", " + duplicate + "}"
+            with self.subTest(duplicate=duplicate), patch.object(Path, "read_text", return_value=raw), patch.object(
+                    self.module, "run", return_value={}) as run, patch("sys.stderr") as stderr:
+                self.assertEqual(self.module.main(["plan", "--config", "unused.json"]), 1)
+                run.assert_not_called()
+                self.assertNotIn("must-not-echo", str(stderr.write.call_args_list))
+
+    def test_project_config_is_optional_exact_bounded_and_normalizes_guid_case(self):
+        self.assertNotIn("projects", self.module.validate_config(config()))
+        self.assertEqual(self.module.validate_config({**config(), "projects": []})["projects"], [])
+        target = project_config()
+        original = copy.deepcopy(target)
+        target["projects"][0]["allowedCallers"][0]["objectId"] = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        validated = self.module.validate_config(target)
+        self.assertEqual(validated["projects"], original["projects"])
+        self.assertEqual(target["projects"][0]["allowedCallers"][0]["objectId"],
+                         "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
+        for name in ("projectId", "costCenterId"):
+            for value in ("A", "-bad", "", "a" * 65, "bad\n", "a,b", "a b", "@(true)", None, 123):
+                invalid = project_config()
+                invalid["projects"][0][name] = value
+                with self.subTest(name=name, value=value), self.assertRaises(self.module.GatewayError):
+                    self.module.validate_config(invalid)
+        for value in (None, {}, "project", [None], [1]):
+            with self.subTest(value=value), self.assertRaises(self.module.GatewayError):
+                self.module.validate_config({**config(), "projects": value})
+        for name in ("projectId", "costCenterId", "synthetic", "allowedCallers"):
+            invalid = project_config()
+            invalid["projects"][0].pop(name)
+            with self.subTest(missing=name), self.assertRaises(self.module.GatewayError):
+                self.module.validate_config(invalid)
+        for mutation in ({"unknown": True}, {"synthetic": 1}, {"synthetic": "false"},
+                         {"synthetic": None}, {"allowedCallers": []}, {"allowedCallers": {}},
+                         {"allowedCallers": [None]}, {"allowedCallers": [{}]}):
+            invalid = project_config()
+            invalid["projects"][0].update(mutation)
+            with self.subTest(mutation=mutation), self.assertRaises(self.module.GatewayError):
+                self.module.validate_config(invalid)
+        for mutation in ({"objectId": "common"}, {"clientId": "x"}, {"requesterKind": "app"},
+                         {"requesterKind": "User"}, {"tenantId": TENANT}, {"synthetic": True}):
+            invalid = project_config()
+            invalid["projects"][0]["allowedCallers"][0].update(mutation)
+            with self.subTest(mutation=mutation), self.assertRaises(self.module.GatewayError):
+                self.module.validate_config(invalid)
+        for name in ("objectId", "clientId", "requesterKind"):
+            invalid = project_config()
+            invalid["projects"][0]["allowedCallers"][0].pop(name)
+            with self.subTest(missing=name), self.assertRaises(self.module.GatewayError):
+                self.module.validate_config(invalid)
+
+    def test_duplicate_projects_and_normalized_caller_tuples_fail_and_lists_are_capped(self):
+        invalid = project_config()
+        invalid["projects"].append(copy.deepcopy(invalid["projects"][0]))
+        with self.assertRaises(self.module.GatewayError):
+            self.module.validate_config(invalid)
+        invalid = project_config()
+        duplicate = copy.deepcopy(invalid["projects"][0]["allowedCallers"][0])
+        duplicate["objectId"] = duplicate["objectId"].upper()
+        invalid["projects"][0]["allowedCallers"].append(duplicate)
+        with self.assertRaises(self.module.GatewayError):
+            self.module.validate_config(invalid)
+        def callers(count):
+            return [{"objectId": f"{index:08x}-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                     "clientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "requesterKind": "user"}
+                    for index in range(count)]
+        for project_count, caller_count in ((101, 1), (1, 101), (11, 100)):
+            invalid = {**config(), "projects": [
+                {"projectId": f"p-{i}", "costCenterId": "cost", "synthetic": False,
+                 "allowedCallers": callers(caller_count)} for i in range(project_count)]}
+            with self.subTest(projects=project_count, callers=caller_count), self.assertRaises(self.module.GatewayError):
+                self.module.validate_config(invalid)
+        valid = project_config()
+        valid["projects"][1]["allowedCallers"] = copy.deepcopy(valid["projects"][0]["allowedCallers"])
+        self.assertEqual(len(self.module.validate_config(valid)["projects"]), 2)
+
+    def test_upgrade_preserves_legacy_identity_backend_retry_and_other_policies(self):
+        for with_headers in (False, True):
+            original = legacy_policy(self.module, with_headers)
+            before = ET.fromstring(original)
+            upgraded = self.module.build_policy(original, project_config())
+            root = ET.fromstring(upgraded)
+            self.assertEqual([self.module._element_signature(n) for n in list(root.find("inbound"))[:3]],
+                             [self.module._element_signature(n) for n in list(before.find("inbound"))[:3]])
+            self.assertEqual(self.module._element_signature(root.find("backend")),
+                             self.module._element_signature(before.find("backend")))
+            self.assertEqual([self.module._element_signature(n) for n in list(root.find("inbound"))[4:]],
+                             [self.module._element_signature(n) for n in list(before.find("inbound"))[3:]])
+            self.assertEqual(list(root.find("inbound"))[3].get("id"), "aifactory-finops-project-inbound-v1")
+            self.assertEqual(self.module.build_policy(upgraded, project_config()), upgraded)
+            encoded = xml_response(upgraded)["properties"]["value"]
+            decoded = self.module.build_policy(encoded, project_config(), "xml")
+            self.assertEqual(self.module._element_signature(ET.fromstring(decoded)),
+                             self.module._element_signature(root))
+        reordered = project_config()
+        reordered["projects"].reverse()
+        self.assertEqual(self.module.build_policy(upgraded, reordered), upgraded)
+
+    def test_optional_header_and_exact_validation_precede_authorization_and_trace(self):
+        root = ET.fromstring(self.module.build_policy(POLICY, project_config()))
+        project = root.find("inbound/choose[@id='aifactory-finops-project-inbound-v1']")
+        self.assertIsNotNone(project)
+        when = project.find("when")
+        self.assertEqual(when.get("condition"), '@(context.Request.Headers.ContainsKey("x-aifactory-project-id"))')
+        self.assertIsNone(project.find("otherwise"))
+        children = list(when)
+        self.assertEqual([child.tag for child in children], ["choose", "set-variable", "choose", "trace"])
+        malformed = children[0].find("when")
+        expression = malformed.get("condition")
+        self.assertIn('context.Request.Headers["x-aifactory-project-id"]', expression)
+        self.assertIn("values.Length != 1", expression)
+        pattern = re.search(r'Regex.IsMatch\(values\[0\], @"([^"]+)"\)', expression).group(1)
+        self.assertEqual(pattern, r"\A[a-z0-9][a-z0-9._-]{0,63}\z")
+        python_pattern = pattern.replace(r"\z", r"\Z")
+        for values in ([], ["research-agent", "research-agent"], ["a,b"], [""], ["UPPER"],
+                       ["a\n"], [" a"], ["a "], ["a" * 65]):
+            self.assertTrue(len(values) != 1 or re.search(python_pattern, values[0]) is None)
+        self.assertIsNotNone(re.search(python_pattern, "a-_.0"))
+        for guard, code in ((malformed, "400"), (children[2].find("when"), "403")):
+            response = guard.find("return-response")
+            self.assertEqual(response.find("set-status").get("code"), code)
+            self.assertEqual(response.findtext("set-header[@name='x-aifactory-request-id']/value"),
+                             "@(context.RequestId.ToString())")
+        self.assertEqual(children[1].get("name"), "aifactory-finops-project")
+        self.assertIn('String.IsNullOrEmpty((string)context.Variables["aifactory-finops-project"])',
+                      children[2].find("when").get("condition"))
+
+    def test_authorization_and_project_metadata_are_from_exact_validated_tuple_and_server_mapping(self):
+        root = ET.fromstring(self.module.build_policy(POLICY, project_config()))
+        expression = root.find(".//set-variable[@name='aifactory-finops-project']").get("value")
+        self.assertIn('(Jwt)context.Variables["aifactory-finops-principal"]', expression)
+        for claim in ('"oid"', '"tid"', '"appid"', '"azp"', '"scp"', '"idtyp"', '"roles"'):
+            self.assertIn(claim, expression)
+        self.assertIn('String.IsNullOrEmpty(azp) ? appid : azp', expression)
+        self.assertIn('tid != "' + TENANT + '"', expression)
+        self.assertIn('delegated ? "user" : "serviceprincipal"', expression)
+        for project in project_config()["projects"]:
+            self.assertIn('projectId == "' + project["projectId"] + '"', expression)
+            caller = project["allowedCallers"][0]
+            exact = (f'(oid.Equals("{caller["objectId"]}", StringComparison.OrdinalIgnoreCase) && '
+                     f'client.Equals("{caller["clientId"]}", StringComparison.OrdinalIgnoreCase) && '
+                     f'kind == "{caller["requesterKind"]}")')
+            self.assertIn(exact, expression)
+            for key, value in (("project_id", project["projectId"]), ("cost_center_id", project["costCenterId"]),
+                               ("synthetic", project["synthetic"])):
+                self.assertIn(f'project["{key}"] = {json.dumps(value)};', expression)
+        for key in ("schema", "gateway_resource_id", "api_id", "correlation_id", "project_id",
+                    "cost_center_id", "project_validated", "synthetic"):
+            self.assertIn('project["' + key + '"]', expression)
+        self.assertIn('project["schema"] = "aifactory.ai-gateway.project/v1";', expression)
+        self.assertIn('project["project_validated"] = true;', expression)
+        self.assertIn('project["correlation_id"] = context.RequestId.ToString();', expression)
+        self.assertNotIn(GATEWAY, expression)
+        self.assertIn("String.Concat(", expression)
+        trace = root.find(".//trace[@source='aifactory.ai-gateway.project']")
+        self.assertEqual(trace.findtext("message"), "aifactory.ai-gateway.project")
+        self.assertEqual(trace.find("metadata").get("name"), "finopsProject")
+        self.assertEqual(trace.find("metadata").get("value"), '@((string)context.Variables["aifactory-finops-project"])')
+        for forbidden in ("AsJwt", "Request.Body", "Request.Url", "ClientIp", "cost-center", "x-aifactory-synthetic"):
+            self.assertNotIn(forbidden, expression)
+        self.assertEqual(expression.count("Request.Headers"), 1)
+
+    def test_multiple_caller_bindings_are_or_of_complete_tuples_not_independent_claim_lists(self):
+        target = project_config()
+        second = copy.deepcopy(target["projects"][1]["allowedCallers"][0])
+        target["projects"][0]["allowedCallers"].append(second)
+        first = self.module.build_policy(POLICY, target)
+        expression = ET.fromstring(first).find(".//set-variable[@name='aifactory-finops-project']").get("value")
+        allowed = target["projects"][0]["allowedCallers"]
+        tuples = [f'(oid.Equals("{caller["objectId"]}", StringComparison.OrdinalIgnoreCase) && '
+                  f'client.Equals("{caller["clientId"]}", StringComparison.OrdinalIgnoreCase) && '
+                  f'kind == "{caller["requesterKind"]}")' for caller in allowed]
+        self.assertIn('if (projectId == "research-agent" && (' + " || ".join(tuples) + ")) {", expression)
+        target["projects"][0]["allowedCallers"].reverse()
+        self.assertEqual(self.module.build_policy(first, target), first)
+
+    def test_no_project_config_rejects_all_supplied_tags_without_attribution(self):
+        for target in (config(), {**config(), "projects": []}):
+            root = ET.fromstring(self.module.build_policy(POLICY, target))
+            expression = root.find(".//set-variable[@name='aifactory-finops-project']").get("value")
+            self.assertEqual(expression, '@("")')
+            self.assertEqual(root.find(".//choose[@id='aifactory-finops-project-inbound-v1']/when/choose[2]/when/return-response/set-status").get("code"), "403")
+            self.assertIsNone(root.find(".//trace[@source='aifactory.ai-gateway.project']"))
+
+    def test_authoritative_project_header_only_after_authorization_and_correlation_is_last(self):
+        root = ET.fromstring(self.module.build_policy(POLICY, project_config()))
+        for section, suffix in (("outbound", "outbound"), ("on-error", "error")):
+            choose = root.find(f"{section}/choose[@id='aifactory-finops-project-{suffix}-v1']")
+            self.assertIsNotNone(choose)
+            condition = choose.find("when").get("condition")
+            self.assertIn('context.Variables.ContainsKey("aifactory-finops-project")', condition)
+            self.assertIn('!String.IsNullOrEmpty((string)context.Variables["aifactory-finops-project"])', condition)
+            header = choose.find("when/set-header")
+            self.assertEqual(header.attrib, {"name": "x-aifactory-project-id", "exists-action": "override"})
+            self.assertIn('["project_id"]', header.findtext("value"))
+            self.assertNotIn("Request.Headers", ET.tostring(choose, encoding="unicode"))
+            self.assertEqual(choose.find("otherwise/set-header").attrib,
+                             {"name": "x-aifactory-project-id", "exists-action": "delete"})
+            self.assertIs(list(root.find(section))[-2], choose)
+            self.assertEqual(list(root.find(section))[-1].get("name"), "x-aifactory-request-id")
+
+    def test_project_ownership_conflicts_unknown_ids_and_configuration_drift_fail_closed(self):
+        managed = self.module.build_policy(POLICY, project_config())
+        for mutation in ("partial", "duplicate", "moved", "changed", "foreign-header", "unknown-id",
+                         "foreign-variable", "foreign-reference", "foreign-source", "missing-identity"):
+            root = ET.fromstring(managed)
+            inbound = root.find("inbound")
+            node = inbound.find("choose[@id='aifactory-finops-project-inbound-v1']")
+            if mutation == "partial":
+                inbound.remove(node)
+            elif mutation == "duplicate":
+                inbound.append(copy.deepcopy(node))
+            elif mutation == "moved":
+                inbound.remove(node)
+                inbound.append(node)
+            elif mutation == "changed":
+                node.find("when").set("condition", "@(true)")
+            elif mutation == "foreign-header":
+                ET.SubElement(root.find("outbound"), "set-header", {"name": "X-AIFACTORY-PROJECT-ID"})
+            elif mutation == "unknown-id":
+                ET.SubElement(inbound, "choose", {"id": "aifactory-finops-project-unknown-v9"})
+            elif mutation == "foreign-variable":
+                ET.SubElement(inbound, "set-variable", {"name": "aifactory-finops-project", "value": "forged"})
+            elif mutation == "foreign-reference":
+                ET.SubElement(inbound, "set-body").text = '@((string)context.Variables["aifactory-finops-project"])'
+            elif mutation == "foreign-source":
+                ET.SubElement(inbound, "trace", {"source": "aifactory.ai-gateway.project"})
+            else:
+                for identity in list(inbound)[:3]:
+                    inbound.remove(identity)
+            with self.subTest(mutation=mutation), self.assertRaises(self.module.GatewayError):
+                self.module.build_policy(ET.tostring(root, encoding="unicode"), project_config())
+        for change in (None, "costCenterId", "synthetic", "allowedCallers"):
+            target = project_config()
+            if change is None:
+                target.pop("projects")
+            elif change == "synthetic":
+                target["projects"][0][change] = True
+            elif change == "allowedCallers":
+                target["projects"][0][change][0]["objectId"] = TENANT
+            else:
+                target["projects"][0][change] = "changed"
+            with self.subTest(change=change), self.assertRaises(self.module.GatewayError):
+                self.module.build_policy(managed, target)
+
+
+class ProjectMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.module = load()
+
+    def assert_nonproject_policies_equal(self, before, after):
+        for root in (before, after):
+            for section in ("inbound", "outbound", "on-error"):
+                parent = root.find(section)
+                for node in list(parent):
+                    if node.get("id") in self.module.PROJECT_POLICY_IDS:
+                        parent.remove(node)
+        self.assertEqual(self.module._element_signature(before), self.module._element_signature(after))
+
+    def test_explicit_previous_config_changes_only_project_nodes_and_retries_are_noops(self):
+        previous = project_config()
+        original = self.module.build_policy(POLICY, previous)
+        for change in ("caller", "cost-center", "new-project", "synthetic"):
+            target = copy.deepcopy(previous)
+            if change == "caller":
+                target["projects"][0]["allowedCallers"].append({
+                    "objectId": TENANT, "clientId": SUB, "requesterKind": "user"})
+            elif change == "cost-center":
+                target["projects"][0]["costCenterId"] = "reviewed-new-center"
+            elif change == "new-project":
+                extra = copy.deepcopy(target["projects"][0])
+                extra["projectId"] = "new-reviewed-project"
+                target["projects"].append(extra)
+            else:
+                target["projects"][0]["synthetic"] = True
+            with self.subTest(change=change):
+                with self.assertRaises(self.module.GatewayError):
+                    self.module.build_policy(original, target)
+                migrated = self.module.build_policy(original, target, previous_config=previous)
+                self.assertEqual(migrated, self.module.build_policy(POLICY, target))
+                self.assert_nonproject_policies_equal(ET.fromstring(original), ET.fromstring(migrated))
+                self.assertEqual(self.module.build_policy(migrated, target, previous_config=previous), migrated)
+                self.assertEqual(self.module.build_policy(original, previous, previous_config=previous), original)
+                encoded = xml_response(original)["properties"]["value"]
+                from_xml = self.module.build_policy(encoded, target, "xml", previous_config=previous)
+                self.assertEqual(self.module._element_signature(ET.fromstring(from_xml)),
+                                 self.module._element_signature(ET.fromstring(migrated)))
+
+    def test_wrong_previous_mapping_or_tampered_current_ownership_cannot_be_adopted(self):
+        previous = project_config()
+        original = self.module.build_policy(POLICY, previous)
+        target = copy.deepcopy(previous)
+        target["projects"][0]["costCenterId"] = "reviewed-new-center"
+        for fault in ("wrong-previous", "missing-previous-projects", "partial", "tampered", "unowned"):
+            reviewed = copy.deepcopy(previous)
+            current = original
+            if fault == "wrong-previous":
+                reviewed["projects"][0]["allowedCallers"][0]["clientId"] = TENANT
+            elif fault == "missing-previous-projects":
+                reviewed.pop("projects")
+            elif fault == "partial":
+                root = ET.fromstring(current)
+                root.find("outbound").remove(root.find("outbound/choose"))
+                current = ET.tostring(root, encoding="unicode")
+            elif fault == "tampered":
+                current = current.replace('source="aifactory.ai-gateway.project"', 'source="foreign"')
+            else:
+                current = POLICY
+            with self.subTest(fault=fault), self.assertRaises(self.module.GatewayError):
+                self.module.build_policy(current, target, previous_config=reviewed)
+        with self.assertRaises(self.module.GatewayError):
+            self.module.build_policy(legacy_policy(self.module), target, previous_config=previous)
+
+    def test_previous_config_cannot_change_any_scope_auth_or_collection_settings(self):
+        previous = project_config()
+        for key, value in (
+                ("gatewayResourceId", GATEWAY + "-other"), ("workspaceResourceId", WORKSPACE + "-other"),
+                ("tenantId", SUB), ("apiIds", ["model-api"]), ("apiIds", ["model-api", "project-model", "extra"]),
+                ("audiences", ["other-audience"]), ("audiences", config()["audiences"] + ["extra-audience"]),
+                ("monitorSettingName", "aifactory-other")):
+            target = {**copy.deepcopy(previous), key: value}
+            arm = FakeArm(self.module)
+            with self.subTest(key=key, value=value), self.assertRaises(self.module.GatewayError):
+                self.module.run(target, apply=True, client=arm, previous_config=previous)
+            self.assertEqual(arm.calls, [])
+        target = project_config()
+        with self.assertRaises(self.module.GatewayError):
+            self.module.build_policy(POLICY, target, previous_config={})
+
+    def test_reviewed_empty_mapping_can_upgrade_and_explicit_clear_retains_deny_guards(self):
+        for original in (legacy_policy(self.module), self.module.build_policy(POLICY, config())):
+            migrated = self.module.build_policy(original, project_config(), previous_config=config())
+            self.assertEqual(self.module._element_signature(ET.fromstring(migrated)),
+                             self.module._element_signature(ET.fromstring(self.module.build_policy(POLICY, project_config()))))
+        original = self.module.build_policy(POLICY, project_config())
+        cleared = self.module.build_policy(original, config(), previous_config=project_config())
+        root = ET.fromstring(cleared)
+        self.assertIsNotNone(root.find("inbound/choose[@id='aifactory-finops-project-inbound-v1']"))
+        self.assertIsNone(root.find(".//trace[@source='aifactory.ai-gateway.project']"))
+        self.assertEqual(root.find(".//set-variable[@name='aifactory-finops-project']").get("value"), '@("")')
+        self.assert_nonproject_policies_equal(ET.fromstring(original), root)
+        self.assertEqual(self.module.build_policy(cleared, config(), previous_config=project_config()), cleared)
+
+    def test_cli_loads_reviewed_previous_config_with_strict_json_and_passes_it_to_runner(self):
+        documents = {"target.json": json.dumps(project_config()), "previous.json": json.dumps(config())}
+        def read(path, **kwargs):
+            self.assertEqual(kwargs["encoding"], "utf-8-sig")
+            return documents[str(path)]
+        with patch.object(Path, "read_text", read), patch.object(self.module, "run", return_value={}) as run:
+            self.assertEqual(self.module.main(["plan", "--config", "target.json",
+                                              "--previous-config", "previous.json"]), 0)
+        run.assert_called_once_with(project_config(), apply=False, previous_config=config())
+        documents["previous.json"] = '{"projects": [], "projects": []}'
+        with patch.object(Path, "read_text", read), patch.object(self.module, "run") as run, patch("sys.stderr"):
+            self.assertEqual(self.module.main(["apply", "--config", "target.json",
+                                              "--previous-config", "previous.json"]), 1)
+            run.assert_not_called()
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -348,6 +738,92 @@ class RunnerTests(unittest.TestCase):
             arm.resources[path] = self.module.build_api_diagnostic()
             arm.etags[path] = '"diagnostic-version"'
         return arm
+
+    def test_project_upgrade_plan_apply_etags_xml_readback_and_idempotence(self):
+        arm = self.installed_collection()
+        for api in config()["apiIds"]:
+            path = GATEWAY + f"/apis/{api}/policies/policy"
+            arm.resources[path] = xml_response(legacy_policy(self.module))
+        plan = self.module.run(project_config(), client=arm)
+        self.assertEqual(plan["changes"], [
+            {"resourceId": GATEWAY + f"/apis/{api}/policies/policy", "kind": "policy"}
+            for api in config()["apiIds"]])
+        self.assertFalse(any(call[0] == "PUT" for call in arm.calls))
+        request = arm.request
+        def xml_readback(method, resource_id, version, **kwargs):
+            document, etag = request(method, resource_id, version, **kwargs)
+            if (method == "GET" and resource_id.endswith("/policies/policy") and
+                    document["properties"]["format"] == "rawxml"):
+                return xml_response(document["properties"]["value"]), etag
+            return document, etag
+        arm.request = xml_readback
+        result = self.module.run(project_config(), apply=True, client=arm)
+        self.assertTrue(result["verified"])
+        writes = [call for call in arm.calls if call[0] == "PUT"]
+        self.assertEqual(len(writes), 2)
+        self.assertTrue(all(call[3] == {"If-Match": '"original"'} for call in writes))
+        self.assertNotIn("allowedCallers", json.dumps(result))
+        self.assertNotIn("engineering-42", json.dumps(result))
+        arm.calls.clear()
+        self.assertEqual(self.module.run(project_config(), apply=True, client=arm)["changes"], [])
+        self.assertFalse(any(call[0] == "PUT" for call in arm.calls))
+
+    def test_project_drift_is_detected_during_plan_and_apply_before_any_writes(self):
+        for apply in (False, True):
+            for fault in ("policy", "config", "optional-removed"):
+                arm = self.installed_collection()
+                for api in config()["apiIds"]:
+                    path = GATEWAY + f"/apis/{api}/policies/policy"
+                    arm.resources[path]["properties"]["value"] = self.module.build_policy(POLICY, project_config())
+                target = project_config()
+                if fault == "policy":
+                    path = GATEWAY + "/apis/project-model/policies/policy"
+                    arm.resources[path]["properties"]["value"] = arm.resources[path]["properties"]["value"].replace(
+                        'source="aifactory.ai-gateway.project"', 'source="unowned"')
+                elif fault == "config":
+                    target["projects"][0]["synthetic"] = True
+                else:
+                    target.pop("projects")
+                with self.subTest(apply=apply, fault=fault), self.assertRaises(self.module.GatewayError):
+                    self.module.run(target, apply=apply, client=arm)
+                self.assertFalse(any(call[0] == "PUT" for call in arm.calls))
+
+    def test_reviewed_project_migration_preflights_every_api_and_uses_existing_policy_etags_only(self):
+        previous = project_config()
+        target = copy.deepcopy(previous)
+        target["projects"][0]["costCenterId"] = "reviewed-new-center"
+        target["projects"][1]["allowedCallers"].append({
+            "objectId": TENANT, "clientId": SUB, "requesterKind": "user"})
+        extra = copy.deepcopy(target["projects"][1])
+        extra["projectId"] = "third-reviewed-project"
+        target["projects"].append(extra)
+        for tampered in (False, True):
+            arm = self.installed_collection()
+            for api in config()["apiIds"]:
+                path = GATEWAY + f"/apis/{api}/policies/policy"
+                arm.resources[path] = xml_response(self.module.build_policy(POLICY, previous))
+            second = GATEWAY + "/apis/project-model/policies/policy"
+            if tampered:
+                arm.resources[second]["properties"]["value"] = arm.resources[second]["properties"]["value"].replace(
+                    'source="aifactory.ai-gateway.project"', 'source="foreign"')
+                for apply in (False, True):
+                    with self.assertRaises(self.module.GatewayError):
+                        self.module.run(target, apply=apply, client=arm, previous_config=previous)
+                    self.assertFalse(any(call[0] == "PUT" for call in arm.calls))
+                continue
+            plan = self.module.run(target, client=arm, previous_config=previous)
+            self.assertEqual(plan["changes"], [
+                {"resourceId": GATEWAY + f"/apis/{api}/policies/policy", "kind": "policy"}
+                for api in config()["apiIds"]])
+            self.assertFalse(any(call[0] == "PUT" for call in arm.calls))
+            self.module.run(target, apply=True, client=arm, previous_config=previous)
+            writes = [call for call in arm.calls if call[0] == "PUT"]
+            self.assertEqual(len(writes), 2)
+            self.assertTrue(all(call[3] == {"If-Match": '"original"'} for call in writes))
+            self.assertTrue(all(call[1].endswith("/policies/policy") for call in writes))
+            arm.calls.clear()
+            self.assertEqual(self.module.run(target, apply=True, client=arm, previous_config=previous)["changes"], [])
+            self.assertFalse(any(call[0] == "PUT" for call in arm.calls))
 
     def test_owned_legacy_diagnostic_upgrades_only_llm_metadata_with_actual_diagnostic_etag(self):
         path = GATEWAY + "/apis/model-api/diagnostics/azuremonitor"
@@ -439,12 +915,8 @@ class RunnerTests(unittest.TestCase):
         identity = {}
         for api in config()["apiIds"]:
             path = GATEWAY + f"/apis/{api}/policies/policy"
-            root = ET.fromstring(arm.resources[path]["properties"]["value"])
-            identity[path] = self.module._element_signature(root.find("inbound"))
-            for section in ("outbound", "on-error"):
-                for node in list(root.find(section)):
-                    if node.get("name") == "x-aifactory-request-id":
-                        root.find(section).remove(node)
+            root = ET.fromstring(legacy_policy(self.module, with_headers=False))
+            identity[path] = [self.module._element_signature(n) for n in root.find("inbound")]
             arm.resources[path] = xml_response(ET.tostring(root, encoding="unicode"))
         result = self.module.run(config(), apply=True, client=arm)
         self.assertEqual({change["resourceId"] for change in result["changes"]}, set(identity))
@@ -453,8 +925,9 @@ class RunnerTests(unittest.TestCase):
         for call in writes:
             self.assertEqual(call[3], {"If-Match": '"original"'})
             root = ET.fromstring(call[2]["properties"]["value"])
-            self.assertEqual(self.module._element_signature(root.find("inbound")), identity[call[1]])
-            self.assertEqual(len(root.findall(".//set-header[@name='x-aifactory-request-id']")), 2)
+            self.assertEqual([self.module._element_signature(n) for n in root.find("inbound")
+                              if n.get("id") != "aifactory-finops-project-inbound-v1"], identity[call[1]])
+            self.assertEqual(len(root.findall("./*/set-header[@name='x-aifactory-request-id']")), 2)
         self.assertEqual(self.module.run(config(), apply=True, client=arm)["changes"], [])
 
     def test_permanently_different_readback_fails_after_four_reads_without_second_put(self):

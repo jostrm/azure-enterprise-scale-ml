@@ -517,6 +517,9 @@ class RetainedClaimReconciliation:
             "requires_reprepare": proposal["requires_reprepare"],
             "completed_outcome": proposal["completed_outcome"], "continuation_required": proposal["continuation_required"],
             "azure_writes": False}
+        if record["plan"].get("source_advance") is not None:
+            # Bug #16 part 3: the reviewer of this audit sees which purple commit the recovery moved to, and why.
+            updated["records"][proposal["audit_record"]]["source_advance"] = copy.deepcopy(record["plan"]["source_advance"])
         self.attempted_operations.add(record["operation_id"])
         try:
             self.provider.replace(head, updated)
@@ -608,7 +611,9 @@ class RetainedClaimReconciliation:
         stage = stages[0]
         result = self.observe(stage, reconciliation_record)
         require(result.get("requires_reprepare") is True, "reconciliation-completed-native-replay-forbidden")
-        expected = reconciliation_record["snapshot"]
+        from pipeline_lifecycle_recovery import advanced_snapshot
+        # Bug #16 part 3: after a reviewed source advance the residual plans from the new purple commit.
+        expected = advanced_snapshot(reconciliation_record, reconciliation_record["snapshot"])
         if result.get("completed_outcome") is True:
             from pipeline_lifecycle_recovery import finalized_snapshot
             require(result.get("continuation_required") is True

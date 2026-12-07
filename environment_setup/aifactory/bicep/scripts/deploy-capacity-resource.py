@@ -383,7 +383,8 @@ def search_capacity_failure_with_readback(az: str, output: str, resource_id: str
         if any(key in node and node[key] for key in ("error", "details", "innererror", "innerError")):
             return children
         if isinstance(code, str) and code.lower() == "resourcedeploymentfailure":
-            if isinstance(target, str) and deployment_pattern.fullmatch(target):
+            # The last wrapper names a nested deployment, or the Search service itself: both are read back.
+            if isinstance(target, str) and (deployment_pattern.fullmatch(target) or target.lower() == resource_id.lower()):
                 return [node]
             raise ValueError("Deployment wrapper has no exact Search-RG target.")
         if code is None or not is_search_capacity_failure(json.dumps(node), resource_id):
@@ -403,6 +404,19 @@ def search_capacity_failure_with_readback(az: str, output: str, resource_id: str
                 if target.lower() in visited or len(visited) >= 10:
                     return False
                 visited.add(target.lower())
+                if target.lower() == resource_id.lower():
+                    # Azure can fail the Search service with no reason in the deployment error ("terminal
+                    # provisioning state 'Failed'"); the reason is then only on the service (aif-223, 2026-12-07:
+                    # "... insufficient capacity in region."). Only a Failed service with a capacity reason counts.
+                    service = read_search(az, resource_id)
+                    properties = service["properties"] if service else {}
+                    reason = properties.get("statusDetails")
+                    if (str(properties.get("provisioningState", "")).lower() != "failed" or not isinstance(reason, str)
+                            or not CAPACITY_ERROR.search(reason) or TERMINAL_ERROR.search(reason)
+                            or SEARCH_DOWNSTREAM_ERROR.search(reason)):
+                        return False
+                    node["details"] = [{"code": "InsufficientCapacity", "target": resource_id, "message": reason}]
+                    continue
                 name = deployment_pattern.fullmatch(target)[1]
                 result = subprocess.run(
                     [az, "deployment", "group", "show", "--subscription", scope[1],

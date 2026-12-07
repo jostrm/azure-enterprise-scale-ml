@@ -397,18 +397,18 @@ python -m unittest discover -s environment_setup/unit-tests/test-bicep/unit -p t
 
 | Source | Unique public keys |
 |---|---:|
-| `yaml` | 419 |
-| `env` | 411 |
+| `yaml` | 421 |
+| `env` | 414 |
 | `bootstrap` | 93 |
 | `helper` | 17 |
 | `state` | 47 |
-| `json.dev` | 427 |
+| `json.dev` | 429 |
 
 Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).
 
-- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 159, 437; one reference row.
-- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 160, 438; one reference row.
-- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 439, 463; one reference row.
+- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 162, 440; one reference row.
+- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 163, 441; one reference row.
+- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 442, 466; one reference row.
 
 ## YAML and variables.json reference
 
@@ -513,6 +513,8 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:kongGatewayApimHost --><!-- parameter json.dev:kongGatewayApimHost -->`kongGatewayApimHost` | `KONG_GATEWAY_APIM_HOST` | C | Y: `""`<br>J.dev: `""` | APIM gateway hostname without protocol/path. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
 | <!-- parameter yaml:kongGatewayCpu --><!-- parameter json.dev:kongGatewayCpu -->`kongGatewayCpu` | `KONG_GATEWAY_CPU` | O | Y: `2`<br>J.dev: `2` | Sets the CPU cores of the Kong gateway container, as a whole number. Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:kongGatewayImage --><!-- parameter json.dev:kongGatewayImage -->`kongGatewayImage` | `KONG_GATEWAY_IMAGE` | O | Y: `"kong/kong-gateway:3.9"`<br>J.dev: `"kong/kong-gateway:3.9"` | Sets the container image of the Kong gateway. Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
+| <!-- parameter yaml:kongGatewayLogAnalyticsEnabled --><!-- parameter json.dev:kongGatewayLogAnalyticsEnabled -->`kongGatewayLogAnalyticsEnabled` | `KONG_GATEWAY_LOG_ANALYTICS_ENABLED` | O | Y: `"false"`<br>J.dev: `"false"` | Opts in to metadata-only Kong ACI stdout collection in an existing workspace. Defaults to false; does not create a workspace or change networking/authentication. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
+| <!-- parameter yaml:kongGatewayLogAnalyticsWorkspaceId --><!-- parameter json.dev:kongGatewayLogAnalyticsWorkspaceId -->`kongGatewayLogAnalyticsWorkspaceId` | `KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID` | C | Y: `""`<br>J.dev: `""` | Existing Log Analytics workspace customer UUID, not its ARM resource ID. Required only when Kong collection is enabled; supply the key separately as a secret. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:kongGatewayMemoryGb --><!-- parameter json.dev:kongGatewayMemoryGb -->`kongGatewayMemoryGb` | `KONG_GATEWAY_MEMORY_GB` | O | Y: `4`<br>J.dev: `4` | Sets the memory of the Kong gateway container in GB, as a whole number. Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json. |
 | <!-- parameter yaml:serviceSettingDeployProjectVM --><!-- parameter json.dev:serviceSettingDeployProjectVM -->`serviceSettingDeployProjectVM` | `SERVICE_SETTING_DEPLOY_PROJECT_VM` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy VM in project resource group otherwise: true, deploy a jumpbox VM for use with Azure Bastion. |
 | <!-- parameter yaml:updateAIFoundry --><!-- parameter json.dev:updateAIFoundry -->`updateAIFoundry` | `UPDATE_AI_FOUNDRY` | O | Y: `"false"`<br>J.dev: `"false"` | Update AI Foundry properties otherwise: true, re-run to update AI Foundry properties and RBAC. |
@@ -1087,6 +1089,9 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:KONG_GATEWAY_APIM_HOST -->`KONG_GATEWAY_APIM_HOST` | `kongGatewayApimHost` | C | `""` | Kong gateway apim host. Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret. |
 | <!-- parameter env:KONG_GATEWAY_CPU -->`KONG_GATEWAY_CPU` | `kongGatewayCpu` | O | `"2"` | Kong gateway cpu. |
 | <!-- parameter env:KONG_GATEWAY_IMAGE -->`KONG_GATEWAY_IMAGE` | `kongGatewayImage` | O | `"kong/kong-gateway:3.9"` | Kong gateway image. |
+| <!-- parameter env:KONG_GATEWAY_LOG_ANALYTICS_ENABLED -->`KONG_GATEWAY_LOG_ANALYTICS_ENABLED` | `kongGatewayLogAnalyticsEnabled` | O | `"false"` | Collect metadata-only Kong ACI stdout in an existing Log Analytics workspace |
+| <!-- parameter env:KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID -->`KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID` | `kongGatewayLogAnalyticsWorkspaceId` | C | `""` | Existing workspace customer UUID, required when Kong collection is enabled Required only when Kong ACI Log Analytics collection is enabled; the workspace key is an environment secret. |
+| <!-- parameter env:KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY -->`KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY` | No verified counterpart | C | `""` | Stored only as an environment secret; required when Kong collection is enabled. Never add to variables.json. Required only when Kong ACI Log Analytics collection is enabled; the workspace key is an environment secret. |
 | <!-- parameter env:KONG_GATEWAY_MEMORY_GB -->`KONG_GATEWAY_MEMORY_GB` | `kongGatewayMemoryGb` | O | `"4"` | Kong gateway memory gb. |
 | <!-- parameter env:SERVICE_SETTING_DEPLOY_PROJECT_VM -->`SERVICE_SETTING_DEPLOY_PROJECT_VM` | `serviceSettingDeployProjectVM` | O | `"false"` | Deploy VM in project resource group otherwise: true, deploy a jumpbox VM for use with Azure Bastion. |
 | <!-- parameter env:UPDATE_AI_FOUNDRY -->`UPDATE_AI_FOUNDRY` | `updateAIFoundry` | O | `"false"` | Update AI Foundry properties otherwise: true, update existing Foundry properties and RBAC. |

@@ -34,6 +34,10 @@ sources:
   - environment_setup/aifactory/bicep/scripts/deploy-aifactory-dashboard.py
   - environment_setup/aifactory/bicep/scripts/deploy-dashboards-only.py
   - environment_setup/aigateway/readme.md
+  - environment_setup/aigateway/kong/kong.yaml
+  - environment_setup/aigateway/kong/main.bicep
+  - environment_setup/aigateway/kong/modules/kong-aci.bicep
+  - environment_setup/aigateway/kong/scripts/upload-kong-config.ps1
 tests:
   - environment_setup/unit-tests/test-bicep/unit/test_apim_gateway_deployment.py
   - environment_setup/unit-tests/test-bicep/unit/test_apim_gateway_workflows.py
@@ -45,6 +49,8 @@ tests:
   - environment_setup/unit-tests/test-bicep/test_ai_gateway_finops.py
   - environment_setup/unit-tests/test-bicep/test_foundry_billing.py
   - environment_setup/unit-tests/test-bicep/test_gateway_telemetry.py
+  - environment_setup/unit-tests/test-bicep/test_gateway_navigation.py
+  - environment_setup/unit-tests/test-bicep/unit/test_kong_edge.py
   - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_model_usage.py
   - usecase_code/40-agent-factory/40-aifactory-agent/tests/test_workload_usage_identity.py
   - environment_setup/unit-tests/test-bicep/test_aifactory_dashboard.py
@@ -55,7 +61,7 @@ graph_symbols:
   - environment_setup/aifactory/bicep/scripts/apim-gateway-deployment.py::function:review_plan
   - environment_setup/aifactory/bicep/scripts/apim_gateway_config.py::function:validate_config
   - environment_setup/aifactory/bicep/scripts/apim_gateway_config.py::function:load_config
-reviewed_source: 'fd844870 + refresh binding persistence working tree; observed 2026-12-02'
+reviewed_source: 'ca81e99b + project attribution and Kong reporting working tree; source review 2026-12-07'
 ---
 # AI gateway: reviewed APIM runner and managed provisioning
 
@@ -255,3 +261,67 @@ metadata fails before rewriting runtime configuration.
 This is a source-only persistence correction, not a rollout or proof of a
 scheduled execution. It changes no role assignments, authentication grants,
 FinOps producer files or foreground caller-attribution behavior.
+
+### Project authorization and edge reporting
+
+The request header `x-aifactory-project-id` selects a stable solution, independently
+of APIM's server-generated per-request correlation. The telemetry overlay's
+reviewed `projects` configuration maps that project to a cost center and an exact
+allowlist of authenticated object/client/requester-kind tuples in its configured
+tenant. Synthetic status is also server configured. A client-supplied cost center
+or synthetic assertion is not authority.
+
+The additive project policy follows the existing validated-identity boundary.
+Missing tags retain the untagged path; malformed tags and unauthorized projects
+are rejected before the backend. An authorized project trace joins the same
+allowlisted native gateway/API/correlation and validated requester, rather than
+creating an additional usage record. Historical or conflicting metadata remains
+unknown. Project and cost-center summaries retain separate currencies and
+unpriced/unknown coverage; they do not allocate an Azure invoice by assumption.
+
+Kong remains an optional private edge in front of APIM. Kong observations describe
+edge requests, not another model charge. The report adapter binds collection to
+reviewed container-group/APIM resource pairs and joins upstream APIM response
+correlation to authoritative model usage. Edge rejections and missing/conflicting
+joins remain visible separately; they cannot imply zero model cost or complete
+end-to-end coverage. The Kong implementation guide owns the supported logging and
+collection setup.
+
+These are source contracts, not proof of a deployed Kong collector or a live
+project-attributed request. Deployment and actual ingested evidence must be
+established separately. The previously published refresh binding correction is
+unchanged.
+
+Observed live on Spider on 2026-12-07 at 12:55 CET: the project overlay changed only
+the two configured model-API policies, retaining existing diagnostics. Three
+bounded synthetic model calls across two explicitly synthetic projects returned
+200, including one streaming response; provider usage totaled 42 input and 30
+output tokens. Unknown and malformed project tags returned 403 and 400. A tagged
+missing-deployment call returned 404 while retaining authorized project and
+server correlation. This establishes those response paths, not log ingestion or
+complete project cost. Reviewed rates remained empty.
+
+Subsequent native workspace queries that day also returned all six exact request
+correlations. Four authorized traces retained the expected synthetic project and
+cost center (including the backend 404); the two project rejections had no
+authorized project trace. Three native LLM records matched provider token usage,
+including the streaming call. This establishes ingestion for this bounded batch,
+not universal traffic coverage, monetary pricing or a Kong runtime.
+
+The existing Spider workbook was subsequently refreshed in place with prior
+settings retained and no dashboard-tile changes. Its actual project-total query
+returned three observations for synthetic project A (including the backend 404)
+and one for B, all unpriced; rejected tags remained Unknown. Kong coverage returned
+`Not configured`. Missing optional Kong tables produced an explicit Kusto
+fuzzy-resolution warning. Portal visual rendering was not observed because the
+browser lacked a matching signed-in account; ARM persistence and query execution
+do not establish that separate UI result.
+
+Read-only ARM evidence on the same day showed the daily scheduled refresh
+execution `aifactory-agent-refresh-dev-29943540` succeeded at 04:00:00-04:00:56 CET
+with its own attached-identity workload binding, distinct from the application.
+No job-serviceprincipal model events were found in the queried workspace; private
+Blob audit access was unavailable from the disconnected-VPN workstation. Thus
+scheduled completion and binding are proven, but model/audit attribution is not.
+The subscription had no deployed Kong container group, so no live Kong runtime or
+collector result is claimed.

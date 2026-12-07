@@ -69,10 +69,12 @@ def verified_outcome(receipt):
 class LifecycleService:
     """One state machine, with separately testable authority/effect adapters."""
 
-    def __init__(self, *, store, planner, executor, review, admission, configuration=None):
+    def __init__(self, *, store, planner, executor, review, admission, configuration=None, source_descent=None):
         self.store, self.planner, self.executor = store, planner, executor
         self.review, self.admission = review, admission
         self.configuration = configuration
+        # (old purple commit, new) -> descent proof; without it a recovery keeps the stuck run's exact commit.
+        self.source_descent = source_descent
 
     def _load(self, operation_id):
         revision, record = self.store.read(identifier(operation_id))
@@ -113,6 +115,8 @@ class LifecycleService:
             plan["configuration"] = change
         if _continuation is not None:
             plan.update(copy.deepcopy(_continuation))
+            if "source_advance" in _continuation:
+                plan.setdefault("review", {})["source_advance"] = copy.deepcopy(_continuation["source_advance"])
         if input_evidence is not None:
             plan.setdefault("review", {})["input_artifact"] = copy.deepcopy(input_evidence)
         names = [stage.get("id") for stage in plan["stages"]]
@@ -129,10 +133,13 @@ class LifecycleService:
         return record
 
     def prepare_recovery(self, operation_id, resolved, expected_plan_hash, *, input_evidence=None):
-        from pipeline_lifecycle_recovery import input_hash
+        from pipeline_lifecycle_recovery import source_advance
         _, prior = self._load(operation_id)
         require(expected_plan_hash == prior["plan_hash"], "reviewed-plan-hash-required")
-        require(digest(resolved) == input_hash(prior), "snapshot-changed")
+        # Bug #16 part 3: the request may differ only in a proven descendant source_commit. The reconciliation
+        # stays bound to prior's frozen snapshot; this recovery's own input (and provider context) is the new
+        # request, so its execute/finalize and its residual bind the new commit exactly.
+        advance = source_advance(prior, resolved, self.source_descent)
         require(prior["status"] in ("running", "cancel-pending", "reconciliation-required",
                                   "succeeded", "continuation-required"),
                 "recovery-retained-operation-required")
@@ -142,13 +149,16 @@ class LifecycleService:
         if existing is not None:
             _, saved = self._load(recovery_id)
             require(saved["status"] == "prepared" and saved["plan"]["origin"] == origin
-                    and saved["plan"].get("recovery_of") == {"operation_id": operation_id, "plan_hash": prior["plan_hash"]},
+                    and saved["plan"].get("recovery_of") == {"operation_id": operation_id, "plan_hash": prior["plan_hash"]}
+                    and saved["plan"].get("input_snapshot_hash") == digest(resolved),
                     "recovery-operation-already-started")
             return saved
+        continuation = {"recovery_of": {"operation_id": operation_id, "plan_hash": prior["plan_hash"]},
+                        "input_snapshot_hash": digest(resolved)}
+        if advance is not None:
+            continuation["source_advance"] = advance
         return self.prepare(prior["snapshot"], input_evidence=input_evidence, _operation_id=recovery_id,
-                            _recovery=prior, _continuation={
-                                "recovery_of": {"operation_id": operation_id, "plan_hash": prior["plan_hash"]},
-                                "input_snapshot_hash": input_hash(prior)})
+                            _recovery=prior, _continuation=continuation)
 
     def prepare_continuation(self, operation_id, resolved, expected_plan_hash, *, input_evidence=None):
         from pipeline_lifecycle_recovery import continuation_snapshot, input_hash
