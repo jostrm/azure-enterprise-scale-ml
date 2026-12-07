@@ -1,8 +1,22 @@
 # ML model factory
 
+<table>
+<tr>
+<td width="50%"><a href="images/azure-ml-banner.png"><img src="images/azure-ml-banner.png" width="100%" alt="Azure Machine Learning: training pipeline graph, pipeline jobs and registered models"></a></td>
+<td width="50%"><a href="images/databricks-banner.png"><img src="images/databricks-banner.png" width="100%" alt="Azure Databricks: Python training code, reusable notebooks and experiments"></a></td>
+</tr>
+</table>
+
+*Shared resource examples for the ML templates below, not proof that every route is deployed. Select either banner to enlarge.*
+
+<details>
+<summary>Conceptual DataOps and MLOps flow</summary>
+
 <p align="center">
   <img src="./images/ml-model-factory.gif" alt="Animated DataOps and MLOps flow: governed data, leakage-free features, tracked training, evaluation, registered model versions and monitored retraining" width="720">
 </p>
+
+</details>
 
 **Purpose:** configure and run reusable machine-learning examples without editing shared accelerator code.
 **Ownership:** `user-config` and project copies of examples are user-editable; `accelerator` is maintainer-owned; `data/out` and `ml-environment` contain generated artifacts.

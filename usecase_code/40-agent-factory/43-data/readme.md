@@ -1,5 +1,9 @@
 # Prepare the synthetic helpdesk corpus for RAG
 
+[![Azure Data Factory pipeline designer showing validation, copy, job submission and wait activities.](images/data-factory-banner.png)](images/data-factory-banner.png)
+
+*Resource UI example: the capture shows an ML copy/orchestration pipeline, not this helpdesk ingestion pipeline. This template's actual routes are described below. Select the banner to enlarge.*
+
 This folder prepares one public Kaggle dataset for private Foundry IQ retrieval.
 Its CSV contains Markdown knowledge articles together with evaluation questions
 and expected answers. Preparation separates those concerns so evaluation answers

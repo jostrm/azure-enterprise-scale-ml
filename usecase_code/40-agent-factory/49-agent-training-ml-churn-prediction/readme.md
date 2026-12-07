@@ -1,8 +1,17 @@
 # 49 Agent training: ML churn prediction
 
+[![Azure Machine Learning: the air-passengers training pipeline, pipeline job history and registered models including M49 churn.](../../50-ml-model-factory/images/azure-ml-banner.png)](../../50-ml-model-factory/images/azure-ml-banner.png)
+
+*Shared Azure ML screenshots for the air-passengers and churn examples; captured job status is not a guarantee of your deployment. Select the banner to enlarge.*
+
+<details>
+<summary>Conceptual MLOps lifecycle</summary>
+
 <p align="center">
   <img src="./images/agent-training-ml-churn.gif" alt="Animated MLOps lifecycle: governed data, training, held-out evaluation, registration, approved deployment and monitored feedback" width="720">
 </p>
+
+</details>
 
 **Purpose:** a Foundry agent that creates, trains, retrains and batch-scores Azure ML use cases
 through the ESML v2 SDK (`azure_esml`) and the canonical model-factory engines. It has two entry

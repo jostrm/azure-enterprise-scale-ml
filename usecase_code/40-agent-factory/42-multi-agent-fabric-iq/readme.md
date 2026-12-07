@@ -1,5 +1,9 @@
 # Retail agents on Foundry IQ and Fabric IQ
 
+[![Fabric Data Agent: Zava inventory source configuration and a captured inventory question and reply.](images/fabric-data-agent-banner.png)](images/fabric-data-agent-banner.png)
+
+*Captured Fabric Data Agent UI for the inventory source, not the supervisor workflow UI. Configure and publish your own data agent as described below. Select the banner to enlarge.*
+
 Zava, a DIY and interior design retailer, answers customer questions with three
 prompt agents behind one Foundry workflow. A `Supervisor-Agent` reads the
 question and names the agent that should answer it:

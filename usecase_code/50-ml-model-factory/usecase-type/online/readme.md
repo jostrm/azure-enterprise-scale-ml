@@ -1,5 +1,14 @@
 # online
 
+<table>
+<tr>
+<td width="50%"><a href="../../images/azure-ml-banner.png"><img src="../../images/azure-ml-banner.png" width="100%" alt="Azure Machine Learning training pipeline, job history and model registry"></a></td>
+<td width="50%"><a href="../../images/databricks-banner.png"><img src="../../images/databricks-banner.png" width="100%" alt="Azure Databricks training notebook, shared notebook library and experiments"></a></td>
+</tr>
+</table>
+
+*Shared model-development tooling, not an online endpoint screenshot. Serving support and prerequisites depend on the selected template. Select a banner to enlarge.*
+
 **Purpose:** Serve low-latency request/response inference through an endpoint.
 
 **Owner:** User-facing examples.

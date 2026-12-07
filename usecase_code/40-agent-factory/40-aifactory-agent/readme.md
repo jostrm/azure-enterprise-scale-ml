@@ -1,8 +1,17 @@
 # Enterprise Scale AI Factory Agent
 
+[![ESAF Agent Chat: conversation starters and a captured reply with source references and explicit scope limitations.](images/esaf-agent-chat-banner.png)](images/esaf-agent-chat-banner.png)
+
+*Captured example UI; the reply's catalog count and limitations describe that session, not today's full template inventory. Select the banner to enlarge.*
+
+<details>
+<summary>Conceptual RAG flow</summary>
+
 <p align="center">
   <img src="./images/aifactory-agent.gif" alt="Animated RAG flow: indexed documentation is retrieved within the user's access scope to ground the agent's answer" width="720">
 </p>
+
+</details>
 
 A versioned Microsoft Foundry prompt agent with Azure AI Search grounding,
 backend-enforced scope/authorization, existing Factory API/CLI adapters, and a
