@@ -42,3 +42,18 @@ runs:
         client-id: ${{ inputs.client_id }}
         tenant-id: ${{ inputs.tenant_id }}
         subscription-id: ${{ inputs.subscription_id }}
+    # GitHub's OIDC assertion lives five minutes and azure/login keeps only the Azure Resource Manager token. A token
+    # for another service that is first asked for later in the job is refused with AADSTS700024 (aif-223, run
+    # 47929685352: the lake, 16 minutes into the first training run). Take those tokens now; the az CLI keeps each one
+    # until it expires (about an hour), so one step of a job must not need a new service after that.
+    - name: Take the data-plane tokens while the sign-in is fresh
+      shell: bash
+      run: |
+        set -uo pipefail
+        for resource in https://storage.azure.com https://ml.azure.com https://ai.azure.com https://cognitiveservices.azure.com https://management.azure.com; do
+          if until=$(az account get-access-token --resource "$resource" --query expiresOn --output tsv 2>/dev/null); then
+            echo "$resource: token valid until $until"
+          else
+            echo "::warning::No token for $resource at sign-in. A step that needs it more than five minutes into the job fails."
+          fi
+        done

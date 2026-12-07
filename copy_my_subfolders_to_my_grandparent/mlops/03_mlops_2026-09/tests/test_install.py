@@ -103,6 +103,18 @@ class InstallTests(unittest.TestCase):
                       step)
         self.assertLess(text.index("./.github/actions/esml-setup"), text.index("workspace_access.py"))
 
+    def test_the_setup_action_takes_the_data_plane_tokens_while_the_sign_in_is_fresh(self):
+        """GitHub's OIDC assertion lives five minutes: a token first asked for later is refused (AADSTS700024)."""
+        self.run_install()
+        text = (self.consumer / ".github/actions/esml-setup/action.yml").read_text(encoding="utf-8")
+        login = text.index("uses: azure/login@v2")
+        tokens = text.find('az account get-access-token --resource "$resource"')
+        self.assertGreater(tokens, login, "no data-plane token is taken after the sign-in")
+        step = text[login:]
+        for resource in ("https://storage.azure.com", "https://ml.azure.com", "https://ai.azure.com"):
+            self.assertIn(resource, step)
+        self.assertIn("::warning::", step, "a service without a token must warn, not stop the job")
+
     def test_an_unknown_scenario_is_refused_before_anything_is_written(self):
         with self.assertRaises(ValueError):
             install.install(self.consumer, scenario="no-such-scenario", model_config=SCENARIOS)
