@@ -431,6 +431,74 @@ def test_nested_error_readback_has_a_total_read_budget(runtime, runner, count, e
     assert sum(call[1:4] == ["deployment", "group", "show"] for call in runtime.calls) == reads
 
 
+SEARCH_ID = "/subscriptions/unit-subscription/resourceGroups/rg/providers/Microsoft.Search/searchServices/search"
+NO_SEARCH_CAPACITY = "Search service failed to provision search units due to insufficient capacity in region."
+
+
+def failed_search_service_error():
+    """What Azure returned on aif-223 (2026-12-07): the last wrapper names the Search service itself and gives
+    no reason. The reason is only on the service, in properties.statusDetails."""
+    leaf = {"code": "ResourceDeploymentFailure", "target": SEARCH_ID, "message": (
+        "The resource write operation failed to complete successfully, because it reached terminal "
+        "provisioning state 'Failed'.")}
+    inner = dict(search_deployment_wrapper("03-AzureAISearch", code="DeploymentFailed"), details=[leaf])
+    return {"error": {"code": "DeploymentFailed", "details": [
+        dict(search_deployment_wrapper("03-AzureAISearch"), details=[inner])]}}
+
+
+def search_service(state="failed", reason=NO_SEARCH_CAPACITY):
+    return {"id": SEARCH_ID, "location": "swedencentral",
+            "properties": {"provisioningState": state, "status": "error", "statusDetails": reason}}
+
+
+def test_failed_search_service_capacity_reason_is_read_from_the_service(runtime, runner, monkeypatch):
+    reads = []
+    monkeypatch.setattr(runner, "read_search", lambda az, resource: reads.append(resource) or search_service())
+    assert runner.search_capacity_failure_with_readback(
+        "offline-az", "ERROR: " + json.dumps(failed_search_service_error()), SEARCH_ID) is True
+    assert reads == [SEARCH_ID]
+    assert not any(call[1:4] == ["deployment", "group", "show"] for call in runtime.calls)
+
+
+@pytest.mark.parametrize("service", [
+    search_service(reason="Search service failed: the request was denied (AuthorizationFailed)."),
+    search_service(reason="Search service failed to provision: the private endpoint has insufficient capacity."),
+    search_service(reason="The service could not be provisioned."),
+    search_service(reason=None),
+    search_service(state="succeeded"),
+    search_service(state="provisioning"),
+    None,
+])
+def test_failed_search_service_without_a_capacity_reason_stays_terminal(runtime, runner, monkeypatch, service):
+    monkeypatch.setattr(runner, "read_search", lambda az, resource: service)
+    assert runner.search_capacity_failure_with_readback(
+        "offline-az", json.dumps(failed_search_service_error()), SEARCH_ID) is False
+
+
+def test_failed_search_service_that_cannot_be_read_stays_terminal(runtime, runner, monkeypatch):
+    def denied(az, resource):
+        raise ValueError("Cannot read the named Search service; refusing regional fallback.")
+    monkeypatch.setattr(runner, "read_search", denied)
+    assert runner.search_capacity_failure_with_readback(
+        "offline-az", json.dumps(failed_search_service_error()), SEARCH_ID) is False
+
+
+def test_another_search_service_named_by_the_last_wrapper_is_never_read(runtime, runner, monkeypatch):
+    reads = []
+    monkeypatch.setattr(runner, "read_search", lambda az, resource: reads.append(resource) or search_service())
+    error = json.dumps(failed_search_service_error()).replace("searchServices/search", "searchServices/other")
+    assert runner.search_capacity_failure_with_readback("offline-az", error, SEARCH_ID) is False
+    assert reads == []
+
+
+def test_failed_search_service_capacity_reason_arms_the_next_sku(runtime, runner, monkeypatch):
+    monkeypatch.setattr(runner, "read_search", lambda az, resource: search_service())
+    runtime.outcome = (1, "", "ERROR: " + json.dumps(failed_search_service_error()))
+    status, values, captured = runtime.attempt()
+    assert status == 0 and values["AIF_AISEARCH_CAPACITY_NEXT"] == "2"
+    assert "next configured SKU will be attempted" in captured.out
+
+
 @pytest.mark.parametrize("has_target", [False, True])
 def test_wrapper_capacity_message_is_not_a_substitute_for_the_actual_error(runtime, has_target):
     wrapper = search_deployment_wrapper()
