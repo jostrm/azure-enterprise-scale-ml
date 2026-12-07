@@ -3350,6 +3350,16 @@ def _without_removed_backlinks(body, removed):
         for subnet in (result.get("properties") or {}).get("subnets") or []:
             if isinstance(subnet, dict):
                 strip(subnet, REVERSE_LINKS["microsoft.network/virtualnetworks/subnets"])
+    if kind == "microsoft.botservice/botservices":
+        # A bot names each channel child in properties.enabledChannels (DirectLineChannel -> "directline") and drops
+        # the name with the channel (aif-156 2026-12-07, video 11 Scenario 6 worker run 2834: the deleted DirectLine
+        # channel stopped the project deletion with project-retained-parent-changed). Only a deleted channel's name goes.
+        properties = result.get("properties") if isinstance(result.get("properties"), dict) else {}
+        channels = properties.get("enabledChannels")
+        if isinstance(channels, list):
+            prefix = str(body.get("id", "")).lower() + "/channels/"
+            properties["enabledChannels"] = [name for name in channels if not (
+                isinstance(name, str) and prefix + name.lower() + "channel" in removed)]
     return result
 
 

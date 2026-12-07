@@ -272,6 +272,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_security_control_tag.py",
         "unit/test_resumed_group_deletion.py",
         "unit/test_retained_parent_emptied_child_list.py",
+        "unit/test_bot_enabled_channels_backlink.py",
         "unit/test_retired_project_remnants_scale_set_delete.py",
         "unit/test_role_assignment_absence_codes.py",
         "unit/test_runner_bootstrap.py",
