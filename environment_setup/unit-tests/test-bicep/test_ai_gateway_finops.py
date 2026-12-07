@@ -17,6 +17,8 @@ TENANT = "22222222-2222-2222-2222-222222222222"
 OBJECT = "33333333-3333-3333-3333-333333333333"
 CLIENT = "44444444-4444-4444-4444-444444444444"
 CORRELATION = "55555555-5555-5555-5555-555555555555"
+CONTAINER = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/common/providers/Microsoft.ContainerInstance/containerGroups/kong"
+EDGE = "66666666-6666-4666-8666-666666666666"
 
 
 def load_helper():
@@ -94,6 +96,301 @@ class FinOpsTests(unittest.TestCase):
             }], **overrides,
         }
 
+    def project_log(self, **overrides):
+        row = self.gateway_log()
+        project = {
+            "schema": "aifactory.ai-gateway.project/v1", "gateway_resource_id": GATEWAY,
+            "api_id": "model-api", "correlation_id": CORRELATION,
+            "project_id": "project-a", "cost_center_id": "finance-1",
+            "project_validated": True, "synthetic": False, **overrides,
+        }
+        row["TraceRecords"].append({
+            "source": "aifactory.ai-gateway.project", "message": "aifactory.ai-gateway.project",
+            "metadata": {"finopsProject": json.dumps(project)},
+        })
+        return row
+
+    def kong_config(self):
+        return {**self.gateway_config(), "kongGateways": [{
+            "containerGroupResourceId": CONTAINER, "gatewayResourceId": GATEWAY}]}
+
+    def edge_log(self, **overrides):
+        return {"TimeGenerated": "2026-06-01T12:00:00Z", "_ResourceId": CONTAINER,
+                "ContainerName_s": "kong-gateway", "Message": json.dumps({"finops": {
+                    "schema": "aifactory.ai-gateway.kong-edge/v1", "edge_request_id": EDGE,
+                    "gateway_correlation_id": CORRELATION, "response_code": 200,
+                    "duration_ms": 12.5, "project_id": "not-authority", **overrides}})}
+
+    def test_project_tags_require_native_identity_scope_and_strict_contract(self):
+        audit = self.module.request_audit(self.gateway_config(), gateway_logs=[self.project_log()])
+        self.assertEqual((audit[0]["Project"], audit[0]["CostCenter"], audit[0]["Synthetic"]),
+                         ("project-a", "finance-1", False))
+        invalid = [{"project_validated": "true"}, {"synthetic": "false"}, {"synthetic": None},
+                   {"project_id": "UPPER"}, {"project_id": "a" * 65}, {"cost_center_id": "a/b"},
+                   {"api_id": "another-api"}, {"correlation_id": OBJECT},
+                   {"gateway_resource_id": GATEWAY + "-foreign"}, {"schema": "other"}]
+        for override in invalid:
+            with self.subTest(override=override):
+                row = self.module.request_audit(self.gateway_config(), gateway_logs=[self.project_log(**override)])[0]
+                self.assertEqual((row["Project"], row["CostCenter"], row["Synthetic"]), ("Unknown", "Unknown", None))
+        no_identity = self.project_log()
+        no_identity["TraceRecords"] = no_identity["TraceRecords"][1:]
+        split_identity = self.module.request_audit(
+            self.gateway_config(), gateway_logs=[self.gateway_log(), no_identity])[0]
+        self.assertEqual(split_identity["Project"], "Unknown")
+        for row in (no_identity, self.gateway_log(), self.project_log()):
+            card = config() if row == self.project_log() else self.gateway_config()
+            result = self.module.request_audit(card, gateway_logs=[row])
+            self.assertTrue(not result or result[0]["Project"] == "Unknown")
+
+    def test_project_repeated_tags_are_conflict_safe_and_events_cannot_tag(self):
+        row = self.project_log()
+        row["TraceRecords"].append(copy.deepcopy(row["TraceRecords"][-1]))
+        result = self.module.request_audit(self.gateway_config(), gateway_logs=[row, row])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["Project"], "project-a")
+        for other in (self.project_log(project_id="other"), self.project_log(synthetic=True),
+                      self.project_log(project_validated=False)):
+            result = self.module.request_audit(self.gateway_config(), gateway_logs=[row, other])
+            self.assertEqual(result[0]["Project"], "Unknown")
+        spoof = {**self.payload(correlation_id=CORRELATION), "project_id": "spoof",
+                 "cost_center_id": "spoof", "project_validated": True, "synthetic": False}
+        result = self.module.request_audit(self.gateway_config(), events=[
+            {"_ResourceId": COMPONENT, "Properties": {"finops": json.dumps(spoof)}}])
+        self.assertEqual(result[0]["Project"], "Unknown")
+
+    def test_kong_config_exact_optional_and_unambiguous(self):
+        self.assertNotIn("kongGateways", self.module.validate_config(config()))
+        normalized = self.module.validate_config(self.kong_config())
+        self.assertEqual(normalized["kongGateways"][0]["containerGroupResourceId"], CONTAINER.lower())
+        entry = self.kong_config()["kongGateways"][0]
+        for entries in (None, {}, [entry, entry], [{**entry, "projectId": "client"}],
+                        [{**entry, "containerGroupResourceId": "kong"}],
+                        [entry, {**entry, "gatewayResourceId": GATEWAY + "-other"}]):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                self.module.validate_config({**config(), "kongGateways": entries})
+
+    def test_kong_duplicates_and_retries_never_duplicate_authoritative_usage(self):
+        native = {**self.gateway_log(), "PromptTokens": 91, "CompletionTokens": 9, "TotalTokens": 100,
+                  "DeploymentName": "deployment-a", "ModelName": "model-version-a", "RequestId": "provider-1"}
+        logs = [self.edge_log(), self.edge_log(), self.edge_log(edge_request_id=OBJECT)]
+        result = self.module.kong_summary(self.kong_config(), container_logs=logs,
+                                          native_logs=[native, native], gateway_logs=[self.project_log()])
+        self.assertEqual(len(result["usage"]), 1)
+        self.assertEqual(result["usage"][0]["InputTokens"], 91)
+        self.assertEqual(result["usage"][0]["Project"], "project-a")
+        self.assertEqual(result["usage"][0]["GatewayPath"], "Kong → APIM")
+        self.assertEqual(result["coverage"]["LinkedApimRequests"], 1)
+        self.assertEqual(result["coverage"]["EdgeRequests"], 2)
+
+    def test_kong_unmatched_invalid_conflicts_and_spoofed_resources_not_priced(self):
+        logs = [self.edge_log(gateway_correlation_id=None, response_code=401),
+                self.edge_log(edge_request_id=OBJECT, gateway_correlation_id=CLIENT)]
+        result = self.module.kong_summary(self.kong_config(), container_logs=logs)
+        self.assertEqual(result["usage"], [])
+        self.assertEqual(result["coverage"]["UnmatchedEdgeRequests"], 2)
+        self.assertEqual(result["coverage"]["FailedEdgeRequests"], 1)
+        self.assertTrue(all(row["EstimatedCost"] is None for row in result["edges"]))
+        conflict = self.module.kong_summary(self.kong_config(), container_logs=[
+            self.edge_log(), self.edge_log(gateway_correlation_id=OBJECT)], gateway_logs=[self.project_log()])
+        self.assertEqual(conflict["coverage"]["ConflictingEdgeRequests"], 1)
+        self.assertEqual(conflict["coverage"]["LinkedApimRequests"], 0)
+        self.assertEqual(conflict["usage"][0]["GatewayPath"], "No verified Kong link")
+        spoof = {**self.edge_log(gateway_resource_id=GATEWAY), "_ResourceId": CONTAINER + "-foreign"}
+        wrong_name = {**self.edge_log(), "ContainerName_s": "untrusted-container"}
+        self.assertEqual(self.module.kong_summary(self.kong_config(), container_logs=[spoof, wrong_name])["edges"], [])
+        invalid = self.module.kong_summary(self.kong_config(), container_logs=[
+            self.edge_log(response_code="200")], gateway_logs=[self.gateway_log()])
+        self.assertEqual(invalid["coverage"]["LinkedApimRequests"], 0)
+        self.assertEqual(invalid["coverage"]["InvalidEdgeRequests"], 1)
+
+    def test_kong_legacy_schema_variants_missing_config_and_event_only_link(self):
+        legacy = self.edge_log()
+        legacy.pop("ContainerName_s")
+        modern = {**legacy, "ContainerName": "kong-gateway", "Message_s": legacy.pop("Message")}
+        modern.pop("Message", None)
+        for row in (self.edge_log(), modern, {**legacy, "Message": self.edge_log()["Message"]}):
+            summary = self.module.kong_summary(self.kong_config(), container_logs=[row],
+                                               gateway_logs=[self.gateway_log()])
+            self.assertEqual(summary["coverage"]["LinkedApimRequests"], 1)
+        missing = self.module.kong_summary(config(), container_logs=[self.edge_log()])
+        self.assertEqual(missing["coverage"]["Status"], "Not configured")
+        empty = self.module.kong_summary(self.kong_config())
+        self.assertEqual(empty["coverage"]["Status"], "Unavailable: no trusted edge observations")
+        event = {"_ResourceId": COMPONENT, "Properties": {"finops": json.dumps(self.payload(correlation_id=CORRELATION))}}
+        summary = self.module.kong_summary(self.kong_config(), container_logs=[self.edge_log()], events=[event])
+        self.assertEqual(summary["coverage"]["LinkedApimRequests"], 0)
+
+    def test_kong_payload_resources_projects_and_tokens_are_never_authority(self):
+        foreign = self.project_log()
+        foreign["_ResourceId"] = GATEWAY + "-foreign"
+        spoof = self.edge_log(gateway_resource_id=GATEWAY + "-foreign", project_id="spoof",
+                              cost_center_id="spoof", input_tokens=999, estimated_cost=999,
+                              prompt="secret request content")
+        summary = self.module.kong_summary(self.kong_config(), container_logs=[
+            spoof, self.edge_log(project_id="changed")], gateway_logs=[self.project_log()])
+        self.assertEqual(summary["coverage"]["EdgeRequests"], 1)
+        self.assertEqual(summary["coverage"]["LinkedApimRequests"], 1)
+        self.assertEqual(summary["usage"][0]["Project"], "project-a")
+        self.assertIsNone(summary["usage"][0]["InputTokens"])
+        self.assertNotIn("secret request content", json.dumps(summary))
+        card = self.kong_config()
+        card["gatewayApis"].append({"gatewayResourceId": GATEWAY + "-foreign", "apiIds": ["model-api"]})
+        summary = self.module.kong_summary(card, container_logs=[spoof], gateway_logs=[foreign])
+        self.assertEqual(summary["coverage"]["LinkedApimRequests"], 0)
+        self.assertEqual(summary["coverage"]["UnmatchedEdgeRequests"], 1)
+        bounded = self.module.kong_summary(self.kong_config(), gateway_logs=[self.gateway_log()],
+                                           container_logs=[self.edge_log(edge_request_id="server-generated_01")])
+        self.assertEqual(bounded["coverage"]["LinkedApimRequests"], 1)
+
+    def test_project_and_kong_workbook_contracts_preserve_billing_and_unknowns(self):
+        workbook = self.module.build_workbook()
+        parameters = {p["name"]: p for p in all_parameters(workbook)}
+        self.assertIn("Project", self.module.GROUPS)
+        self.assertIn("Cost center", self.module.GROUPS)
+        self.assertEqual(parameters["GatewayPath"]["value"], "All observed")
+        self.assertEqual(parameters["TimeRange"]["value"]["durationMs"], 2592000000)
+        items = {item["name"]: item for item in all_items(workbook["items"])}
+        for name in ("project-totals", "project-hierarchy", "kong-coverage", "kong-unmatched"):
+            self.assertIn(name, items)
+        hierarchy = items["project-hierarchy"]["content"]
+        self.assertEqual(hierarchy["gridSettings"]["hierarchySettings"]["parentColumn"], "ParentId")
+        self.assertIn("UnpricedRequests", hierarchy["query"])
+        self.assertIn("Currency", hierarchy["query"])
+        query = (FINOPS / "ai-gateway-finops.kql").read_text(encoding="utf-8")
+        for fragment in ("ContainerInstanceLog_CL", "column_ifexists('Message_s'", "finopsProject",
+                         "ProjectInvalid", "ProjectVariants", "KongLinks", "UnfilteredUsage"):
+            self.assertIn(fragment, query)
+        saved = self.module.build_workbook(self.kong_config())
+        next(p for p in all_parameters(saved) if p["name"] == "GatewayPath")["value"] = "Kong → APIM"
+        refreshed = self.module.render_workbook(existing=saved)
+        self.assertEqual(next(p for p in all_parameters(refreshed) if p["name"] == "GatewayPath")["value"], "Kong → APIM")
+        next(p for p in all_parameters(saved) if p["name"] == "GatewayPath")["value"] = "Client-asserted Kong"
+        with self.assertRaises(ValueError):
+            self.module.render_workbook(existing=saved)
+
+    def test_project_summary_spans_users_once_and_retains_unknown_unpriced_and_currencies(self):
+        card = self.kong_config()
+        card["rates"][0]["foundryResourceId"] = FOUNDRY
+        eur = {**card["rates"][0], "deployment": "deployment-eur", "currency": "EUR"}
+        card["rates"].append(eur)
+        gateway_logs, events = [], []
+        for correlation, principal, deployment in (
+                (CORRELATION, OBJECT, "deployment-a"), (OBJECT, CLIENT, "deployment-a"),
+                (CLIENT, CLIENT, "deployment-eur"), (TENANT, OBJECT, "unpriced")):
+            row = self.project_log(correlation_id=correlation)
+            row["CorrelationId"] = correlation
+            identity = json.loads(row["TraceRecords"][0]["metadata"]["finopsIdentity"])
+            identity.update(correlation_id=correlation, entra_object_id=principal)
+            row["TraceRecords"][0]["metadata"]["finopsIdentity"] = json.dumps(identity)
+            gateway_logs.append(row)
+            event = self.event(correlation_id=correlation, deployment=deployment, identity_validated=True,
+                               entra_tenant_id=TENANT, entra_object_id=principal, requester_kind="user")
+            events.append({"_ResourceId": COMPONENT, "Properties": event["properties"]})
+        events.append(copy.deepcopy(events[0]))
+        events.append({"_ResourceId": COMPONENT, "Properties": self.event(
+            correlation_id=EDGE, deployment="no-rate")["properties"]})
+        result = self.module.summarize_projects(card, gateway_logs=gateway_logs, events=events)
+        totals = {(row["Project"], row["Currency"]): row for row in result["totals"]}
+        self.assertEqual(totals["project-a", "USD"]["Requests"], 2)
+        self.assertEqual(totals["project-a", "USD"]["EstimatedSubtotal"], Decimal("0.004"))
+        self.assertEqual(totals["project-a", "EUR"]["EstimatedSubtotal"], Decimal("0.002"))
+        self.assertEqual(totals["project-a", "Unpriced"]["UnpricedRequests"], 1)
+        self.assertIsNone(totals["project-a", "Unpriced"]["EstimatedSubtotal"])
+        self.assertIsNone(totals["Unknown", "Unpriced"]["EstimatedSubtotal"])
+        usd_requesters = [row for row in result["tree"] if row["Kind"] == "Requester" and row["Currency"] == "USD"]
+        self.assertEqual(len(usd_requesters), 2)
+        usd_days = [row for row in result["tree"] if row["Kind"] == "Day" and row["Currency"] == "USD"]
+        self.assertEqual(
+            (totals["project-a", "USD"]["Requests"], totals["project-a", "USD"]["EstimatedSubtotal"]),
+            (sum(row["Requests"] for row in usd_days), sum(row["EstimatedSubtotal"] for row in usd_days)))
+        ids = {row["Id"] for row in result["tree"]}
+        self.assertTrue(all(not row["ParentId"] or row["ParentId"] in ids for row in result["tree"]))
+        linked = self.module.summarize_projects(card, gateway_logs=gateway_logs, events=events,
+                                               container_logs=[self.edge_log(), self.edge_log()],
+                                               gateway_path="Kong → APIM")
+        self.assertEqual(sum(row["Requests"] for row in linked["totals"]), 1)
+        self.assertEqual(linked["totals"][0]["EstimatedSubtotal"], Decimal("0.002"))
+
+    def test_project_summary_preserves_incomplete_pricing_and_unknown_cache_categories(self):
+        card = self.gateway_config()
+        card["rates"][0]["cachedInputPerMillion"] = 2
+        usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+        event = {"_ResourceId": COMPONENT, "Properties": self.event(
+            correlation_id=CORRELATION, usage=usage)["properties"]}
+        incomplete = {"_ResourceId": COMPONENT, "Properties": self.event(
+            correlation_id=OBJECT, completed=False)["properties"]}
+        other = self.project_log(correlation_id=OBJECT)
+        other["CorrelationId"] = OBJECT
+        identity = json.loads(other["TraceRecords"][0]["metadata"]["finopsIdentity"])
+        identity["correlation_id"] = OBJECT
+        other["TraceRecords"][0]["metadata"]["finopsIdentity"] = json.dumps(identity)
+        result = self.module.summarize_projects(card, gateway_logs=[self.project_log(), other],
+                                                events=[event, incomplete])
+        total = result["totals"][0]
+        self.assertEqual(total["Requests"], 2)
+        self.assertEqual(total["UnpricedRequests"], 1)
+        self.assertEqual(total["UnknownCategoryRequests"], 1)
+        self.assertIsNone(total["InputCost"])
+        self.assertIsNone(total["CachedInputCost"])
+        self.assertEqual(total["EstimatedSubtotal"], Decimal("0.0026"))
+        self.assertEqual(len(result["daily"]), 1)
+        self.assertEqual(result["daily"][0]["Requests"], 2)
+        sampled = self.module.summarize_projects(card, gateway_logs=[self.project_log()],
+                                                 events=[{**event, "ItemCount": 2}])
+        self.assertIsNone(sampled["totals"][0]["EstimatedSubtotal"])
+        self.assertEqual(sampled["totals"][0]["UnpricedRequests"], 1)
+        native_only = self.module.summarize_projects(card, gateway_logs=[self.project_log()])
+        self.assertIsNone(native_only["totals"][0]["EstimatedSubtotal"])
+
+    def test_project_summary_rejects_native_event_metadata_conflicts_before_pricing(self):
+        card = self.gateway_config()
+        card["rates"][0]["foundryResourceId"] = FOUNDRY
+        native = {**self.gateway_log(), "PromptTokens": 1000, "CompletionTokens": 100, "TotalTokens": 1100,
+                  "DeploymentName": "deployment-a", "ModelName": "model-version-a", "RequestId": "provider-1"}
+        for override in ({"backend_host": "other.openai.azure.com"},
+                         {"apim_subscription_id": "other-consumer"},
+                         {"deployment": "other-deployment"}, {"model": "other-model"}):
+            event = {"_ResourceId": COMPONENT, "Properties": self.event(
+                correlation_id=CORRELATION, foundry_resource_id=FOUNDRY, target_validated=True,
+                **override)["properties"]}
+            native_logs = [native] if "deployment" in override or "model" in override else []
+            with self.subTest(override=override):
+                audit = self.module.request_audit(
+                    card, gateway_logs=[self.project_log()], native_logs=native_logs, events=[event])
+                self.assertFalse(audit[0]["UsageKnown"])
+                self.assertTrue(audit[0]["UsageConflict"])
+                self.assertIsNone(audit[0]["InputTokens"])
+                summary = self.module.summarize_projects(
+                    card, gateway_logs=[self.project_log()], native_logs=native_logs, events=[event])
+                self.assertEqual(summary["totals"][0]["PricedRequests"], 0)
+                self.assertEqual(summary["totals"][0]["UnpricedRequests"], 1)
+                self.assertIsNone(summary["totals"][0]["EstimatedSubtotal"])
+                self.assertEqual(summary["daily"][0]["FoundryResourceId"], "Unknown")
+
+    def test_synthetic_status_is_explicit_in_every_usage_cost_rollup(self):
+        wb = self.module.build_workbook()
+        items = {item["name"]: item for item in all_items(wb["items"])}
+        for name in ("requester-totals", "requester-daily", "requester-hierarchy", "breakdown",
+                     "cost-by-currency", "cost-trend", "token-trend", "gaps"):
+            query = items[name]["content"]["query"].split("let ProjectLeaves = materialize(", 1)[-1]
+            suffix = query.split(");", 1)[-1]
+            with self.subTest(name=name):
+                self.assertIn("Synthetic", suffix)
+        hierarchy = items["requester-hierarchy"]["content"]["query"]
+        self.assertIn("pack_array(RequesterKey, Currency, Synthetic)", hierarchy)
+        self.assertIn("UnknownSyntheticRequests", items["coverage"]["content"]["query"])
+        self.assertIn("UnknownProjectRequests", items["requester-coverage"]["content"]["query"])
+        row = self.project_log(synthetic=True)
+        other = self.project_log(synthetic=False, correlation_id=OBJECT)
+        other["CorrelationId"] = OBJECT
+        identity = json.loads(other["TraceRecords"][0]["metadata"]["finopsIdentity"])
+        identity["correlation_id"] = OBJECT
+        other["TraceRecords"][0]["metadata"]["finopsIdentity"] = json.dumps(identity)
+        summary = self.module.summarize_projects(self.gateway_config(), gateway_logs=[row, other])
+        self.assertEqual(len(summary["totals"]), 2)
+        self.assertEqual({value["Synthetic"] for value in summary["totals"]}, {True, False})
+
     def test_gateway_api_configuration_is_optional_exact_and_bounded(self):
         self.assertNotIn("gatewayApis", self.module.validate_config(config()))
         normalized = self.module.validate_config(self.gateway_config())
@@ -155,7 +452,7 @@ class FinOpsTests(unittest.TestCase):
 
     def test_kql_tuple_variants_are_serialized_before_set_aggregation(self):
         query = (FINOPS / "ai-gateway-finops.kql").read_text(encoding="utf-8")
-        for variant in ("NativeUsageVariants", "IdentityVariants", "GatewayVariants"):
+        for variant in ("NativeUsageVariants", "IdentityVariants", "GatewayVariants", "ProjectVariants", "EdgeVariants"):
             with self.subTest(variant=variant):
                 self.assertRegex(query, rf"{variant}=make_set(?:_if)?\(tostring\(pack_array\(")
                 self.assertIn(f"parse_json(tostring({variant}[0]))", query)
@@ -271,7 +568,8 @@ class FinOpsTests(unittest.TestCase):
         self.assertTrue(params["Configuration"]["typeSettings"]["multiLineText"])
         self.assertEqual(json.loads(params["Configuration"]["value"])["rates"], [])
         groups = {v["value"] for v in json.loads(params["GroupBy"]["jsonData"])}
-        self.assertEqual(groups, {"Application", "APIM subscription", "User", "Team", "Deployment", "Model", "Day"})
+        self.assertEqual(groups, {"Project", "Cost center", "Application", "APIM subscription",
+                                  "User", "Team", "Deployment", "Model", "Day"})
         queries = [item["content"] for item in all_items(workbook["items"])
                    if item["type"] == 3 and item["content"].get("queryType") == 0]
         self.assertGreaterEqual(len(queries), 4)

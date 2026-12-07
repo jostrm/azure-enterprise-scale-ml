@@ -86,6 +86,8 @@ REVIEWED_ALIASES = {
     "kongGatewayImage": "KONG_GATEWAY_IMAGE",
     "kongGatewayCpu": "KONG_GATEWAY_CPU",
     "kongGatewayMemoryGb": "KONG_GATEWAY_MEMORY_GB",
+    "kongGatewayLogAnalyticsEnabled": "KONG_GATEWAY_LOG_ANALYTICS_ENABLED",
+    "kongGatewayLogAnalyticsWorkspaceId": "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID",
     "AMLStudioUIPrivate": "AML_STUDIO_UI_PRIVATE",
     "databricksPrivate": "DATABRICKS_PRIVATE",
     "admin_ip_fw": "ADMIN_IP_FW",
@@ -186,6 +188,9 @@ def requirement(key, comment):
         return "C", "Required by the separate AI gateway workflow when APIM is enabled."
     if key in {"APIM_GATEWAY_MANAGED_IDENTITY_PRINCIPAL_ID", "apimGatewayManagedIdentityPrincipalId"}:
         return "C", "Required when assigning the OpenAI user role to the APIM managed identity."
+    if key in {"kongGatewayLogAnalyticsWorkspaceId", "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID",
+               "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY"}:
+        return "C", "Required only when Kong ACI Log Analytics collection is enabled; the workspace key is an environment secret."
     if key in {"KONG_GATEWAY_VNET_RESOURCE_GROUP", "KONG_GATEWAY_VNET_NAME", "KONG_GATEWAY_SUBNET_CIDR", "KONG_GATEWAY_APIM_HOST", "KONG_CONSUMER_API_KEY",
                "kongGatewayVnetResourceGroup", "kongGatewayVnetName", "kongGatewaySubnetCidr", "kongGatewayApimHost"}:
         return "C", "Required by the separate AI gateway workflow when Kong is enabled; the consumer API key is an environment secret."
@@ -305,6 +310,12 @@ DESCRIPTIONS.update({
                         + GATEWAY_SOURCE,
     "kongGatewayMemoryGb": "Sets the memory of the Kong gateway container in GB, as a whole number. Used only when "
                            "ENABLE_KONG is true." + GATEWAY_SOURCE,
+    "kongGatewayLogAnalyticsEnabled": "Opts in to metadata-only Kong ACI stdout collection in an existing workspace. "
+                                      "Defaults to false; does not create a workspace or change networking/authentication."
+                                      + GATEWAY_SOURCE,
+    "kongGatewayLogAnalyticsWorkspaceId": "Existing Log Analytics workspace customer UUID, not its ARM resource ID. "
+                                          "Required only when Kong collection is enabled; supply the key separately as a secret."
+                                          + GATEWAY_SOURCE,
     "kongGatewaySubnetName": "Names the subnet that the pipeline creates for Kong in the existing VNet. Its range "
                              "comes from kongGatewaySubnetCidr (/28 or larger). Used only when ENABLE_KONG is true."
                              + GATEWAY_SOURCE,

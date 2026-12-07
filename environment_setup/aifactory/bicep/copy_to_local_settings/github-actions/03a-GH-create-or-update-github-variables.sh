@@ -563,6 +563,8 @@ repo_level_vars=(
   "KONG_GATEWAY_IMAGE"
   "KONG_GATEWAY_CPU"
   "KONG_GATEWAY_MEMORY_GB"
+  "KONG_GATEWAY_LOG_ANALYTICS_ENABLED"
+  "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID"
   # === Factory Chat Agent, AI Factory MCP & new AI Gateway SKU ===
   "ENABLE_AI_FACTORY_MCP"
   "ENABLE_FACTORY_CHAT_AGENT"
@@ -810,6 +812,7 @@ for env in "${selected_environments[@]}"; do
     create_or_update_secret $env "PROJECT_MEMBERS" "$PROJECT_MEMBERS"
     create_or_update_secret $env "PROJECT_MEMBERS_IP_ADDRESS" "$PROJECT_MEMBERS_IP_ADDRESS"
     create_or_update_secret $env "KONG_CONSUMER_API_KEY" "$KONG_CONSUMER_API_KEY"
+    create_or_update_secret $env "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY" "${KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY:-}"
 
     # ========================================================================
     # FREQUENTLY UPDATED VARIABLES - Positioned last for quick start_from_op

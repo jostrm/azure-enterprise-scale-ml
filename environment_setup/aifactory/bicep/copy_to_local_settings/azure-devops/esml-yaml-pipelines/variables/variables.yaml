@@ -491,7 +491,10 @@ variables:
   kongGatewayImage: "kong/kong-gateway:3.9"
   kongGatewayCpu: 2
   kongGatewayMemoryGb: 4
+  kongGatewayLogAnalyticsEnabled: "false" # <optional>Collect metadata-only Kong ACI stdout in an existing Log Analytics workspace<default>false. Does not change workspace networking or authentication.
+  kongGatewayLogAnalyticsWorkspaceId: "" # <optional>Existing workspace customer UUID, required when Kong collection is enabled<default>"".
   # Set kongConsumerApiKey as an Azure DevOps secret variable; never add it here.
+  # Set kongGatewayLogAnalyticsWorkspaceKey as an Azure DevOps secret variable; never add it here or in variables.json.
 
   # ============================================================================
   # MANDATORY (POST SETUP of a PROJECT): runNetworkingVar

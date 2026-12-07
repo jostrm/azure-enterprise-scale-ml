@@ -75,7 +75,9 @@ path can create a private StandardV2 service in phases.
 through `apimGatewayManagedProvisioning` / `APIM_GATEWAY_MANAGED_PROVISIONING`;
 follow the implementation guide for configuration, review and approval steps.
 
-### AI gateway FinOps workbook
+</details>
+
+## AI gateway FinOps workbook
 
 **Availability:** `main` contains the **AI Gateway - Usage and Cost by App and
 User** workbook and its telemetry helpers. `release/v1.25` and `release/v1.26`
@@ -84,8 +86,10 @@ backport the workbook.
 
 The workbook separates billed Azure costs from observed usage and estimated
 requester showback. Missing identity, usage or pricing remains unknown, not zero.
-**Kong file logs are not an input to this APIM workbook.**
-See the [workbook instructions on main](https://github.com/jostrm/azure-enterprise-scale-ml/blob/main/environment_setup/aigateway/readme.md#ai-gateway-finops-workbook);
+Kong's supported metadata-only edge collector can link to APIM usage; arbitrary
+or legacy Kong file logs are not a model-usage source.
+See the [workbook setup and telemetry reference](../aifactory/bicep/copy_to_local_settings/automation/coreteam/finops/readme.md),
+or expand the setup section below;
 run them only from a checkout containing the referenced helpers.
 
 <details>
@@ -97,7 +101,8 @@ workbook in
 It separates **live Azure Cost Management billed costs** from log-based observed
 requests, input/output/total tokens, application/user/pricing coverage, estimated
 showback, daily trends and actionable gaps.
-Group by **application, APIM subscription, user, team, deployment, model or day**.
+Group by **project, cost center, application, APIM subscription, user, team,
+deployment, model or day**.
 The usage/estimated-showback view queries logs, not high-cardinality custom metrics.
 
 Use **Report** to switch between **Billed costs**, **Requester costs** and
@@ -264,6 +269,104 @@ the selected workspace contains, requester cost is **unavailable, not zero**.
 Historical requester identity cannot be backfilled from them. Direct Foundry calls
 appear only when the trusted direct-call contract below was already collected.
 This workbook enables no diagnostics or telemetry.
+
+#### Projects and cost centers
+
+A **project** is a stable solution/cost-center grouping, not a unique request ID.
+Send the same header on each solution request, whether calling APIM directly or
+through Kong:
+
+```text
+x-aifactory-project-id: my-solution
+```
+
+The gateway telemetry configuration accepts an optional `projects` array:
+
+```json
+{
+  "projectId": "my-solution",
+  "costCenterId": "reviewed-cost-center",
+  "allowedCallers": [
+    {
+      "objectId": "11111111-1111-1111-1111-111111111111",
+      "clientId": "22222222-2222-2222-2222-222222222222",
+      "requesterKind": "user"
+    }
+  ],
+  "synthetic": false
+}
+```
+
+Use actual reviewed Entra object/client IDs in the already configured tenant;
+the example GUIDs do not grant anyone access. Each allowed caller is an exact
+object ID, client application ID and requester-kind tuple. Add the other users
+or service principals authorized for the same solution to `allowedCallers`.
+Project and cost-center IDs are lowercase slugs, up to 64 characters, using
+letters, digits, dots, underscores or hyphens.
+
+APIM validates the caller **before** authorizing the project. Cost center and
+synthetic/production status come from this server-side mapping, never an
+arbitrary client header. A malformed tag is rejected with 400; an unknown or
+unauthorized project is rejected with 403 before the model call. An absent tag
+preserves existing behavior and is reported as **Unknown**, not silently assigned
+to a project. No historical tags are backfilled.
+
+Authorized metadata is recorded as `aifactory.ai-gateway.project/v1` in
+`TraceRecords.metadata.finopsProject`, joined to the validated identity and the
+same native APIM request. `x-aifactory-request-id` remains the authoritative
+per-request correlation; `x-aifactory-project-id` in the response confirms the
+authorized project. Backend retries, errors and streaming do not turn a project
+into a new requester or a second model charge.
+
+Use **Project** or **Cost center** grouping to combine all observed callers for
+the solution. Synthetic verification projects are explicitly marked and are
+not historical production traffic. Missing usage, cache details or reviewed
+rates still make cost unknown/unpriced; tagged requests alone are not complete
+project chargeback or billed costs. Persist the mapping with the existing
+post-publication telemetry configuration so API publication re-applies it.
+
+For an existing project overlay, explicitly review both versions before changing
+allowed callers or mappings:
+
+```powershell
+$finops = ".\environment_setup\aifactory\bicep\copy_to_local_settings\automation\coreteam\finops"
+python "$finops\gateway_telemetry.py" plan --config .\gateway-telemetry.json --previous-config .\gateway-telemetry.previous.json
+python "$finops\gateway_telemetry.py" apply --config .\gateway-telemetry.json --previous-config .\gateway-telemetry.previous.json
+```
+
+Only project mappings may differ. The existing owned policy must match the
+reviewed previous configuration or already match the target; unrelated policy,
+tenant, API or collection changes are not adopted. Subsequent unchanged runs use
+the target configuration alone. Keep the approved previous version in the
+consumer's configuration history, never credentials.
+
+#### Kong edge reporting
+
+The same workbook supports **Kong → APIM** traffic through its gateway-path
+selector. Enable the [Kong metadata collector](kong/readme.md) explicitly and
+register the exact existing container-group/APIM pair in optional workbook
+configuration `kongGateways`:
+
+```json
+{
+  "containerGroupResourceId": "/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.ContainerInstance/containerGroups/<kong>",
+  "gatewayResourceId": "/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.ApiManagement/service/<gateway>"
+}
+```
+
+`kongGateways` is an array of these objects. The adapter reads the supported
+`aifactory.ai-gateway.kong-edge/v1` metadata from `ContainerInstanceLog_CL`, trusts
+the configured collection resource, and uses the APIM response correlation to
+link requests. APIM remains the sole authority for validated requester/project
+and model tokens: the edge observation is **not another model charge**.
+
+The default **All observed** path keeps direct APIM and instrumented callers
+visible. **Kong → APIM** restricts usage to verified edge links.
+**No verified Kong link** does not prove a request bypassed Kong: an edge record
+or response correlation may be missing. Edge rejections and unmatched/conflicting
+observations have separate coverage; they are not priced as zero. Workspace and
+collector permissions must already exist. Saving the workbook does not deploy
+Kong, enable ingestion, or establish that any edge request was collected.
 
 #### Existing telemetry prerequisites (operator-controlled)
 
@@ -703,8 +806,6 @@ References: [APIM LLM logging](https://learn.microsoft.com/azure/api-management/
 
 </details>
 
-</details>
-
 <details>
 <summary><strong>AI Gateway - KONG implementation</strong></summary>
 
@@ -725,6 +826,10 @@ Kong validates and removes its consumer key before forwarding. The APIM
 subscription key remains available for APIM's per-caller token allocation.
 APIM continues to own token accounting, weighted routing, retries and circuit
 breakers. The Kong Admin API listens only on the container loopback interface.
+For Entra-protected APIs, forward the caller's `Authorization` bearer token too.
+The optional `x-aifactory-project-id` is authorized by APIM, not by Kong's key.
+The shared [FinOps workbook](#ai-gateway-finops-workbook) joins metadata-only edge
+observations to APIM usage without counting the model charge twice.
 
 Use the [Kong implementation and deployment guide](kong/readme.md).
 `ENABLE_KONG` enables the optional edge; configure the upstream APIM and supply

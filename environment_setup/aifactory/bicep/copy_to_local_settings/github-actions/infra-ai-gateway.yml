@@ -81,6 +81,9 @@ jobs:
       KONG_GATEWAY_CPU: ${{ vars.KONG_GATEWAY_CPU || '2' }}
       KONG_GATEWAY_MEMORY_GB: ${{ vars.KONG_GATEWAY_MEMORY_GB || '4' }}
       KONG_CONSUMER_API_KEY: ${{ secrets.KONG_CONSUMER_API_KEY }}
+      KONG_GATEWAY_LOG_ANALYTICS_ENABLED: ${{ vars.KONG_GATEWAY_LOG_ANALYTICS_ENABLED || 'false' }}
+      KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID: ${{ vars.KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID || '' }}
+      KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY: ${{ secrets.KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY }}
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -322,6 +325,9 @@ jobs:
         environment_name="${{ inputs.environment }}"
         if [[ "$environment_name" == "stage" ]]; then environment_name="test"; fi
         deployment_name="aigw-kong-${environment_name}-${{ github.run_id }}"
+        collection_parameters="$PWD/.kong-collection-$(python3 -c 'import uuid; print(uuid.uuid4().hex)').json"
+        trap 'rm -f "$collection_parameters"' EXIT
+        python3 "azure-enterprise-scale-ml/environment_setup/aigateway/kong/scripts/write-collection-parameters.py" "$collection_parameters"
         kong_resource_group="$(az deployment sub create \
           --name "$deployment_name" \
           --subscription "$AZURE_SUBSCRIPTION_ID" \
@@ -338,7 +344,7 @@ jobs:
           --parameters kongSubnetCidr="$KONG_GATEWAY_SUBNET_CIDR" \
           --parameters kongSubnetName="$KONG_GATEWAY_SUBNET_NAME" \
           --parameters apimGatewayHost="$KONG_GATEWAY_APIM_HOST" \
-          --parameters kongConsumerApiKey="$KONG_CONSUMER_API_KEY" \
+          --parameters "@$collection_parameters" \
           --parameters kongImage="$KONG_GATEWAY_IMAGE" \
           --parameters kongCpu="$KONG_GATEWAY_CPU" \
           --parameters kongMemoryGb="$KONG_GATEWAY_MEMORY_GB" \
@@ -346,5 +352,5 @@ jobs:
           --output tsv)"
         container_group_name="aci-kong-${AIFACTORY_LOCATION_SHORT}-${environment_name}${ADMIN_COMMON_RESOURCE_SUFFIX}"
         storage_account_name="$(az deployment sub show --name "$deployment_name" --query properties.outputs.storageAccountName.value --output tsv)"
-        pwsh -File "azure-enterprise-scale-ml/environment_setup/aigateway/kong/scripts/upload-kong-config.ps1" -ResourceGroupName "$kong_resource_group" -StorageAccountName "$storage_account_name" -SubscriptionId "$AZURE_SUBSCRIPTION_ID" -ApimGatewayHost "$KONG_GATEWAY_APIM_HOST" -KongConsumerApiKey "$KONG_CONSUMER_API_KEY"
+        pwsh -File "azure-enterprise-scale-ml/environment_setup/aigateway/kong/scripts/upload-kong-config.ps1" -ResourceGroupName "$kong_resource_group" -StorageAccountName "$storage_account_name" -SubscriptionId "$AZURE_SUBSCRIPTION_ID" -ApimGatewayHost "$KONG_GATEWAY_APIM_HOST"
         az container restart --resource-group "$kong_resource_group" --name "$container_group_name"

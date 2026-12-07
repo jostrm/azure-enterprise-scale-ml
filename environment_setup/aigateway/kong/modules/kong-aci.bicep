@@ -39,6 +39,16 @@ param apimGatewayHost string
 @secure()
 param kongConsumerApiKey string
 
+@description('Collect stdout in an existing workspace. Requires existing public ingestion reachability and local workspace authentication.')
+param logAnalyticsEnabled bool = false
+
+@description('Existing Log Analytics workspace customer ID.')
+param logAnalyticsWorkspaceId string = ''
+
+@secure()
+@description('Existing Log Analytics workspace shared key.')
+param logAnalyticsWorkspaceKey string = ''
+
 @description('User-assigned managed identity resource ID')
 param userAssignedIdentityId string = ''
 
@@ -75,6 +85,13 @@ resource kongContainerGroup 'Microsoft.ContainerInstance/containerGroups@2023-05
     osType: 'Linux'
     restartPolicy: 'Always'
     sku: 'Standard'
+    diagnostics: logAnalyticsEnabled ? {
+      logAnalytics: {
+        workspaceId: logAnalyticsWorkspaceId
+        workspaceKey: logAnalyticsWorkspaceKey
+        logType: 'ContainerInstanceLogs'
+      }
+    } : null
     subnetIds: [
       {
         id: kongSubnetId
@@ -125,23 +142,51 @@ resource kongContainerGroup 'Microsoft.ContainerInstance/containerGroups@2023-05
             }
             {
               name: 'KONG_LOG_LEVEL'
-              value: 'info'
+              value: 'crit'
             }
             {
               name: 'KONG_PROXY_ACCESS_LOG'
-              value: '/dev/stdout'
+              value: 'off'
             }
             {
               name: 'KONG_PROXY_ERROR_LOG'
-              value: '/dev/stderr'
+              value: '/dev/null'
             }
             {
               name: 'KONG_ADMIN_ACCESS_LOG'
-              value: '/dev/stdout'
+              value: 'off'
             }
             {
               name: 'KONG_ADMIN_ERROR_LOG'
-              value: '/dev/stderr'
+              value: '/dev/null'
+            }
+            {
+              name: 'KONG_STATUS_ACCESS_LOG'
+              value: 'off'
+            }
+            {
+              name: 'KONG_STATUS_ERROR_LOG'
+              value: '/dev/null'
+            }
+            {
+              name: 'KONG_ADMIN_GUI_ACCESS_LOG'
+              value: 'off'
+            }
+            {
+              name: 'KONG_ADMIN_GUI_ERROR_LOG'
+              value: '/dev/null'
+            }
+            {
+              name: 'KONG_PLUGINS'
+              value: 'bundled,aifactory-finops'
+            }
+            {
+              name: 'KONG_LUA_PACKAGE_PATH'
+              value: '/kong-config/?.lua;;'
+            }
+            {
+              name: 'KONG_LUA_SSL_TRUSTED_CERTIFICATE'
+              value: 'system'
             }
             {
               name: 'APIM_GATEWAY_HOST'

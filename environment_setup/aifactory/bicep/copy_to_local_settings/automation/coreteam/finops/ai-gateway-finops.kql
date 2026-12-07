@@ -3,11 +3,54 @@ let Configuration = parse_json(base64_decode_tostring('{Configuration:base64}'))
 let ConfigShapeValid = gettype(Configuration) == 'dictionary'
     and gettype(Configuration.rates) == 'array' and gettype(Configuration.applications) == 'array'
     and gettype(Configuration.trustedTelemetryResourceIds) == 'array'
-    and (isnull(Configuration.gatewayApis) or gettype(Configuration.gatewayApis) == 'array');
+    and (isnull(Configuration.gatewayApis) or gettype(Configuration.gatewayApis) == 'array')
+    and (isnull(Configuration.kongGateways) or gettype(Configuration.kongGateways) == 'array');
 let GroupBy = base64_decode_tostring('{GroupBy:base64}');
+let SelectedGatewayPath = base64_decode_tostring('{GatewayPath:base64}');
 let GuidPattern = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 let GatewayPattern = '^/subscriptions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/resourcegroups/[^/]+/providers/microsoft.apimanagement/service/[^/]+$';
 let FoundryPattern = '^/subscriptions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/resourcegroups/[^/]+/providers/microsoft.cognitiveservices/accounts/[^/]+$';
+let ContainerPattern = '^/subscriptions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/resourcegroups/[^/]+/providers/microsoft.containerinstance/containergroups/[^/]+$';
+let ProjectPattern = '^[a-z0-9][a-z0-9._-]{0,63}$';
+let KongMappings = materialize(
+    print K=Configuration.kongGateways | mv-expand K
+    | where gettype(K) == 'dictionary' and array_length(bag_keys(K)) == 2
+    | project ContainerGroupResourceId=tolower(tostring(K.containerGroupResourceId)),
+        EdgeGatewayResourceId=tolower(tostring(K.gatewayResourceId))
+    | where ContainerGroupResourceId matches regex ContainerPattern and EdgeGatewayResourceId matches regex GatewayPattern
+    | summarize MappingCount=count(), take_any(EdgeGatewayResourceId) by ContainerGroupResourceId
+    | where MappingCount == 1
+);
+let KongEdges = materialize(
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, _ResourceId:string, Message:string)[]),
+        ContainerInstanceLog_CL, ContainerInstanceLog
+    | where TimeGenerated {TimeRange}
+    | project EdgeTime=TimeGenerated, ContainerGroupResourceId=tolower(_ResourceId),
+        ContainerName=coalesce(tostring(column_ifexists('ContainerName', '')), tostring(column_ifexists('ContainerName_s', ''))),
+        EdgeMessage=coalesce(tostring(column_ifexists('Message', '')), tostring(column_ifexists('Message_s', '')))
+    // The documented legacy schema lacks ContainerName. The configured full group is the trust boundary.
+    | where ContainerName in ('', 'kong-gateway')
+    | join kind=inner KongMappings on ContainerGroupResourceId
+    | extend K=parse_json(EdgeMessage).finops
+    | where tostring(K.schema) == 'aifactory.ai-gateway.kong-edge/v1'
+    | extend EdgeRequestId=tostring(K.edge_request_id), EdgeCorrelation=tolower(tostring(K.gateway_correlation_id))
+    | where gettype(K.edge_request_id) == 'string' and EdgeRequestId matches regex '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+    | extend EdgeValid=(isempty(EdgeCorrelation) or EdgeCorrelation matches regex GuidPattern)
+        and gettype(K.response_code) in ('long', 'real') and todouble(K.response_code) between (100.0 .. 599.0)
+        and todouble(K.response_code) == todouble(tolong(K.response_code))
+        and (isnull(K.duration_ms) or (gettype(K.duration_ms) in ('long', 'real')
+            and todouble(K.duration_ms) between (0.0 .. 9007199254740991.0)))
+    | summarize EdgeTime=min(EdgeTime), EdgeInvalid=countif(not(coalesce(EdgeValid, false))),
+        EdgeVariants=make_set(tostring(pack_array(EdgeCorrelation, K.response_code, K.duration_ms)), 2)
+        by ContainerGroupResourceId, EdgeGatewayResourceId, EdgeRequestId
+    | extend EdgeValue=parse_json(tostring(EdgeVariants[0])),
+        EdgeConflict=array_length(EdgeVariants) != 1
+    | extend EdgeCorrelation=iff(not(EdgeConflict) and EdgeInvalid == 0, tostring(EdgeValue[0]), ''),
+        EdgeResponseCode=iff(not(EdgeConflict) and EdgeInvalid == 0, toint(EdgeValue[1]), int(null)),
+        DurationMs=iff(not(EdgeConflict) and EdgeInvalid == 0, todouble(EdgeValue[2]), real(null))
+    | project-away EdgeVariants, EdgeValue
+);
 let TrustedSources = toscalar(print Sources=Configuration.trustedTelemetryResourceIds
     | mv-expand Sources | summarize Sources=make_set(tolower(tostring(Sources))));
 let TrustedGatewayApis = materialize(
@@ -82,8 +125,9 @@ let GatewayRows = materialize(
         ResponseCode, IsRequestSuccess, TraceRecords
     | where GatewayResourceId matches regex GatewayPattern and isnotempty(CorrelationId)
     | extend GatewayApiAllowed=set_has_element(TrustedGatewayKeys, tostring(pack_array(GatewayResourceId, ApiId)))
+    | extend GatewayRowKey=hash_sha256(tostring(pack_array(GatewayResourceId, CorrelationId, ApiId, TraceRecords)))
 );
-let GatewayIdentity = materialize(
+let IdentityTraces = materialize(
     GatewayRows | where GatewayApiAllowed
     | mv-expand Trace=TraceRecords
     | where tostring(Trace.source) == 'aifactory.ai-gateway.identity'
@@ -97,6 +141,17 @@ let GatewayIdentity = materialize(
         and tolower(tostring(I.entra_object_id)) matches regex GuidPattern
         and tolower(tostring(I.validated_application_id)) matches regex GuidPattern
         and tostring(I.requester_kind) in ('user', 'serviceprincipal')
+);
+let RowIdentity = materialize(
+    IdentityTraces
+    | summarize RowIdentityInvalid=countif(not(coalesce(IdentityValid, false))),
+        RowIdentityVariants=make_set_if(tostring(pack_array(tolower(tostring(I.entra_tenant_id)),
+            tolower(tostring(I.entra_object_id)), tostring(I.requester_kind),
+            tolower(tostring(I.validated_application_id)))), IdentityValid, 2) by GatewayRowKey
+    | project GatewayRowKey, RowIdentityValid=RowIdentityInvalid == 0 and array_length(RowIdentityVariants) == 1
+);
+let GatewayIdentity = materialize(
+    IdentityTraces
     | summarize IdentityInvalid=countif(not(coalesce(IdentityValid, false))),
         IdentityVariants=make_set_if(tostring(pack_array(tolower(tostring(I.entra_tenant_id)), tolower(tostring(I.entra_object_id)),
             tostring(I.requester_kind), tolower(tostring(I.validated_application_id)))), IdentityValid, 2)
@@ -106,6 +161,32 @@ let GatewayIdentity = materialize(
         NativeIdentityTenant=tostring(IdentityValue[0]), NativeIdentityPrincipal=tostring(IdentityValue[1]),
         NativeIdentityKind=tostring(IdentityValue[2]), NativeIdentityApplication=tostring(IdentityValue[3])
     | project-away IdentityVariants, IdentityValue
+);
+let GatewayProject = materialize(
+    GatewayRows | where GatewayApiAllowed
+    | join kind=leftouter RowIdentity on GatewayRowKey
+    | mv-expand Trace=TraceRecords
+    | where tostring(Trace.source) == 'aifactory.ai-gateway.project'
+        and tostring(Trace.message) == 'aifactory.ai-gateway.project'
+    | extend P=parse_json(tostring(Trace.metadata.finopsProject))
+    | extend ProjectValid=coalesce(RowIdentityValid, false)
+        and tostring(P.schema) == 'aifactory.ai-gateway.project/v1'
+        and gettype(P.project_validated) == 'bool' and tobool(P.project_validated)
+        and gettype(P.synthetic) == 'bool'
+        and tolower(tostring(P.gateway_resource_id)) == GatewayResourceId
+        and tolower(tostring(P.correlation_id)) == CorrelationId and CorrelationId matches regex GuidPattern
+        and gettype(P.api_id) == 'string' and tolower(tostring(P.api_id)) == ApiId
+        and gettype(P.project_id) == 'string' and tostring(P.project_id) matches regex ProjectPattern
+        and gettype(P.cost_center_id) == 'string' and tostring(P.cost_center_id) matches regex ProjectPattern
+    | summarize ProjectInvalid=countif(not(coalesce(ProjectValid, false))),
+        ProjectVariants=make_set_if(tostring(pack_array(tostring(P.project_id), tostring(P.cost_center_id),
+            tobool(P.synthetic))), ProjectValid, 2)
+        by ProjectGateway=GatewayResourceId, ProjectCorrelation=CorrelationId
+    | extend ProjectValue=parse_json(tostring(ProjectVariants[0])),
+        HasGatewayProject=ProjectInvalid == 0 and array_length(ProjectVariants) == 1
+    | project ProjectGateway, ProjectCorrelation, HasGatewayProject,
+        NativeProject=tostring(ProjectValue[0]), NativeCostCenter=tostring(ProjectValue[1]),
+        NativeSynthetic=tobool(ProjectValue[2])
 );
 let Gateway = materialize(
     GatewayRows
@@ -208,7 +289,7 @@ let Rates =
         and (GatewayResourceId matches regex GatewayPattern or (isempty(GatewayResourceId) and RateFoundry matches regex FoundryPattern))
         and RateInput between (0.0 .. 9007199254740991.0) and RateCache between (0.0 .. 9007199254740991.0)
         and RateOutput between (0.0 .. 9007199254740991.0) and RateStart < RateEnd;
-let Usage = materialize(
+let UnfilteredUsage = materialize(
     Native
     | join kind=fullouter Enriched on MeteringScope, CorrelationId
     | extend MeteringScope=coalesce(MeteringScope, MeteringScope1),
@@ -226,6 +307,7 @@ let Usage = materialize(
         GatewayAuditAllowed=coalesce(GatewayAuditAllowed, false)
     | where HasNative or HasEvent or GatewayAuditAllowed
     | join kind=leftouter GatewayIdentity on $left.MeteringScope == $right.IdentityGateway, $left.CorrelationId == $right.IdentityCorrelation
+    | join kind=leftouter GatewayProject on $left.MeteringScope == $right.ProjectGateway, $left.CorrelationId == $right.ProjectCorrelation
     | extend TimeGenerated=coalesce(GatewayTime, EventTime, NativeTime),
         ApimSubscriptionId=coalesce(GatewaySubscription, tostring(E.apim_subscription_id)),
         BackendHost=coalesce(GatewayBackend, tolower(tostring(E.backend_host))),
@@ -265,6 +347,10 @@ let Usage = materialize(
                 and tobool(E.identity_validated), tostring(E.validated_application_id), '')
     | extend HasEntraClaims=isnotempty(Tenant) or isnotempty(Principal),
         NativeIdentityKnown=HasGatewayIdentity and not(IdentityConflict)
+    | extend ProjectKnown=NativeIdentityKnown and coalesce(HasGatewayProject, false)
+    | extend Project=iff(ProjectKnown, NativeProject, 'Unknown'),
+        CostCenter=iff(ProjectKnown, NativeCostCenter, 'Unknown'),
+        Synthetic=iff(ProjectKnown, NativeSynthetic, bool(null))
     | extend PseudonymKnown=HasEvent and not(coalesce(EventConflict, false)) and not(HasEntraClaims)
             and (isnull(E.identity_validated) or (gettype(E.identity_validated) == 'bool' and tobool(E.identity_validated)))
             and Pseudonym matches regex '^[0-9a-f]{64}$' and PseudonymKind in ('user', 'serviceprincipal')
@@ -341,17 +427,42 @@ let Usage = materialize(
                 (InputTokens - CachedInputTokens) * RateInput + CachedInputTokens * RateCache) / 1000000.0, real(null)),
         CategoryCoverage=case(isnull(EstimatedCost), 'Unpriced', isnull(CachedInputTokens), 'Unknown cache split', 'Known')
     | extend Group=case(GroupBy == 'APIM subscription', coalesce(ApimSubscriptionId, 'Unknown'),
+        GroupBy == 'Project', Project, GroupBy == 'Cost center', CostCenter,
         GroupBy == 'User', User, GroupBy == 'Team', Team,
         GroupBy == 'Deployment', coalesce(Deployment, 'Unknown'), GroupBy == 'Model', coalesce(Model, 'Unknown'),
         GroupBy == 'Day', format_datetime(TimeGenerated, 'yyyy-MM-dd'), Application)
     | project TimeGenerated, MeteringScope, GatewayResourceId, CorrelationId, ApimSubscriptionId, BackendHost,
         Deployment=coalesce(Deployment, 'Unknown'), Model,
-        Application, Team, User, Group, HasNative, HasEvent, UsageKnown, InputTokens, OutputTokens, TotalTokens,
+        Application, Team, User, Group, Project, CostCenter, Synthetic, HasNative, HasEvent,
+        HasGateway=isnotnull(GatewayTime), UsageKnown, InputTokens, OutputTokens, TotalTokens,
         CachedInputTokens, EstimatedCost, Currency, PricingStatus, FoundryResourceId,
         RequesterKey, Requester, RequesterKind, IdentityScope, InputCost, OutputCost, CachedInputCost,
         CombinedInputCost, CategoryCoverage, ValidatedApplication, NativeIdentityKnown,
         Source, RequestStatus, ResponseCode=GatewayStatus, Outcome, Attempt, ProviderRequestId,
         ApiKind, ProviderUsage, ApiId=GatewayApi, TelemetryResourceId
+);
+// Reduce edges independently; retries/multiple edges can annotate but never multiply an APIM request.
+let KongEdgeAudit = materialize(
+    KongEdges
+    | join kind=leftouter (UnfilteredUsage | where HasNative or HasGateway
+        | project LinkedScope=MeteringScope, LinkedCorrelation=CorrelationId)
+        on $left.EdgeGatewayResourceId == $right.LinkedScope, $left.EdgeCorrelation == $right.LinkedCorrelation
+    | extend EdgeStatus=case(EdgeConflict, 'Conflicting', EdgeInvalid > 0, 'Invalid',
+        isnotempty(LinkedCorrelation), 'Linked', 'Unmatched')
+    | project TimeGenerated=EdgeTime, ContainerGroupResourceId, GatewayResourceId=EdgeGatewayResourceId,
+        EdgeRequestId, CorrelationId=EdgeCorrelation, ResponseCode=EdgeResponseCode, DurationMs, EdgeStatus,
+        EstimatedCost=real(null)
+);
+let KongLinks = materialize(
+    KongEdgeAudit | where EdgeStatus == 'Linked'
+    | summarize LinkedEdgeRequests=count() by KongScope=GatewayResourceId, KongCorrelation=CorrelationId
+);
+let Usage = materialize(
+    UnfilteredUsage
+    | join kind=leftouter KongLinks on $left.MeteringScope == $right.KongScope, $left.CorrelationId == $right.KongCorrelation
+    | extend GatewayPath=iff(LinkedEdgeRequests > 0, 'Kong → APIM', 'No verified Kong link')
+    | where SelectedGatewayPath == 'All observed' or SelectedGatewayPath == GatewayPath
+    | project-away KongScope, KongCorrelation
 );
 // Leaves are the only additive input to every hierarchy level; never sum parent + child rows.
 let RequesterLeaves = materialize(
@@ -361,8 +472,23 @@ let RequesterLeaves = materialize(
         UnknownCategoryRequests=countif(isnotnull(EstimatedCost) and isnull(InputCost)),
         InputCost=sum(InputCost), OutputCost=sum(OutputCost), CachedInputCost=sum(CachedInputCost),
         CombinedInputCost=sum(CombinedInputCost), EstimatedSubtotal=sum(EstimatedCost)
-        by RequesterKey, Requester, RequesterKind, IdentityScope, FoundryResourceId, Deployment,
+        by RequesterKey, Requester, RequesterKind, IdentityScope, Synthetic, FoundryResourceId, Deployment,
             Day=bin(TimeGenerated, 1d), Currency
+    | extend InputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, InputCost, real(null)),
+        CachedInputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, CachedInputCost, real(null)),
+        OutputCost=iff(PricedRequests > 0, OutputCost, real(null)),
+        CombinedInputCost=iff(PricedRequests > 0, CombinedInputCost, real(null)),
+        EstimatedSubtotal=iff(PricedRequests > 0, EstimatedSubtotal, real(null))
+);
+let ProjectLeaves = materialize(
+    Usage
+    | summarize Requests=count(), PricedRequests=countif(isnotnull(EstimatedCost)),
+        UnpricedRequests=countif(isnull(EstimatedCost)),
+        UnknownCategoryRequests=countif(isnotnull(EstimatedCost) and isnull(InputCost)),
+        InputCost=sum(InputCost), OutputCost=sum(OutputCost), CachedInputCost=sum(CachedInputCost),
+        CombinedInputCost=sum(CombinedInputCost), EstimatedSubtotal=sum(EstimatedCost)
+        by Project, CostCenter, Synthetic, RequesterKey, Requester, RequesterKind, IdentityScope,
+            FoundryResourceId, Deployment, Day=bin(TimeGenerated, 1d), Currency
     | extend InputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, InputCost, real(null)),
         CachedInputCost=iff(PricedRequests > 0 and UnknownCategoryRequests == 0, CachedInputCost, real(null)),
         OutputCost=iff(PricedRequests > 0, OutputCost, real(null)),

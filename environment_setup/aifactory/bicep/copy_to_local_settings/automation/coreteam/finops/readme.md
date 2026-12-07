@@ -18,6 +18,23 @@ daily totals and a requester -> Foundry -> deployment -> day tree; validated
 Entra tenant/object/kind identity can aggregate across gateways and direct calls.
 Missing historical identity/usage remains unavailable, never inferred from owners.
 
+Request-carried `x-aifactory-project-id` identifies a stable solution. The APIM
+telemetry overlay authorizes it against the validated caller and maps it to a
+reviewed cost center; Kong forwards the same header to APIM. Project/cost-center
+grouping combines callers without confusing their project with the unique APIM
+request correlation. Untagged history remains unknown, synthetic projects remain
+labelled, and missing rates remain unpriced. See
+[the FinOps entry point](../../../../../../aigateway/readme.md#ai-gateway-finops-workbook);
+expand its setup reference for project authorization and configuration.
+
+For the supported Kong private-edge topology, the same workbook joins sanitized
+container observations to APIM's authoritative usage. Optional `kongGateways`
+configuration binds exact container-group/APIM resource pairs. The gateway-path
+selector and edge coverage distinguish verified links, unmatched requests and
+missing collection; no edge record adds another model charge. Follow the
+[Kong collector guide](../../../../../../aigateway/kong/readme.md) before enabling
+the existing-workspace ingestion opt-in. The workbook alone collects nothing.
+
 The existing dashboard deployment paths publish the workbook and a launch tile
 on the AI Factory common dashboard. See the
 [AI gateway setup and run instructions](../../../../../../aigateway/readme.md)

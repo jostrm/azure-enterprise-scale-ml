@@ -8,17 +8,20 @@ services:
   - name: apim-azure-openai
     host: ${APIM_GATEWAY_HOST}
     protocol: https
+    tls_verify: true
     port: 443
     path: /
     connect_timeout: 60000
     write_timeout: 60000
     read_timeout: 240000
-    retries: 1
+    # APIM owns retries. Replaying a model POST at the edge can duplicate charges.
+    retries: 0
     routes:
       - name: apim-azure-openai-route
         paths:
           - /openai
         strip_path: false
+        response_buffering: false
         protocols:
           - http
           - https
@@ -33,7 +36,7 @@ services:
 consumers:
   - username: aifactory-default-consumer
     keyauth_credentials:
-      - key: "${KONG_CONSUMER_API_KEY}"
+      - key: ${KONG_CONSUMER_API_KEY}
 
 plugins:
   - name: key-auth
@@ -45,13 +48,7 @@ plugins:
       key_in_body: false
       hide_credentials: true
 
-  - name: correlation-id
-    config:
-      header_name: X-Request-ID
-      generator: uuid
-      echo_downstream: true
-
-  - name: file-log
-    config:
-      path: /dev/stdout
-      reopen: false
+  # Transparent proxying preserves Authorization, Ocp-Apim-Subscription-Key and
+  # x-aifactory-project-id. Only APIM authorizes the project and returns its
+  # authoritative x-aifactory-request-id and authorized project response header.
+  - name: aifactory-finops

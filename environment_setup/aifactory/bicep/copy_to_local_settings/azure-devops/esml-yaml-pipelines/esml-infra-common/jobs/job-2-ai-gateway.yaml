@@ -325,6 +325,9 @@ steps:
         fi
       done
       deploymentName="aigw-kong-$(dev_test_prod)-$(Build.BuildId)"
+      collection_parameters="$PWD/.kong-collection-$(python3 -c 'import uuid; print(uuid.uuid4().hex)').json"
+      trap 'rm -f "$collection_parameters"' EXIT
+      python3 "environment_setup/aigateway/kong/scripts/write-collection-parameters.py" "$collection_parameters"
       kongResourceGroup="$(az deployment sub create \
         --name "$deploymentName" \
         --subscription "$(dev_test_prod_sub_id)" \
@@ -341,7 +344,7 @@ steps:
         --parameters kongSubnetCidr="$(kongGatewaySubnetCidr)" \
         --parameters kongSubnetName="$(kongGatewaySubnetName)" \
         --parameters apimGatewayHost="$(kongGatewayApimHost)" \
-        --parameters kongConsumerApiKey="$(kongConsumerApiKey)" \
+        --parameters "@$collection_parameters" \
         --parameters kongImage="$(kongGatewayImage)" \
         --parameters kongCpu="$(kongGatewayCpu)" \
         --parameters kongMemoryGb="$(kongGatewayMemoryGb)" \
@@ -349,7 +352,7 @@ steps:
         --output tsv)"
       containerGroupName="aci-kong-$(admin_locationSuffix)-$(dev_test_prod)$(admin_commonResourceSuffix)"
       storageAccountName="$(az deployment sub show --name "$deploymentName" --query properties.outputs.storageAccountName.value --output tsv)"
-      pwsh -File "environment_setup/aigateway/kong/scripts/upload-kong-config.ps1" -ResourceGroupName "$kongResourceGroup" -StorageAccountName "$storageAccountName" -SubscriptionId "$(dev_test_prod_sub_id)" -ApimGatewayHost "$(kongGatewayApimHost)" -KongConsumerApiKey "$(kongConsumerApiKey)"
+      pwsh -File "environment_setup/aigateway/kong/scripts/upload-kong-config.ps1" -ResourceGroupName "$kongResourceGroup" -StorageAccountName "$storageAccountName" -SubscriptionId "$(dev_test_prod_sub_id)" -ApimGatewayHost "$(kongGatewayApimHost)"
       az container restart --resource-group "$kongResourceGroup" --name "$containerGroupName"
   env:
     kongGatewayVnetResourceGroup: $(kongGatewayVnetResourceGroup)
@@ -357,3 +360,7 @@ steps:
     kongGatewaySubnetCidr: $(kongGatewaySubnetCidr)
     kongGatewayApimHost: $(kongGatewayApimHost)
     kongConsumerApiKey: $(kongConsumerApiKey)
+    KONG_CONSUMER_API_KEY: $(kongConsumerApiKey)
+    KONG_GATEWAY_LOG_ANALYTICS_ENABLED: $(kongGatewayLogAnalyticsEnabled)
+    KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID: $(kongGatewayLogAnalyticsWorkspaceId)
+    KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY: $(kongGatewayLogAnalyticsWorkspaceKey)
