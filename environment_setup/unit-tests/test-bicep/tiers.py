@@ -258,6 +258,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_project_promotion.py",
         "unit/test_provider_state_compression.py",
         "unit/test_state_write_read_bound.py",
+        "unit/test_state_xz_envelope.py",
         "unit/test_provisioning_state_any_casing.py",
         "unit/test_readonly_transport_recovery.py",
         "unit/test_reconciliation_subscription_deployments_paged.py",

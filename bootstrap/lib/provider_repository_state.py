@@ -10,6 +10,7 @@ import base64
 import copy
 import hashlib
 import json
+import lzma
 import re
 import zlib
 from urllib.parse import quote, unquote, urlsplit
@@ -34,7 +35,15 @@ MAX_BYTES = 32 * 1024 * 1024
 ADO_PUSH_MAX_BYTES = 26214400
 COMPRESS_ABOVE_BYTES = 8 * 1024 * 1024
 MAX_STATE_BYTES = 1024 * 1024 * 1024
-ENVELOPE_ENCODING = "zlib+base64"
+# aif-156 (2026-12-07, after run 2833): the zlib envelope reached 23.7 MB of the 26.2 MB push limit. Every lifecycle
+# record repeats its 5.8 MB worker receipt four times, megabytes apart, beyond zlib's 32 KB window. LZMA2 at preset 1
+# with a 16 MiB dictionary finds those copies: the same 323 MB state stores as 2.95 MB in 8.5 s (zlib 9: 9.5 s), with
+# about 120 MB of compressor memory on the shared 8 GB runner. Envelopes are written as xz; zlib ones still read.
+ENVELOPE_ENCODING = "xz+base64"
+LEGACY_ENVELOPE_ENCODING = "zlib+base64"
+XZ_FILTERS = ({"id": lzma.FILTER_LZMA2, "preset": 1, "dict_size": 16 * 1024 * 1024},)
+# Decoder memory is about the dictionary size; a stream that asks for more is refused, not allocated.
+XZ_MEMLIMIT = 64 * 1024 * 1024
 # Doubled 2026-10-27 (pinned in test_time_budgets.py): restarts of a moving-ref snapshot read.
 STATE_READ_ATTEMPTS = 6
 
@@ -75,16 +84,16 @@ def git_blob_id(raw):
 
 
 def encode(value):
-    """The exact bytes stored as state.json: canonical JSON, or a zlib+base64 envelope above COMPRESS_ABOVE_BYTES."""
+    """The exact bytes stored as state.json: canonical JSON, or an xz+base64 envelope above COMPRESS_ABOVE_BYTES."""
     return pack(canonical(value))
 
 
 def pack(raw):
-    """Store canonical state bytes: plain up to COMPRESS_ABOVE_BYTES, else a zlib+base64 envelope."""
+    """Store canonical state bytes: plain up to COMPRESS_ABOVE_BYTES, else an xz+base64 envelope."""
     if len(raw) <= COMPRESS_ABOVE_BYTES:
         return raw
-    return canonical({"schema": 1, "encoding": ENVELOPE_ENCODING,
-                      "state": base64.b64encode(zlib.compress(raw, 9)).decode("ascii")})
+    packed = lzma.compress(raw, format=lzma.FORMAT_XZ, filters=[dict(item) for item in XZ_FILTERS])
+    return canonical({"schema": 1, "encoding": ENVELOPE_ENCODING, "state": base64.b64encode(packed).decode("ascii")})
 
 
 def coordinates(repository):
@@ -210,14 +219,21 @@ class ProviderState:
             raise self.error("single-writer-state-json-invalid") from None
 
     def _inflate(self, envelope):
-        self.require(envelope["schema"] == 1 and envelope["encoding"] == ENVELOPE_ENCODING
+        self.require(envelope["schema"] == 1 and envelope["encoding"] in (ENVELOPE_ENCODING, LEGACY_ENVELOPE_ENCODING)
                      and isinstance(envelope["state"], str), "single-writer-state-encoding-invalid")
         try:
-            inflater = zlib.decompressobj()
-            raw = inflater.decompress(base64.b64decode(envelope["state"], validate=True), MAX_STATE_BYTES + 1)
-        except (ValueError, zlib.error):
+            data = base64.b64decode(envelope["state"], validate=True)
+            if envelope["encoding"] == ENVELOPE_ENCODING:
+                inflater = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=XZ_MEMLIMIT)
+                raw = inflater.decompress(data, MAX_STATE_BYTES + 1)
+                pending = False
+            else:
+                inflater = zlib.decompressobj()
+                raw = inflater.decompress(data, MAX_STATE_BYTES + 1)
+                pending = bool(inflater.unconsumed_tail)
+        except (ValueError, zlib.error, lzma.LZMAError):
             raise self.error("single-writer-state-encoding-invalid") from None
-        self.require(len(raw) <= MAX_STATE_BYTES and not inflater.unconsumed_tail, "single-writer-state-too-large")
+        self.require(len(raw) <= MAX_STATE_BYTES and not pending, "single-writer-state-too-large")
         self.require(inflater.eof and not inflater.unused_data, "single-writer-state-encoding-invalid")
         return raw
 

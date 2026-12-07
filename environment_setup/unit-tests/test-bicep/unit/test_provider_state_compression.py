@@ -56,7 +56,7 @@ def test_a_state_above_the_azure_devops_push_limit_is_written_compressed_and_rea
     assert len(ps.canonical(records)) > ps.ADO_PUSH_MAX_BYTES
     provider, store, value = write(kind, records)
     stored = provider.state()
-    assert set(stored) == {"schema", "encoding", "state"} and stored["encoding"] == "zlib+base64"
+    assert set(stored) == {"schema", "encoding", "state"} and stored["encoding"] == "xz+base64"
     assert len(ps.canonical(stored)) < ps.ADO_PUSH_MAX_BYTES // 4
     if kind == "ado":
         [size] = push_bytes(provider)
@@ -83,7 +83,7 @@ def test_a_plain_large_state_already_stored_is_read_and_then_rewritten_compresse
     assert value == legacy
     value["active"] = {"kind": "run", "run_id": "next"}
     store.replace(head, value)
-    assert provider.state()["encoding"] == "zlib+base64" and store.read()[1] == value
+    assert provider.state()["encoding"] == "xz+base64" and store.read()[1] == value
 
 
 def envelope(raw, **overrides):
