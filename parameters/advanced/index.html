@@ -3788,11 +3788,11 @@ with both lines.</p>
 <tbody>
 <tr>
 <td><code>yaml</code></td>
-<td style="text-align: right;">419</td>
+<td style="text-align: right;">421</td>
 </tr>
 <tr>
 <td><code>env</code></td>
-<td style="text-align: right;">411</td>
+<td style="text-align: right;">414</td>
 </tr>
 <tr>
 <td><code>bootstrap</code></td>
@@ -3808,15 +3808,15 @@ with both lines.</p>
 </tr>
 <tr>
 <td><code>json.dev</code></td>
-<td style="text-align: right;">427</td>
+<td style="text-align: right;">429</td>
 </tr>
 </tbody>
 </table>
 <p>Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).</p>
 <ul>
-<li>Source duplicate: <code>env:ADMIN_COMMON_RESOURCE_SUFFIX</code>, lines 159, 437; one reference row.</li>
-<li>Source duplicate: <code>env:ADMIN_PRJ_RESOURCE_SUFFIX</code>, lines 160, 438; one reference row.</li>
-<li>Source duplicate: <code>env:USE_COMMON_ACR_OVERRIDE</code>, lines 439, 463; one reference row.</li>
+<li>Source duplicate: <code>env:ADMIN_COMMON_RESOURCE_SUFFIX</code>, lines 162, 440; one reference row.</li>
+<li>Source duplicate: <code>env:ADMIN_PRJ_RESOURCE_SUFFIX</code>, lines 163, 441; one reference row.</li>
+<li>Source duplicate: <code>env:USE_COMMON_ACR_OVERRIDE</code>, lines 442, 466; one reference row.</li>
 </ul>
 <h2 id="yaml-and-variablesjson-reference">YAML and variables.json reference<a class="headerlink" href="#yaml-and-variablesjson-reference" title="Permanent link">&para;</a></h2>
 <p>Exact YAML keys are under <code>variables:</code>; JSON paths are <code>&lt;section&gt;.&lt;key&gt;</code>. <strong>Y</strong> = YAML assignment; <strong>J.section</strong> = JSON value. JSON quoting and scalar types are preserved. A missing source is explicitly marked. GHA names include workflow bindings, fallbacks and reviewed template counterparts. A GHA name can be a fallback rather than an equal of the YAML key, so read the workflow before you swap one for the other.</p>
@@ -4496,6 +4496,20 @@ with both lines.</p>
 <td>O</td>
 <td>Y: <code>"kong/kong-gateway:3.9"</code><br>J.dev: <code>"kong/kong-gateway:3.9"</code></td>
 <td>Sets the container image of the Kong gateway. Used only when ENABLE_KONG is true. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json.</td>
+</tr>
+<tr>
+<td><!-- parameter yaml:kongGatewayLogAnalyticsEnabled --><!-- parameter json.dev:kongGatewayLogAnalyticsEnabled --><code>kongGatewayLogAnalyticsEnabled</code></td>
+<td><code>KONG_GATEWAY_LOG_ANALYTICS_ENABLED</code></td>
+<td>O</td>
+<td>Y: <code>"false"</code><br>J.dev: <code>"false"</code></td>
+<td>Opts in to metadata-only Kong ACI stdout collection in an existing workspace. Defaults to false; does not create a workspace or change networking/authentication. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json.</td>
+</tr>
+<tr>
+<td><!-- parameter yaml:kongGatewayLogAnalyticsWorkspaceId --><!-- parameter json.dev:kongGatewayLogAnalyticsWorkspaceId --><code>kongGatewayLogAnalyticsWorkspaceId</code></td>
+<td><code>KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID</code></td>
+<td>C</td>
+<td>Y: <code>""</code><br>J.dev: <code>""</code></td>
+<td>Existing Log Analytics workspace customer UUID, not its ARM resource ID. Required only when Kong collection is enabled; supply the key separately as a secret. The AI gateway pipeline reads it from variables.yaml or the GitHub variables, not from variables.json.</td>
 </tr>
 <tr>
 <td><!-- parameter yaml:kongGatewayMemoryGb --><!-- parameter json.dev:kongGatewayMemoryGb --><code>kongGatewayMemoryGb</code></td>
@@ -8320,6 +8334,27 @@ with both lines.</p>
 <td>O</td>
 <td><code>"kong/kong-gateway:3.9"</code></td>
 <td>Kong gateway image.</td>
+</tr>
+<tr>
+<td><!-- parameter env:KONG_GATEWAY_LOG_ANALYTICS_ENABLED --><code>KONG_GATEWAY_LOG_ANALYTICS_ENABLED</code></td>
+<td><code>kongGatewayLogAnalyticsEnabled</code></td>
+<td>O</td>
+<td><code>"false"</code></td>
+<td>Collect metadata-only Kong ACI stdout in an existing Log Analytics workspace</td>
+</tr>
+<tr>
+<td><!-- parameter env:KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID --><code>KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID</code></td>
+<td><code>kongGatewayLogAnalyticsWorkspaceId</code></td>
+<td>C</td>
+<td><code>""</code></td>
+<td>Existing workspace customer UUID, required when Kong collection is enabled Required only when Kong ACI Log Analytics collection is enabled; the workspace key is an environment secret.</td>
+</tr>
+<tr>
+<td><!-- parameter env:KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY --><code>KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY</code></td>
+<td>No verified counterpart</td>
+<td>C</td>
+<td><code>""</code></td>
+<td>Stored only as an environment secret; required when Kong collection is enabled. Never add to variables.json. Required only when Kong ACI Log Analytics collection is enabled; the workspace key is an environment secret.</td>
 </tr>
 <tr>
 <td><!-- parameter env:KONG_GATEWAY_MEMORY_GB --><code>KONG_GATEWAY_MEMORY_GB</code></td>
