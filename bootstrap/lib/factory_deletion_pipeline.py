@@ -846,7 +846,7 @@ def validate(document):
             continue
         # The type the closure recorded: a listed Log Analytics table has no "type" in its body (as fl.verify_fingerprint).
         fl.require(type(row.get("delete")) is bool
-                   and row.get("body_hash") == fl.resource_digest(data["bodies"][key], row.get("type")),
+                   and fl.frozen_digest_matches(data["bodies"][key], row.get("type"), row.get("body_hash")),
                    "factory-delete-resource-fingerprint-required")
         owner_number = row.get("owner", {}).get("project_id")
         owned = all(row.get("owner", {}).get(field) == document["target"][field]
@@ -1768,7 +1768,7 @@ def validate_teardown(document, require_unexpired=False, check_hash=True):
     proof = {"resource_ids": record["resources"]}
     for key, row in entries.items():
         body = data["bodies"][key]
-        fl.require(row.get("delete") is True and row.get("body_hash") == fl.resource_digest(body)
+        fl.require(row.get("delete") is True and fl.frozen_digest_matches(body, None, row.get("body_hash"))
                    and fl.arm_scope(key) in document["scopes"] and row.get("project_number") is None
                    and row.get("managed_group_ids") == [], "bootstrap-teardown-inventory-unbound")
         fl.require(not protected(body, document["protected_resource_ids"], proof),
