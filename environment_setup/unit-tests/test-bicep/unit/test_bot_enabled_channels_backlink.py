@@ -5,6 +5,10 @@ child. The bot service's GET then listed enabledChannels ["webchat", "msteams"] 
 ["webchat", "directline", "msteams"], so the post-deletion check stopped with project-retained-parent-changed after two
 hours of throttled reads. enabledChannels names each channel child by its channel name; only the names of channels the
 run deleted may go.
+
+aif-156 (2026-12-08, recovery continuation 2837, worker run 2838): the worker deleted MsTeamsChannel and the bot's
+properties.configuredChannels went from ["webchat", "directline", "msteams"] to ["webchat", "directline"]; the same
+check stopped again. configuredChannels is the second list that names channel children, under the same rule.
 """
 
 from .test_factory_lifecycle import fl
@@ -20,6 +24,12 @@ def bot(*channels, **properties):
             "kind": "azurebot",
             "properties": {"displayName": "bot-001", "enabledChannels": list(channels), "msaAppType": "UserAssignedMSI",
                            **properties}}
+
+
+def bot_configured(enabled, configured, **properties):
+    body = bot(*enabled, **properties)
+    body["properties"]["configuredChannels"] = list(configured)
+    return body
 
 
 def compare(live, frozen, removed):
@@ -50,3 +60,15 @@ def test_a_changed_setting_still_counts():
 def test_without_a_deleted_channel_nothing_is_stripped():
     frozen = bot("webchat", "directline", "msteams")
     assert fl._without_removed_backlinks(frozen, {BOT.lower() + "/channels/other"}) == frozen
+
+
+def test_a_deleted_channel_left_out_of_configured_channels_matches():
+    live = bot_configured(["webchat"], ["webchat", "directline"])
+    frozen = bot_configured(["webchat", "msteams"], ["webchat", "directline", "msteams"])
+    assert compare(live, frozen, {TEAMS})
+
+
+def test_a_configured_channel_the_run_did_not_delete_still_counts():
+    frozen = bot_configured(["webchat", "msteams"], ["webchat", "directline", "msteams"])
+    assert not compare(bot_configured(["webchat"], ["webchat"]), frozen, {TEAMS})
+    assert not compare(bot_configured(["webchat"], ["webchat", "directline", "slack"]), frozen, {TEAMS})
