@@ -592,7 +592,7 @@ def manifest_bodies(bodies):
             for key, body in bodies.items()}
 
 
-def fingerprint_body(body, kind=None):
+def fingerprint_body(body, kind=None, volatile=None):
     """The part of an ARM resource body a review fingerprints: everything except VOLATILE_FIELDS, secrets as digests."""
     if not isinstance(body, dict):
         return body
@@ -609,10 +609,11 @@ def fingerprint_body(body, kind=None):
             and str(properties.get("publisher") or "").lower() in AUTO_UPGRADED_EXTENSION_PUBLISHERS):
         return {"id": body.get("id"), "name": body.get("name"), "type": body.get("type"), "location": body.get("location"),
                 "properties": {"publisher": properties.get("publisher"), "type": properties.get("type")}}
-    if kind not in VOLATILE_FIELDS:
+    rules = VOLATILE_FIELDS if volatile is None else volatile
+    if kind not in rules:
         return body
     result = copy.deepcopy(body)
-    for path in VOLATILE_FIELDS[kind]:
+    for path in rules[kind]:
         parents = [result]
         for field in path[:-1]:
             parents = ([item for parent in parents if isinstance(parent, list) for item in parent] if field == "*"
@@ -639,6 +640,25 @@ def resource_terminal(body):
 
 def resource_digest(body, kind=None):
     return digest(fingerprint_body(body, kind))
+
+
+def frozen_digest_matches(body, kind, recorded):
+    """A frozen body still binds the body_hash its plan recorded, also when the hash predates one of its kind's
+    VOLATILE_FIELDS paths (aif-156 2026-12-08, recovery run 2844: d0ce98f9 added Cosmos DB's enablePartitionKeyMonitor
+    and the recovery's re-hash of the same frozen account refused with factory-delete-resource-fingerprint-required).
+    The match is the hash under the current rules, or under them without exactly one volatile path of the kind; a body
+    changed anywhere else does not match."""
+    if not isinstance(recorded, str):
+        return False
+    if recorded == resource_digest(body, kind):
+        return True
+    key = (kind or (str(body.get("type") or "") if isinstance(body, dict) else "")).lower()
+    paths = VOLATILE_FIELDS.get(key, ())
+    for index in range(len(paths)):
+        rules = {**VOLATILE_FIELDS, key: paths[:index] + paths[index + 1:]}
+        if recorded == digest(fingerprint_body(body, kind, rules)):
+            return True
+    return False
 
 
 def observed_digest(identifier, body):
@@ -3039,7 +3059,7 @@ def validate_project_deletion(document):
                 and arm_scope(identifier) in scopes and type(item.get("delete")) is bool
                 and hash_value(item.get("body_hash"))
                 # The closure's kind: listed Log Analytics tables carry no type (aif-145 2026-11-04, 697 of them).
-                and item["body_hash"] == resource_digest(bodies[identifier], item.get("type")),
+                and frozen_digest_matches(bodies[identifier], item.get("type"), item["body_hash"]),
                 "invalid-project-resource-proof")
         require(item.get("etag") is None or isinstance(item["etag"], str), "invalid-project-resource-etag")
         require(item.get("already_absent") is not True and "already_absent" not in bodies[identifier]
