@@ -31,9 +31,13 @@ def source_advance(record, resolved, prove):
     if digest(resolved) == input_hash(record):
         return None
     old = record["snapshot"]["source"]["commit"]
+    # A recovery of a recovery that already ran newer code: its input is bound at its own advance's "to", not at
+    # the frozen snapshot's commit (aif-156 2026-12-08, recovery run 2849 of 192e4d39). The advance recorded
+    # still starts at the frozen commit, so advanced_snapshot keeps binding residuals the same way.
+    bound = advanced_snapshot(record, record["snapshot"])["source"]["commit"]
     new = resolved.get("source", {}).get("commit") if isinstance(resolved.get("source"), dict) else None
-    require(isinstance(new, str) and new != old and digest(rebind_source(resolved, old)) == input_hash(record),
-            "snapshot-changed")
+    require(isinstance(new, str) and new not in (old, bound)
+            and digest(rebind_source(resolved, bound)) == input_hash(record), "snapshot-changed")
     try:
         proof = prove(old, new) if callable(prove) else None
     except Exception:  # A refused, failed or unanswered proof is no proof.
