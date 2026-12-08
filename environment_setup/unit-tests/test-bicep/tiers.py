@@ -275,6 +275,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_resumed_group_deletion.py",
         "unit/test_retained_parent_emptied_child_list.py",
         "unit/test_bot_enabled_channels_backlink.py",
+        "unit/test_cosmos_partition_key_monitor_volatile.py",
         "unit/test_runner_bootstrap.py",
         "unit/test_scale_set_inherits_factory_settings.py",
         "unit/test_deletion_freeze_provider_rollout.py",

@@ -437,6 +437,10 @@ VOLATILE_FIELDS = {
     # A Bot Service channel's etag embeds the time it was read (W/"...11/4/2026 5:46:27 PM"), so every read differs
     # (aif-144 2026-11-04 delete_factory run7: confirmation looped on DirectLineChannel). Its settings still count.
     "microsoft.botservice/botservices/channels": (("etag",), ("properties", "etag")),
+    # Cosmos DB switches its partition key monitor on its own; no template sets it (aif-156 2026-12-08, video 11
+    # Scenario 6 worker run 2842: deleting the account's diagnostic setting turned it from true to false and stopped the
+    # project deletion with project-retained-parent-changed). Network, auth and every other setting still count.
+    "microsoft.documentdb/databaseaccounts": (("properties", "enablePartitionKeyMonitor"),),
     "microsoft.compute/virtualmachines": (
         ("etag",), ("resources",), ("properties", "provisioningState"),
         ("properties", "storageProfile", "osDisk", "diskSizeGB"),
@@ -3354,12 +3358,15 @@ def _without_removed_backlinks(body, removed):
         # A bot names each channel child in properties.enabledChannels (DirectLineChannel -> "directline") and drops
         # the name with the channel (aif-156 2026-12-07, video 11 Scenario 6 worker run 2834: the deleted DirectLine
         # channel stopped the project deletion with project-retained-parent-changed). Only a deleted channel's name goes.
+        # properties.configuredChannels names them the same way (2026-12-08, recovery worker run 2838: the deleted
+        # MsTeamsChannel dropped "msteams" there and stopped the same check).
         properties = result.get("properties") if isinstance(result.get("properties"), dict) else {}
-        channels = properties.get("enabledChannels")
-        if isinstance(channels, list):
-            prefix = str(body.get("id", "")).lower() + "/channels/"
-            properties["enabledChannels"] = [name for name in channels if not (
-                isinstance(name, str) and prefix + name.lower() + "channel" in removed)]
+        prefix = str(body.get("id", "")).lower() + "/channels/"
+        for field in ("enabledChannels", "configuredChannels"):
+            channels = properties.get(field)
+            if isinstance(channels, list):
+                properties[field] = [name for name in channels if not (
+                    isinstance(name, str) and prefix + name.lower() + "channel" in removed)]
     return result
 
 
