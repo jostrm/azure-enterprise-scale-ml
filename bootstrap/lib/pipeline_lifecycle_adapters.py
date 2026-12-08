@@ -817,16 +817,18 @@ class RuntimeAdapters:
                            "next": ("New native residual plan and fresh protected approval; no failed write is replayed."
                                     if reprepare else "Persist verified completed effects; do not replay the native operation.")}}
 
-    def prepare_residual(self, snapshot, parent, operation_id, *, input_snapshot_hash=None):
+    def prepare_residual(self, snapshot, parent, operation_id, *, input_snapshot_hash=None, source_advance=None):
         from types import SimpleNamespace
         if parent["plan"]["stages"][0]["kind"] == "bootstrap-reconciliation":
+            require(source_advance is None, "bootstrap-residual-source-advance-unsupported")
             require(self.bootstrap_reconciliation is not None, "bootstrap-reconciliation-adapter-required")
             self.bootstrap_reconciliation.observe(parent["plan"]["stages"][0], parent)
             return self.bootstrap.prepare(snapshot, operation_id, input_snapshot_hash=input_snapshot_hash)
         require(self.reconciliation is not None, "reconciliation-adapter-required")
         planner = SimpleNamespace(prepare=lambda value, selected: self.native_planner.prepare(
             value, selected, input_snapshot_hash=input_snapshot_hash))
-        return self.reconciliation.prepare_residual(snapshot, parent, operation_id, planner=planner)
+        return self.reconciliation.prepare_residual(snapshot, parent, operation_id, planner=planner,
+                                                    source_advance=source_advance)
 
     def prepare(self, snapshot, operation_id, *, input_snapshot_hash=None):
         if self.setup is not None and self.setup.needed():

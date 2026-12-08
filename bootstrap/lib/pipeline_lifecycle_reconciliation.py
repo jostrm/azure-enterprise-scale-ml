@@ -600,7 +600,7 @@ class RetainedClaimReconciliation:
                 "residual_resources": [copy.deepcopy(row) for child in observed["children"]
                                        for row in child["resources"] if row.get("present") is not False]}
 
-    def prepare_residual(self, snapshot, reconciliation_record, new_operation_id, *, planner):
+    def prepare_residual(self, snapshot, reconciliation_record, new_operation_id, *, planner, source_advance=None):
         identifier(new_operation_id)
         _integrity(reconciliation_record)
         require(new_operation_id != reconciliation_record["operation_id"],
@@ -620,6 +620,16 @@ class RetainedClaimReconciliation:
                     and result.get("canonical") == reconciliation_record.get("configuration"),
                     "reconciliation-completed-continuation-binding-mismatch")
             expected = finalized_snapshot(reconciliation_record)
+        if source_advance is not None:
+            # A recovery of this finalized reconciliation at a proven newer purple commit (LifecycleService
+            # ._recover_finalized_reconciliation): the advance starts at the frozen commit and names the snapshot's.
+            from pipeline_lifecycle_recovery import rebind_source
+            require(isinstance(source_advance, dict)
+                    and source_advance.get("from") == reconciliation_record["snapshot"]["source"]["commit"]
+                    and isinstance(source_advance.get("to"), str)
+                    and source_advance["to"] == (snapshot.get("source") or {}).get("commit"),
+                    "reconciliation-residual-source-advance-mismatch")
+            expected = rebind_source(expected, source_advance["to"])
         require(result.get("verified") is True and snapshot == expected
                 and reconciliation_record.get("status") == "continuation-required"
                 and reconciliation_record.get("admission", {}).get("status") == "released"
