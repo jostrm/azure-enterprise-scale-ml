@@ -437,6 +437,10 @@ VOLATILE_FIELDS = {
     # A Bot Service channel's etag embeds the time it was read (W/"...11/4/2026 5:46:27 PM"), so every read differs
     # (aif-144 2026-11-04 delete_factory run7: confirmation looped on DirectLineChannel). Its settings still count.
     "microsoft.botservice/botservices/channels": (("etag",), ("properties", "etag")),
+    # Cosmos DB switches its partition key monitor on its own; no template sets it (aif-156 2026-12-08, video 11
+    # Scenario 6 worker run 2842: deleting the account's diagnostic setting turned it from true to false and stopped the
+    # project deletion with project-retained-parent-changed). Network, auth and every other setting still count.
+    "microsoft.documentdb/databaseaccounts": (("properties", "enablePartitionKeyMonitor"),),
     "microsoft.compute/virtualmachines": (
         ("etag",), ("resources",), ("properties", "provisioningState"),
         ("properties", "storageProfile", "osDisk", "diskSizeGB"),
