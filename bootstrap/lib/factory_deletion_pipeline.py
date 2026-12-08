@@ -1361,7 +1361,11 @@ def execute_cohort(documents, source_root, execution_root, receipt_path, cloud_f
         for cloud, locks, document, receipt in zip(clouds, members, documents, aggregate["children"]):
             rows = [row for row in document["deletion"]["resources"] + document["deletion"]["resource_groups"]
                     if row["delete"] and row.get("project_number") is None]
-            delete_rows(cloud, locks, document, receipt, persist, rows)
+            # The complete inventory once before this stage's first change and once after its last; each DELETE
+            # re-reads only its own row (fresh_row_check).
+            fl.verify_project_inventory(cloud, document, receipt["deleted_resources"] + receipt.get("observed_absent", []))
+            delete_rows(cloud, locks, document, receipt, persist, rows,
+                        fresh=fresh_row_check(cloud, document, "factory-delete-resource-changed"))
             fl.verify_project_inventory(cloud, document, receipt["deleted_resources"] + receipt.get("observed_absent", []))
             receipt["deletion_complete"] = True
         # Last, once every spoke VNet of the cohort is gone: this factory's own links in a shared hub.
@@ -1811,11 +1815,15 @@ def validate_teardown(document, require_unexpired=False, check_hash=True):
     ordered_resources(groups + resources)
 
 
-def _teardown_fresh(cloud, document):
-    """Per-delete check: still the reviewed resource, same owner, no new dependency, no deployment running.
+def fresh_row_check(cloud, document, code):
+    """Per-delete check: still the reviewed resource, same owner, no new dependency or unreviewed managed-group
+    cascade, no deployment running.
 
-    Whole groups are deleted, so the complete inventory is verified only before the first change
-    and after the last; an unreviewed new resource still blocks its group's empty-group check.
+    The complete inventory is verified only before a stage's first change and after its last; an unreviewed new
+    resource still blocks its group's empty-group check and that last complete inventory. aif-156 Scenario 6
+    (2026-12-08): the factory deletion's common stage re-read the complete closure (about 1,700 ARM paths, 4-28
+    minutes under throttling) before every DELETE, and worker run 2854 removed about 11 rows before the 300-minute
+    job limit cancelled it.
     """
     bodies, subscription = document["deletion"]["bodies"], document["target"]["subscription_id"]
 
@@ -1830,8 +1838,14 @@ def _teardown_fresh(cloud, document):
                    and (body.get("properties") or {}).get("principalId")
                    == (before.get("properties") or {}).get("principalId")
                    and set(fl.project_resource_dependencies(body)) <= {value.lower() for value in row["depends_on"]}
-                   and not fl.managed_group_cascades(body, subscription), "bootstrap-teardown-resource-changed")
+                   and fl.managed_group_cascades(body, subscription)
+                   == {value.lower() for value in row.get("managed_group_ids", [])}, code)
     return check
+
+
+def _teardown_fresh(cloud, document):
+    """Bootstrap teardown deletes whole groups; its rows review no managed group (validate_teardown)."""
+    return fresh_row_check(cloud, document, "bootstrap-teardown-resource-changed")
 
 
 def execute_teardown(document, receipt_path, cloud=None, sleep=time.sleep):

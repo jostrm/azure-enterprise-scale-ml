@@ -279,6 +279,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_provider_request_refusal_names_itself.py",
         "unit/test_recovery_of_a_source_advanced_recovery.py",
         "unit/test_recovery_of_a_finalized_reconciliation.py",
+        "unit/test_factory_deletion_common_stage_reads.py",
         "unit/test_retired_project_remnants_scale_set_delete.py",
         "unit/test_role_assignment_absence_codes.py",
         "unit/test_runner_bootstrap.py",
