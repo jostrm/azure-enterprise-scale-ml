@@ -279,6 +279,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_cosmos_partition_key_monitor_volatile.py",
         "unit/test_frozen_digest_before_volatile_field.py",
         "unit/test_provider_request_refusal_names_itself.py",
+        "unit/test_recovery_of_a_finalized_reconciliation.py",
         "unit/test_runner_bootstrap.py",
         "unit/test_scale_set_inherits_factory_settings.py",
         "unit/test_deletion_freeze_provider_rollout.py",

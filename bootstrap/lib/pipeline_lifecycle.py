@@ -104,8 +104,10 @@ class LifecycleService:
                 change = (recover(snapshot, _recovery, plan) if callable(recover)
                           else self.configuration.prepare(snapshot))
         elif _residual is not None:
+            extra = ({"source_advance": _continuation["residual_source_advance"]}
+                     if "residual_source_advance" in _continuation else {})
             plan = self.planner.prepare_residual(snapshot, _residual, operation_id,
-                                                input_snapshot_hash=_continuation["input_snapshot_hash"])
+                                                input_snapshot_hash=_continuation["input_snapshot_hash"], **extra)
         else:
             plan = (self.planner.prepare(snapshot, operation_id, input_snapshot_hash=_continuation["input_snapshot_hash"])
                     if _continuation else self.planner.prepare(snapshot, operation_id))
@@ -153,12 +155,39 @@ class LifecycleService:
                     and saved["plan"].get("input_snapshot_hash") == digest(resolved),
                     "recovery-operation-already-started")
             return saved
+        stages = prior["plan"].get("stages", [])
+        if (len(stages) == 1 and stages[0].get("kind") == "retained-claim-reconciliation"
+                and prior.get("admission", {}).get("status") == "released"
+                and prior.get("finalization", {}).get("status") == "succeeded"):
+            return self._recover_finalized_reconciliation(operation_id, resolved, advance, recovery_id,
+                                                          input_evidence)
         continuation = {"recovery_of": {"operation_id": operation_id, "plan_hash": prior["plan_hash"]},
                         "input_snapshot_hash": digest(resolved)}
         if advance is not None:
             continuation["source_advance"] = advance
         return self.prepare(prior["snapshot"], input_evidence=input_evidence, _operation_id=recovery_id,
                             _recovery=prior, _continuation=continuation)
+
+    def _recover_finalized_reconciliation(self, operation_id, resolved, advance, recovery_id, input_evidence):
+        """A finalized reconciliation has no native stage left to reconcile: re-observe it, then plan its residual.
+
+        aif-156 2026-12-08 (runs 2846-2851): reconciliation 192e4d39 was finalized, but its Execute job had failed
+        after the work was done, and a continuation that observed it while that run's waiter still ran left it
+        reconciliation-required. Its recovery then refused with reconciliation-exact-native-stage-required, so
+        nothing could move it. The read-only observation every continuation does decides here too: only a
+        verified continuation-required outcome gets a residual plan, at the proven newer commit if any.
+        """
+        from pipeline_lifecycle_recovery import finalized_snapshot, rebind_source
+        prior = self.observe(operation_id, release=False)
+        require(prior["status"] == "continuation-required", "recovery-reconciliation-outcome-unverified")
+        snapshot = finalized_snapshot(prior)
+        continuation = {"recovery_of": {"operation_id": operation_id, "plan_hash": prior["plan_hash"]},
+                        "input_snapshot_hash": digest(resolved)}
+        if advance is not None:
+            snapshot = rebind_source(snapshot, advance["to"])
+            continuation["residual_source_advance"] = advance
+        return self.prepare(snapshot, input_evidence=input_evidence, _operation_id=recovery_id,
+                            _residual=prior, _continuation=continuation)
 
     def prepare_continuation(self, operation_id, resolved, expected_plan_hash, *, input_evidence=None):
         from pipeline_lifecycle_recovery import continuation_snapshot, input_hash
