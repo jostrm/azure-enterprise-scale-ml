@@ -22,9 +22,10 @@ import github_host
 from pipeline_lifecycle import PipelineError, canonical, require
 
 # One transient provider answer must not fail a run: a failed dispatched continuation cannot be replaced
-# (aif-163 run 2497). Only idempotent reads repeat; a write may already have landed.
+# (aif-163 run 2497). Only idempotent reads repeat; a write may already have landed. A 500 is transient too: ADO
+# answered one GET of a worker receipt blob with TF400898 "An Internal Error Occurred" (aif-156 2026-12-09 run 2857).
 PROVIDER_READ_ATTEMPTS = 4
-PROVIDER_TRANSIENT_STATUSES = (429, 502, 503, 504)
+PROVIDER_TRANSIENT_STATUSES = (429, 500, 502, 503, 504)
 PROVIDER_REFUSAL_MESSAGE_CHARS = 300
 
 

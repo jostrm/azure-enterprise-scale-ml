@@ -427,6 +427,24 @@ def test_transient_provider_read_fails_after_bounded_retries(monkeypatch):
     assert cloud.opener.open.call_count == module.PROVIDER_READ_ATTEMPTS
 
 
+def test_provider_internal_error_read_is_retried_but_a_write_is_not(monkeypatch):
+    # aif-156 2026-12-09 run 2857: one ADO GET of the worker receipt blob answered 500 TF400898 "An Internal Error
+    # Occurred" after worker 2858 had succeeded, and the run stopped with native-receipt-not-verified.
+    module = importlib.import_module("pipeline_lifecycle_cloud")
+    cloud, _ = bound_cloud()
+    monkeypatch.setenv("GH_TOKEN", "provider-token")
+    waits = []
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    cloud.opener.open.side_effect = [native.te.Response(500, {"message": "TF400898"}), native.te.Response(200, {"ok": True})]
+    assert cloud.state_request("gha", "GET", "repos/org/repo", None, (200,))[2] == {"ok": True}
+    assert cloud.opener.open.call_count == 2 and len(waits) == 1
+    cloud.opener.open.reset_mock()
+    cloud.opener.open.side_effect = [native.te.Response(500, {}), native.te.Response(201, {"ok": True})]
+    with pytest.raises(ValueError, match="pipeline-provider-request-failed-500"):
+        cloud.state_request("gha", "POST", "repos/org/repo/git/blobs", {}, (201,))
+    assert cloud.opener.open.call_count == 1 and len(waits) == 1
+
+
 def test_transient_provider_write_is_never_retried(monkeypatch):
     # A write may have landed before the 5xx; only idempotent reads repeat.
     module = importlib.import_module("pipeline_lifecycle_cloud")
