@@ -26,6 +26,7 @@ Full Foundry runtime completion remains blocked pending live agent/grant proof.
 import copy
 import fnmatch
 import json
+import re
 import sys
 from types import SimpleNamespace
 from urllib.parse import quote, unquote, urlsplit
@@ -78,6 +79,15 @@ def _evidence_warnings(observed, reviewed):
     return ["reconciliation-evidence-diagnostic-drift"] if (
         _evidence_semantics(observed) == _evidence_semantics(reviewed)
     ) else ["reconciliation-live-evidence-drift-new-review-required"]
+
+
+# Types whose ARM DELETE is synchronous (200/204, never a long-running operation). Once the run is terminal, such a
+# pending delete that still answers 200 never took effect, so it is observed present and the residual plan deletes it
+# again (aif-156 2026-12-09, Scenario 6, run 2857: an ADO 500 stopped the run after it persisted pending_resource for an
+# ACR role assignment and before the DELETE). Groups, zones and every other type keep the absence requirement.
+SYNCHRONOUS_DELETE = re.compile(
+    r"/providers/(microsoft\.authorization/(roleassignments|locks)|microsoft\.insights/diagnosticsettings)/[^/]+$"
+    r"|/providers/microsoft\.network/privatednszones/[^/]+/(a|aaaa|cname|mx|ptr|srv|txt)/[^/]+$", re.I)
 
 
 def _not_found(body, expected, code, resource_id=None):
@@ -792,6 +802,11 @@ class NativeReconciliationEvidence:
                     require(resource_id in absent, "reconciliation-pending-delete-unverified")
                 else:
                     status, _, body = cloud.arm("GET", resource_id, row.get("api_version", fl.RG_API), allowed=(200, 404))
+                    if status == 200 and SYNCHRONOUS_DELETE.search(resource_id):
+                        require(isinstance(body, dict) and str(body.get("id", "")).lower() == resource_id.lower(),
+                                "reconciliation-pending-delete-unverified")
+                        proofs.append({"resource_id": resource_id.lower(), "present": True})
+                        continue
                     require(status == 404, "reconciliation-pending-delete-unverified")
                     _not_found(body, fl.absence_codes(resource_id, ("ResourceNotFound", "ParentResourceNotFound")),
                                "reconciliation-pending-delete-absence-unverified", resource_id)
