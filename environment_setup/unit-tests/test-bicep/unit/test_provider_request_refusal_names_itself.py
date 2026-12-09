@@ -57,7 +57,20 @@ def test_a_long_or_non_json_refusal_is_bounded(monkeypatch, capsys):
     with pytest.raises(ValueError, match="^pipeline-provider-request-failed-400$"):
         cloud.state_request("ado", "POST", PUSHES, {"refUpdates": []}, (201,))
     [event] = events(capsys.readouterr().err)
-    assert len(event["message"]) == 300 and event["type_key"] is None
+    assert len(event["message"]) == 1500 and event["type_key"] is None
+
+
+def test_a_push_protection_refusal_keeps_the_detected_rule(monkeypatch, capsys):
+    # aif-156 2026-12-09 run 2862: ADO push protection refused the state push, and the 300-character bound cut the
+    # message after "paths: /state", before the rule that matched, so the log could not say what was detected.
+    head = ("VS403654:BypassableBlock The push was rejected because it contains one or more secrets.\r\n\r\nResolve the "
+            "following secrets before pushing again. See https://aka.ms/1esSecretScanning/PushProtectionBypassableBlock "
+            "for help.\r\n\r\n\r\nSecrets:\r\n\ncommit: " + "f" * 40 + "\r\npaths: \n/state.json(1,2): ")
+    cloud = ado_cloud(monkeypatch, 400, {"typeKey": "GitObjectRejectedException", "message": head + "SEC101/999 Rule"})
+    with pytest.raises(ValueError, match="^pipeline-provider-request-failed-400$"):
+        cloud.state_request("ado", "POST", PUSHES, {"refUpdates": []}, (201,))
+    [event] = events(capsys.readouterr().err)
+    assert event["message"].endswith("SEC101/999 Rule")
 
 
 def test_an_allowed_answer_emits_nothing(monkeypatch, capsys):

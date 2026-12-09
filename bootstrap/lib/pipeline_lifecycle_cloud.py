@@ -26,7 +26,9 @@ from pipeline_lifecycle import PipelineError, canonical, require
 # answered one GET of a worker receipt blob with TF400898 "An Internal Error Occurred" (aif-156 2026-12-09 run 2857).
 PROVIDER_READ_ATTEMPTS = 4
 PROVIDER_TRANSIENT_STATUSES = (429, 500, 502, 503, 504)
-PROVIDER_REFUSAL_MESSAGE_CHARS = 300
+# 1500, not 300: an ADO push-protection refusal names the matched rule after its commit and paths lines (aif-156
+# 2026-12-09 run 2862 logged only "paths: /state").
+PROVIDER_REFUSAL_MESSAGE_CHARS = 1500
 
 
 def _report_refusal(method, url, status, raw):
