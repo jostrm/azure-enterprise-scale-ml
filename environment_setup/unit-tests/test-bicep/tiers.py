@@ -198,6 +198,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_resumed_group_deletion.py",
         "unit/test_retained_parent_emptied_child_list.py",
         "unit/test_factory_deletion_common_stage_reads.py",
+        "unit/test_fresh_row_check_names_change.py",
         "unit/test_runner_bootstrap.py",
         "unit/test_deletion_freeze_provider_rollout.py",
         "unit/test_seed_vault_endpoint.py",
