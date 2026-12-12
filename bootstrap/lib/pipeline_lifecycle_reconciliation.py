@@ -122,6 +122,24 @@ def _never_dispatched(run, worker):
             and "remote_run" not in run and not any(key.startswith("pending_") for key in run) and worker is None)
 
 
+def _dispatch_skipped(document, run, worker):
+    """An ordered-project deletion member whose review proved every project row absent dispatches no worker.
+
+    aif-156 2026-12-11 (continuation 1a27084c, run 2873): project001's group was already gone, so the common stage ran
+    in-process with no remote_run; a runner DNS outage stopped its read-back, and recovery 2875 refused with
+    reconciliation-exact-dispatched-run-required. Without any dispatch marker or worker receipt such a member reconciles
+    like a local stage; any trace of a dispatch still needs the exact run."""
+    return (document.get("deletion", {}).get("inventory_mode") == "ordered-project-pipelines-v1"
+            and isinstance(run, dict) and worker is None and "remote_run" not in run
+            and not any(key.startswith("pending_") for key in run)
+            and fl.factory_deletion_module().skips_project_dispatch(document))
+
+
+def _dispatches(document, run, worker):
+    """A remote member that may have dispatched a worker: its exact run and worker receipt are required."""
+    return _remote(document) and not _never_dispatched(run, worker) and not _dispatch_skipped(document, run, worker)
+
+
 def _never_claimed(records, document):
     """A member with no execution claim, run receipt or worker receipt never ran: a native claim is persisted before
     any effect. aif-156 2026-12-09 (continuation 39db60f1, run 2867): the manifest expired during a 4 h 15 min approval
@@ -280,7 +298,7 @@ class RetainedClaimReconciliation:
                 require(key not in run or run[key] == expected, "reconciliation-native-run-binding-mismatch")
             selected[prefix + ".claim.json"], selected[prefix + ".json"] = claim, run
             worker = records.get(prefix + ".worker.json")
-            if _remote(document) and not _never_dispatched(run, worker):
+            if _dispatches(document, run, worker):
                 # Missing dispatch acknowledgement is NOT evidence that no worker ran.
                 # Only a blocked pre-mutation receipt is (aif-163 run 2478).
                 remote = run.get("remote_run")
@@ -351,8 +369,8 @@ class RetainedClaimReconciliation:
                     and (not _remote(document) or (child.get("worker") or {}).get("status") == "completed"
                          or child.get("worker") is None and (_never_ran(
                              proposal["active_before"], proposal["native_records"], stage["manifests"])
-                             or _never_dispatched(
-                             proposal["native_records"].get("runs/" + document["run_id"] + ".json"),
+                             or not _dispatches(
+                             document, proposal["native_records"].get("runs/" + document["run_id"] + ".json"),
                              proposal["native_records"].get("runs/" + document["run_id"] + ".worker.json")))),
                     "reconciliation-native-observations-incomplete")
             if proposal.get("completed_outcome"):
@@ -360,7 +378,10 @@ class RetainedClaimReconciliation:
                 expected = "continuation-required" if identity_only else "succeeded"
                 require(child.get("outcome", {}).get("verified") is True
                         and child["outcome"].get("status") == expected
-                        and (not _remote(document) or child["worker"].get("result") in ("success", "succeeded")),
+                        and (not _dispatches(
+                            document, proposal["native_records"].get("runs/" + document["run_id"] + ".json"),
+                            proposal["native_records"].get("runs/" + document["run_id"] + ".worker.json"))
+                             or child["worker"].get("result") in ("success", "succeeded")),
                         "reconciliation-completed-live-outcome-required")
         return copy.deepcopy(value)
 
@@ -872,7 +893,7 @@ class NativeReconciliationEvidence:
             return 200, {}, copy.deepcopy(records[path])
 
         receipts = SimpleNamespace(request=receipt_read)
-        if worker is None and _remote(document):
+        if worker is None and _dispatches(document, native, records.get(prefix + ".worker.json")):
             worker = fl.verify_worker_receipt(receipts, document)
         outcome = {"status": "succeeded", "verified": True, "effects": [], "diagnostic_drift": []}
         if document["operation"] == "delete":
@@ -996,8 +1017,8 @@ class NativeReconciliationEvidence:
             result["parent"] = parent
             never = _never_ran(proposal["active_before"], proposal["native_records"], stage["manifests"])
             native = {} if never else proposal["native_records"]["runs/" + document["run_id"] + ".json"]
-            dispatched = _remote(document) and not never and not _never_dispatched(
-                native, proposal["native_records"].get("runs/" + document["run_id"] + ".worker.json"))
+            dispatched = not never and _dispatches(
+                document, native, proposal["native_records"].get("runs/" + document["run_id"] + ".worker.json"))
             worker = self._terminal(cloud, document["route"], proposal["prior_origin"], document,
                                     native["remote_run"]) if dispatched else None
             receipts = [native, proposal["native_records"].get("runs/" + document["run_id"] + ".worker.json", {})]
