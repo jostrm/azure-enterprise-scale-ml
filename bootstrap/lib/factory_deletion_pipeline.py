@@ -1837,15 +1837,25 @@ def fresh_row_check(cloud, document, code):
         key = row["id"].lower()
         before = bodies[key]
         cloud.assert_no_active_deployments(fl.arm_scope(key))
-        fl.require(str(body.get("id", "")).lower() == key
-                   and str(body.get("type", "")).lower() == str(before.get("type", "")).lower()
-                   and body.get("location") == before.get("location")
-                   and (body.get("tags") or {}) == (before.get("tags") or {})
-                   and (body.get("properties") or {}).get("principalId")
-                   == (before.get("properties") or {}).get("principalId")
-                   and set(fl.project_resource_dependencies(body)) <= {value.lower() for value in row["depends_on"]}
-                   and fl.managed_group_cascades(body, subscription)
-                   == {value.lower() for value in row.get("managed_group_ids", [])}, code)
+        new_dependencies = sorted(set(fl.project_resource_dependencies(body))
+                                  - {value.lower() for value in row["depends_on"]})
+        changed = [fact for fact, same in (
+            ("id", str(body.get("id", "")).lower() == key),
+            ("type", str(body.get("type", "")).lower() == str(before.get("type", "")).lower()),
+            ("location", body.get("location") == before.get("location")),
+            ("tags", (body.get("tags") or {}) == (before.get("tags") or {})),
+            ("principalId", (body.get("properties") or {}).get("principalId")
+             == (before.get("properties") or {}).get("principalId")),
+            ("dependencies", not new_dependencies),
+            ("managed_groups", fl.managed_group_cascades(body, subscription)
+             == {value.lower() for value in row.get("managed_group_ids", [])}),
+        ) if not same]
+        if changed:
+            # aif-156 2026-12-12 run 2878: a bare refusal code left the changed row and fact unknown.
+            print(json.dumps({"event": "fresh-row-check-refused", "error_code": code, "resource_id": key,
+                              "changed": changed, "new_dependencies": new_dependencies}, sort_keys=True),
+                  file=fl.sys.stderr, flush=True)
+        fl.require(not changed, code)
     return check
 
 

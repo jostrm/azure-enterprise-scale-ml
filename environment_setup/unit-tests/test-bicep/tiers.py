@@ -284,6 +284,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_reconciliation_pending_synchronous_delete.py",
         "unit/test_reconciliation_never_claimed_native.py",
         "unit/test_reconciliation_projects_already_absent.py",
+        "unit/test_fresh_row_check_names_change.py",
         "unit/test_retired_project_remnants_scale_set_delete.py",
         "unit/test_role_assignment_absence_codes.py",
         "unit/test_runner_bootstrap.py",
