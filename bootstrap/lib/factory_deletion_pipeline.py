@@ -1837,7 +1837,10 @@ def fresh_row_check(cloud, document, code):
         key = row["id"].lower()
         before = bodies[key]
         cloud.assert_no_active_deployments(fl.arm_scope(key))
+        # aif-156 2026-12-12 run 2881: ordered_resources keeps in depends_on only rows the plan deletes and drops an
+        # outliving private endpoint's earlier-phase target, so a new dependency is one the reviewed body did not name.
         new_dependencies = sorted(set(fl.project_resource_dependencies(body))
+                                  - set(fl.project_resource_dependencies(before))
                                   - {value.lower() for value in row["depends_on"]})
         changed = [fact for fact, same in (
             ("id", str(body.get("id", "")).lower() == key),

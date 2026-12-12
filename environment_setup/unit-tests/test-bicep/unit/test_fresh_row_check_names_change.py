@@ -47,3 +47,19 @@ def test_an_unchanged_row_passes_silently(capsys):
     row, body = row_and_body(document)
     fl.factory_deletion_module().fresh_row_check(cloud, document, "factory-delete-resource-changed")(row, body)
     assert "fresh-row-check-refused" not in capsys.readouterr().err
+
+
+def test_a_reviewed_reference_the_plan_order_dropped_is_no_new_dependency(capsys):
+    """aif-156 (2026-12-12, run 2881): ordered_resources keeps in depends_on only rows the plan deletes and drops an
+    outliving private endpoint's link to its earlier-phase target. The endpoint's live body still named the deleted
+    container registry exactly as reviewed, yet the check compared it against the trimmed depends_on and refused."""
+    document, cloud, _ = factory_prepared()
+    row, _ = row_and_body(document)
+    target = COMMON + "/providers/Microsoft.ContainerRegistry/registries/already-deleted"
+    reviewed = document["deletion"]["bodies"][row["id"].lower()]
+    reviewed.setdefault("properties", {})["privateLinkServiceConnections"] = [
+        {"properties": {"privateLinkServiceId": target}}]
+    row["depends_on"] = [value for value in row["depends_on"] if value.lower() != target.lower()]
+    fl.factory_deletion_module().fresh_row_check(cloud, document, "factory-delete-resource-changed")(
+        row, copy.deepcopy(reviewed))
+    assert "fresh-row-check-refused" not in capsys.readouterr().err
