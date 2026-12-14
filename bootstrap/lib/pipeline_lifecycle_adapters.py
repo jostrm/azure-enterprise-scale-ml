@@ -620,7 +620,15 @@ class NativeExecutor:
                     cloud.assert_no_active_deployments(scope)
                     present_scopes.append(scope)
             cloud.assert_no_active_runs(locks.enrollment)
-            if "deployment" in document or document.get("deletion", {}).get("inventory_mode") == "ordered-project-pipelines-v1":
+            ordered = document.get("deletion", {}).get("inventory_mode") == "ordered-project-pipelines-v1"
+            if ordered:
+                # aif-156 2026-12-14 run 2884: projects already gone at review dispatch no worker, so there is no remote
+                # run to prove; the same rule as recovery decides, and every reviewed row is still proven absent below.
+                from pipeline_lifecycle_reconciliation import _dispatch_skipped
+                if _dispatch_skipped(document, receipt, None):
+                    found, _, _ = locks.request("GET", "runs/" + document["run_id"] + ".worker.json", allowed=(200, 404))
+                    ordered = found == 200  # a worker receipt is a trace of a dispatch
+            if "deployment" in document or ordered:
                 require(self.provider_result(cloud, document, receipt.get("remote_run")),
                         "provider-completion-not-verified")
                 worker = fl.verify_worker_receipt(locks, document)
