@@ -148,6 +148,7 @@ variables:
   diagnosticSettingLevel: "gold" # <optional>Diagnostics level<default>gold<keep-as-is> <otherwise> silver or bronze for less verbose (lower cost) logging.
   logAnalyticsRetentionDays: "30" # <optional>Log Analytics retention in days<default>30<keep-as-is> Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB.
   enableHubLoggingWorkspace: "false" # <optional>One Log Analytics workspace for every environment<default>false<keep-as-is> <otherwise> true: external hub (centralDnsZoneByPolicyInHub) sends Dev, Stage and Prod to la-esaf-hub-<locationSuffix> in the hub DNS subscription and resource group; own hub (enableAIFactoryHub) to the Dev common workspace; no hub: warning, no change. See bicep/modules/diagnostics/readme.md.
+  updateDiagnosticSettings: "false" # <optional>Rewrite diagnostic settings on existing resources<default>false<keep-as-is> <otherwise> true for one run rewrites ESAF's diagnostic settings, by the same names, on resources that already exist, for example after the logging workspace changed. Set it back to false afterwards.
   hubLogAnalyticsWorkspaceId: "" # <optional>Bring your own Log Analytics workspace<default>""<keep-as-is> <otherwise> full resource ID of an existing workspace, used when enableHubLoggingWorkspace is true. ESAF never changes it; grant the pipeline service principals Log Analytics Contributor on it.
   # ============================================================================
   # MANDATORY(CHANGE RARELY): AI Factory scale set.

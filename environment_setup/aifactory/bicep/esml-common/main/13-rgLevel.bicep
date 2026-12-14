@@ -869,7 +869,7 @@ module kvCmnDiagnostics '../../modules/diagnostics/keyVaultDiagnostics.bicep' = 
   name: '${kvNameCommonNoDash}-diag-${uniqueInAIFenv}'
   params: {
     keyVaultName: kvNameCommon
-    logAnalyticsWorkspaceId: logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
   }
   dependsOn: [
     kvCmn
@@ -1002,7 +1002,7 @@ module kvAdminDiagnostics '../../modules/diagnostics/keyVaultDiagnostics.bicep' 
   name: '${kvAdminNoDash}diag${uniqueInAIFenv}'
   params: {
     keyVaultName: kvNameCommonAdmin
-    logAnalyticsWorkspaceId: logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
   }
   dependsOn: [
     kvAdmin

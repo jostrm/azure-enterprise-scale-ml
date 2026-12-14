@@ -41,6 +41,7 @@ DEFAULTS = {
     "logAnalyticsRetentionDays": "30",
     "enableHubLoggingWorkspace": "false",
     "hubLogAnalyticsWorkspaceId": "",
+    "updateDiagnosticSettings": "false",
 }
 ENV_NAMES = {
     "enablePersonas": "ENABLE_PERSONAS", "aksSkuTier": "AKS_SKU_TIER",
@@ -55,6 +56,7 @@ ENV_NAMES = {
     "logAnalyticsRetentionDays": "LOG_ANALYTICS_RETENTION_DAYS",
     "enableHubLoggingWorkspace": "ENABLE_HUB_LOGGING_WORKSPACE",
     "hubLogAnalyticsWorkspaceId": "HUB_LOG_ANALYTICS_WORKSPACE_ID",
+    "updateDiagnosticSettings": "UPDATE_DIAGNOSTIC_SETTINGS",
 }
 UPLOAD_SCRIPT = GHA / "03a-GH-create-or-update-github-variables.sh"
 # Names 03a reads from .env although .env.template leaves them out on purpose: name -> reason.

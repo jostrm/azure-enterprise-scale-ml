@@ -46,6 +46,12 @@ param eventHubSkuCapacity int = 1
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'gold'
+@description('Logging: true for one run rewrites ESAF\'s diagnostic settings, by the same names, on resources that already exist, for example after enableHubLoggingWorkspace changed. Default false: a setting is created with its resource.')
+param updateDiagnosticSettings bool = false
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 // ============== PARAMETERS ==============
 @allowed(['Consumption','Standard'])
@@ -383,8 +389,8 @@ module getAppInsightsInfo '../modules/get-appinsights-info.bicep' = if(logiAppTy
 // Fetch Log analytics from Common Resource Group
 var laName = 'la-${cmnName_Static}-${locationSuffix}-${env}-${uniqueInAIFenv_Static}${commonResourceSuffix}'
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2020-08-01' existing = {
-  name: laName
-  scope: commonResourceGroupRef
+  name: laTargetSet ? laTargetParts[8] : laName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroupRef.name)
 }
 
 // Event Hub Namespace deployment using Azure verified modules (AVM)
@@ -630,7 +636,7 @@ module logicAppStandard 'br/public:avm/res/web/site:0.21.0' = if(logiAppType == 
 }
 
 // Keep diagnostics in the creation path; do not take over policy-managed settings on reused apps.
-module logicAppStandardDiagnostics '../modules/diagnostics/functionAppsDiagnostics.bicep' = if (logiAppType == 'Standard' && !logicAppsExists && enableLogicApps) {
+module logicAppStandardDiagnostics '../modules/diagnostics/functionAppsDiagnostics.bicep' = if (logiAppType == 'Standard' && (!logicAppsExists || updateDiagnosticSettings) && enableLogicApps) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('11-diagLogicApp-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {

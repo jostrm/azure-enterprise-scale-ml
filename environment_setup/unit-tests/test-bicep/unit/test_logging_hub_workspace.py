@@ -339,7 +339,6 @@ def test_project_pipelines_normalize_settings_first_and_check_the_workspace_afte
         foundation = next(step for step in found if (step.get("displayName") or step.get("name")) == "61-foundation")
         preflight = next(step for step in found
                          if (step.get("displayName") or step.get("name")) == "61-foundation-logging-preflight")
-        assert preflight.get("condition", preflight.get("if")) == foundation.get("condition", foundation.get("if"))
         deploy = foundation.get("run") or foundation["inputs"]["inlineScript"]
         check = preflight.get("run") or preflight["inputs"]["inlineScript"]
         name = re.search(r'--name "([^"]+)"', deploy)[1]
@@ -440,3 +439,145 @@ def test_workspace_properties_are_unchanged_unless_it_is_the_own_hub_workspace()
     hub = arm_value(expression, {**defaults, "resourcePermissionsOnly": True}, template, ARM)
     assert hub["features"] == {"enableLogAccessUsingOnlyResourcePermissions": True}
     assert {key: value for key, value in hub.items() if key != "features"} == plain
+
+
+# --- Phase 3: every consumer follows the target -----------------------------------------------------------
+
+GENAI = BICEP / "esml-genai-1"
+TARGET_PHASES = ["02-core-infrastructure", "03-cognitive-services", "04-databases", "05-compute-services",
+                 "06-ai-platform", "07-ml-data-platform", "09-ai-foundry-2025-v2", "09-ai-foundry-2025-v3",
+                 "09-ai-foundry-2025-v4", "10-aifactory-dashboards", "11-integration"]
+PIPELINE_PHASES = ["02-core-infrastructure", "03-cognitive-services", "04-databases", "05-compute-services",
+                   "06-ai-platform", "07-ml-data-platform", "09-ai-foundry-2025-v4", "10-aifactory-dashboards",
+                   "11-integration"]
+UPDATE_PHASES = ["02-core-infrastructure", "03-cognitive-services", "04-databases", "05-compute-services",
+                 "07-ml-data-platform", "09-ai-foundry-2025-v3", "09-ai-foundry-2025-v4", "11-integration"]
+TARGET_VARS = ("param logAnalyticsWorkspaceId string = ''\n"
+               "var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')\n"
+               "var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')\n")
+EXISTING_WORKSPACE = re.compile(
+    r"resource \w+ 'Microsoft\.OperationalInsights/workspaces@[^']+' existing = \{\n\s*name: ([^\n]+)\n\s*scope: ?([^\n]+)")
+
+
+def text(path: Path) -> str:
+    return path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("name", TARGET_PHASES + ["../esml-project/22-main"])
+def test_every_phase_looks_up_the_resolved_workspace_or_its_common_workspace(name):
+    source = text(GENAI / f"{name}.bicep")
+    assert TARGET_VARS in source
+    for workspace, scope in EXISTING_WORKSPACE.findall(source):
+        assert workspace.startswith("laTargetSet ? laTargetParts[8] : "), workspace
+        assert scope.startswith("resourceGroup(laTargetSet ? laTargetParts[2] : "), scope
+        assert ", laTargetSet ? laTargetParts[4] : " in scope, scope
+
+
+@pytest.mark.parametrize("relative", ["applicationInsightsRGmode", "containerappsEnv", "csOpenAI",
+                                      "machineLearningAIHub"])
+def test_modules_prefer_the_workspace_id_over_name_and_group(relative):
+    source = text(BICEP / f"modules/{relative}.bicep")
+    assert "param logAnalyticsWorkspaceResourceId string = ''\n" in source
+    lookups = EXISTING_WORKSPACE.findall(source)
+    assert lookups
+    for workspace, scope in lookups:
+        assert workspace.startswith("laTargetSet ? laTargetParts[8] : ")
+        assert scope.startswith("resourceGroup(laTargetSet ? laTargetParts[2] : subscription().subscriptionId, ")
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("", None), ("$(logAnalyticsWorkspaceId)", None), (BYO, (HUB, "rg-lz-logs", "la-lz"))])
+def test_a_phase_uses_only_a_real_workspace_id(value, expected):
+    template = compile_bicep(GENAI / "09-ai-foundry-2025-v4.bicep")
+    parameters = {"logAnalyticsWorkspaceId": value}
+    assert arm_value("[variables('laTargetSet')]", parameters, template, ARM) is (expected is not None)
+    if expected:
+        parts = arm_value("[variables('laTargetParts')]", parameters, template, ARM)
+        assert (parts[2], parts[4], parts[8]) == expected
+
+
+def test_services_use_the_resolved_workspace_from_their_context():
+    for name in ("aiSearchDeployment", "postgresqlDeployment", "containerAppsDeployment"):
+        source = text(BICEP / f"modules/services/{name}.bicep")
+        assert "var laTargetId = startsWith(context.names.logAnalyticsWorkspaceId, '/subscriptions/') ? " in source
+        assert "logAnalyticsWorkspaceId: resourceId(" not in source, name
+    context = text(BICEP / "modules/common/CmnServiceDeploymentContext.bicep")
+    assert "    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId\n" in context
+    for name in ("03b-ai-search", "04b-postgresql", "05b-container-apps"):
+        assert "    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId\n" in text(GENAI / f"{name}.bicep"), name
+    for name in ("03-cognitive-services", "04-databases", "05-compute-services"):
+        source = text(GENAI / f"{name}.bicep")
+        assert "        laWorkspaceName: laWorkspaceName\n        logAnalyticsWorkspaceId: logAnalyticsWorkspaceId\n" \
+            in source, name
+
+
+DIAGNOSTIC_MODULE = re.compile(r"^module \w+ '[^']*diagnostics/[^']*' = if ?\((.*)\) ?\{$", re.M)
+
+
+@pytest.mark.parametrize("name", UPDATE_PHASES)
+def test_update_diagnostic_settings_reaches_every_diagnostic_of_an_existing_resource(name):
+    source = text(GENAI / f"{name}.bicep")
+    assert "\nparam updateDiagnosticSettings bool = false\n" in source
+    guards = DIAGNOSTIC_MODULE.findall(source)
+    assert guards
+    for condition in guards:
+        for exists in re.findall(r"!(\w+Exists)\b", condition):
+            assert f"(!{exists} || updateDiagnosticSettings)" in condition or \
+                "|| updateDiagnosticSettings)" in condition, condition
+        if "updateAIFoundry" in condition:
+            assert "|| updateAIFoundry || updateDiagnosticSettings)" in condition
+
+
+@pytest.mark.parametrize("path,expected", [(ADO_SERVICES, "$({})"), (GHA_PHASE, "${{{{ env.{} }}}}")])
+def test_both_providers_hand_the_workspace_and_the_update_switch_to_every_phase(path, expected):
+    found = {}
+    for item in deployments(load_pipeline(path)):
+        found.setdefault(item.module.removesuffix(".bicep"), []).append(item)
+    for name in PIPELINE_PHASES:
+        assert found.get(name), name
+        for item in found[name]:
+            assert item.parameters["logAnalyticsWorkspaceId"] == expected.format("logAnalyticsWorkspaceId"), item.name
+            if name in UPDATE_PHASES:
+                assert item.parameters["updateDiagnosticSettings"] == expected.format("updateDiagnosticSettings"), \
+                    item.name
+
+
+def test_workspace_step_runs_in_every_deploying_phase(tmp_path):
+    steps = load_pipeline(ADO_SERVICES)["steps"]
+    ado = next(step for step in steps if step.get("displayName") == "61-foundation-logging-preflight")
+    assert ado["condition"] == "and(ne(variables['deleteAllServicesForProject'], 'true'), succeeded())"
+    gha = next(step for step in load_pipeline(GHA_PHASE)["jobs"]["deploy-project"]["steps"]
+               if step.get("name") == "61-foundation-logging-preflight")
+    assert gha["if"] == "env.deleteAllServicesForProject != 'true'"
+    assert load_pipeline(GHA_PHASE)["jobs"]["deploy-project"]["env"]["updateDiagnosticSettings"] == \
+        "${{ vars.UPDATE_DIAGNOSTIC_SETTINGS || 'false' }}"
+
+
+def test_preflight_publishes_the_workspace_for_the_phases_that_follow(tmp_path, capsys):
+    module = preflight()
+    target = resolve(hub="external")
+    github_env = tmp_path / "github_env"
+    environ = {"enableHubLoggingWorkspace": "true", "GITHUB_ENV": str(github_env)}
+    assert module.check(STAGE, "61-foundation", "github", environ, FakeAz(target)) == 0
+    assert github_env.read_text() == f"logAnalyticsWorkspaceId={target['id']}\n"
+    assert module.check(STAGE, "61-foundation", "azure-devops", {"enableHubLoggingWorkspace": "false"}, FakeAz()) == 0
+    assert "##vso[task.setvariable variable=logAnalyticsWorkspaceId]\n" in capsys.readouterr().out
+    # A missing workspace publishes nothing: the run stops.
+    github_env.write_text("")
+    assert module.check(STAGE, "61-foundation", "github", environ, FakeAz(target, exists=False)) == 1
+    assert github_env.read_text() == ""
+
+
+def test_common_key_vault_settings_follow_the_target_only_with_hub_logging():
+    source = text(RG_LEVEL)
+    expected = ("    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : "
+                "logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId\n")
+    assert source.count(expected) == 2
+
+
+def test_dashboards_keep_an_explicit_workspace_override():
+    source = text(GENAI / "10-aifactory-dashboards.bicep")
+    assert ("myProjectLogAnalyticsResourceId: !empty(myProjectLogAnalyticsResourceId) ? myProjectLogAnalyticsResourceId"
+            " : (laTargetSet ? logAnalyticsWorkspaceId : '')") in source
+    # The agent monitoring workbook reads the workspace the operator names (test_agent_monitoring_workbook.py).
+    assert "workspaceResourceId: agentMonitoringWorkspaceResourceId\n" in source

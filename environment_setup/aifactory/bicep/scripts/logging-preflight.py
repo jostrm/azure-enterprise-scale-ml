@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Stop a project deployment whose Log Analytics workspace does not exist.
+"""Hand the Log Analytics workspace that 01-foundation resolved to every later phase.
 
-Runs after 61-foundation. Reads the workspace that 01-foundation resolved (output
-logAnalyticsTarget, see modules/common/logging.bicep) and checks that it exists before
-any service points its diagnostic settings, Application Insights or Container Apps at it.
-
-Only with enableHubLoggingWorkspace true: otherwise the target is the common workspace of
-this environment, which the common pipeline has always created.
+Runs after 61-foundation, in every phase that deploys. With enableHubLoggingWorkspace true it reads
+output logAnalyticsTarget of the foundation deployment (modules/common/logging.bicep), stops when the
+workspace does not exist, and publishes its ID as logAnalyticsWorkspaceId for the phases that follow.
+With hub logging off it publishes an empty logAnalyticsWorkspaceId and calls nothing: each phase then
+uses the common workspace of its environment, exactly as before.
 
 Usage:
   logging-preflight.py --subscription <id> --deployment-name <61-foundation deployment> \
@@ -21,6 +20,7 @@ import subprocess
 import sys
 from typing import Callable, Sequence
 
+OUTPUT = "logAnalyticsWorkspaceId"
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
 MISSING = {
@@ -57,10 +57,20 @@ def _say(kind: str, message: str, fmt: str) -> None:
         print(f"::{kind}::{message}")
 
 
+def publish(value: str, fmt: str, environ: dict[str, str]) -> None:
+    """logAnalyticsWorkspaceId for the steps that follow."""
+    if fmt == "azure-devops":
+        print(f"##vso[task.setvariable variable={OUTPUT}]{value}")
+    elif environ.get("GITHUB_ENV"):
+        with open(environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(f"{OUTPUT}={value}\n")
+
+
 def check(subscription: str, deployment_name: str, fmt: str, environ: dict[str, str],
           run: Runner = _run) -> int:
     if not _enabled(environ.get("enableHubLoggingWorkspace")):
         print("enableHubLoggingWorkspace is false: logs go to the common workspace of this environment.")
+        publish("", fmt, environ)
         return 0
 
     shown = run(["az", "deployment", "sub", "show", "--subscription", subscription,
@@ -81,6 +91,7 @@ def check(subscription: str, deployment_name: str, fmt: str, environ: dict[str, 
         reason = MISSING.get(target.get("mode", ""), MISSING["environment"])
         _say("error", f"Log Analytics workspace {target['id']} was not found. {reason}", fmt)
         return 1
+    publish(target["id"], fmt, environ)
     return 0
 
 

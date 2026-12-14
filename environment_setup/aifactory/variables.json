@@ -107,6 +107,7 @@
     "logAnalyticsRetentionDays": "30",
     "enableHubLoggingWorkspace": "false",
     "hubLogAnalyticsWorkspaceId": "",
+    "updateDiagnosticSettings": "false",
     "admin_aifactorySuffixRG": "-001",
     "dev_sub_id": "<todo>_SubID",
     "test_sub_id": "<todo>_SubID",

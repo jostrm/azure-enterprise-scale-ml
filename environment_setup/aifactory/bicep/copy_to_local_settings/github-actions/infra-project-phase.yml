@@ -248,6 +248,7 @@ jobs:
       hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
       enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
       dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
+      updateDiagnosticSettings: "${{ vars.UPDATE_DIAGNOSTIC_SETTINGS || 'false' }}"
       own_hub_vnet_id: "${{ vars.OWN_HUB_VNET_ID || '' }}"
       own_hub_private_dns_resource_group_id: "${{ vars.OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID || '' }}"
       commonResourceGroup_param: ${{ vars.COMMON_RESOURCE_GROUP_PARAM || '' }}
@@ -2112,8 +2113,9 @@ jobs:
               --parameters diagnosticSettingLevel="${{ env.diagnosticSettingLevel }}"
 
       - name: 61-foundation-logging-preflight
-        # Hub logging: stop before any service points at a Log Analytics workspace that does not exist.
-        if: inputs.phase == 'infra' && (env.deleteAllServicesForProject != 'true')
+        # The Log Analytics workspace 01-foundation resolved: checked to exist (hub logging), then handed to every
+        # later phase as logAnalyticsWorkspaceId. Empty with hub logging off: each phase keeps its common workspace.
+        if: env.deleteAllServicesForProject != 'true'
         shell: bash
         run: |
             python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-preflight.py" \
@@ -2194,6 +2196,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/02-core-infrastructure.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters adminPassword="$ADMIN_PASSWORD" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
@@ -2269,6 +2273,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/03-cognitive-services.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
@@ -2428,6 +2434,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/04-databases.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
@@ -2558,6 +2566,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/05-compute-services.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters aksSkuTier="${{ env.aksSkuTier }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
@@ -2686,6 +2696,7 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/06-ai-platform.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
@@ -2784,6 +2795,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/07-ml-data-platform.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters aksSkuTier="${{ env.aksSkuTier }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
@@ -2916,6 +2929,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/11-integration.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
@@ -3625,6 +3640,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/09-ai-foundry-2025-v4.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
@@ -3930,6 +3947,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/09-ai-foundry-2025-v4.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
@@ -4510,6 +4529,7 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/10-aifactory-dashboards.bicep" \
+              --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
               --parameters location="${{ env.admin_location }}" \

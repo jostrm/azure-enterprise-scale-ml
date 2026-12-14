@@ -34,6 +34,8 @@ param projectSuffix string = '-rg'
 param commonResourceName string = 'esml-common'
 param subscriptionIdDevTestProd string = subscription().subscriptionId
 param deploymentPrefix string
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
 
 var projectName = 'prj${projectNumber}'
 var commonResourceGroup = !empty(commonResourceGroup_param) ? commonResourceGroup_param : '${commonRGNamePrefix}${commonResourceName}-${locationSuffix}-${env}${aifactorySuffixRG}'
@@ -104,6 +106,7 @@ output context object = {
     aiServicesName: namingConvention.outputs.aiServicesName
     keyvaultName: namingConvention.outputs.keyvaultName
     laWorkspaceName: namingConvention.outputs.laWorkspaceName
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     postgreSQLName: namingConvention.outputs.postgreSQLName
     redisManagedName: namingConvention.outputs.redisManagedName
     containerAppsEnvName: namingConvention.outputs.containerAppsEnvName

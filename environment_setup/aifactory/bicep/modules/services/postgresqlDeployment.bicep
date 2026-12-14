@@ -3,6 +3,10 @@ targetScope = 'subscription'
 @description('Expiry of every secret and key this deployment creates, in Unix epoch seconds. Default: one year after the deployment runs (modules/common/keyVaultDefaults.json secretExpiresAfter).')
 param keyVaultSecretExpiry int = dateTimeToEpoch(dateTimeAdd(utcNow(), 'P1Y'))
 param context object
+
+// Log Analytics workspace (modules/common/logging.bicep): the ID resolved by 01-foundation when the phase got one,
+// else the common workspace of this environment, as before.
+var laTargetId = startsWith(context.names.logAnalyticsWorkspaceId, '/subscriptions/') ? context.names.logAnalyticsWorkspaceId : resourceId(context.subscriptionId, context.commonResourceGroup, 'Microsoft.OperationalInsights/workspaces', context.names.laWorkspaceName)
 param deploymentSuffix string
 param location string
 param tagsProject object = {}
@@ -89,7 +93,7 @@ module diagnostics '../diagnostics/postgresqlDiagnostics.bicep' = {
   scope: resourceGroup(context.subscriptionId, context.targetResourceGroup)
   params: {
     postgresqlServerName: context.names.postgreSQLName
-    logAnalyticsWorkspaceId: resourceId(context.subscriptionId, context.commonResourceGroup, 'Microsoft.OperationalInsights/workspaces', context.names.laWorkspaceName)
+    logAnalyticsWorkspaceId: laTargetId
     diagnosticSettingLevel: diagnosticSettingLevel
   }
   dependsOn: [

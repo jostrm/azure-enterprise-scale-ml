@@ -397,18 +397,18 @@ python -m unittest discover -s environment_setup/unit-tests/test-bicep/unit -p t
 
 | Source | Unique public keys |
 |---|---:|
-| `yaml` | 424 |
-| `env` | 417 |
+| `yaml` | 425 |
+| `env` | 418 |
 | `bootstrap` | 93 |
 | `helper` | 17 |
 | `state` | 47 |
-| `json.dev` | 432 |
+| `json.dev` | 433 |
 
 Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).
 
-- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 165, 443; one reference row.
-- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 166, 444; one reference row.
-- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 445, 469; one reference row.
+- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 166, 444; one reference row.
+- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 167, 445; one reference row.
+- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 446, 470; one reference row.
 
 ## YAML and variables.json reference
 
@@ -520,6 +520,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:serviceSettingDeployProjectVM --><!-- parameter json.dev:serviceSettingDeployProjectVM -->`serviceSettingDeployProjectVM` | `SERVICE_SETTING_DEPLOY_PROJECT_VM` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy VM in project resource group otherwise: true, deploy a jumpbox VM for use with Azure Bastion. |
 | <!-- parameter yaml:updateAIFoundry --><!-- parameter json.dev:updateAIFoundry -->`updateAIFoundry` | `UPDATE_AI_FOUNDRY` | O | Y: `"false"`<br>J.dev: `"false"` | Update AI Foundry properties otherwise: true, re-run to update AI Foundry properties and RBAC. |
 | <!-- parameter yaml:updateCommonACR --><!-- parameter json.dev:updateCommonACR -->`updateCommonACR` | `UPDATE_COMMON_ACR` | O | Y: `"true"`<br>J.dev: `"true"` | Redeploy shared ACR settings and private endpoint otherwise: false reuses the existing registry without rewriting it; project access assignments remain enabled. |
+| <!-- parameter yaml:updateDiagnosticSettings --><!-- parameter json.dev:updateDiagnosticSettings -->`updateDiagnosticSettings` | `UPDATE_DIAGNOSTIC_SETTINGS` | O | Y: `"false"`<br>J.dev: `"false"` | Rewrite diagnostic settings on existing resources otherwise: true for one run rewrites ESAF's diagnostic settings, by the same names, on resources that already exist, for example after the logging workspace changed. Set it back to false afterwards. |
 
 ### Factory, project, naming and orchestration
 
@@ -1102,6 +1103,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:SERVICE_SETTING_DEPLOY_PROJECT_VM -->`SERVICE_SETTING_DEPLOY_PROJECT_VM` | `serviceSettingDeployProjectVM` | O | `"false"` | Deploy VM in project resource group otherwise: true, deploy a jumpbox VM for use with Azure Bastion. |
 | <!-- parameter env:UPDATE_AI_FOUNDRY -->`UPDATE_AI_FOUNDRY` | `updateAIFoundry` | O | `"false"` | Update AI Foundry properties otherwise: true, update existing Foundry properties and RBAC. |
 | <!-- parameter env:UPDATE_COMMON_ACR -->`UPDATE_COMMON_ACR` | `updateCommonACR` | O | `"true"` | Redeploy shared ACR settings and private endpoint otherwise: false reuses the existing registry without rewriting it; project access assignments remain enabled. |
+| <!-- parameter env:UPDATE_DIAGNOSTIC_SETTINGS -->`UPDATE_DIAGNOSTIC_SETTINGS` | `updateDiagnosticSettings` | O | `"false"` | Rewrite diagnostic settings on existing resources otherwise: true for one run rewrites ESAF's diagnostic settings, by the same names, on resources that already exist, for example after the logging workspace changed. Set it back to false afterwards. |
 
 ### GHA: Networking, DNS and existing resources
 
