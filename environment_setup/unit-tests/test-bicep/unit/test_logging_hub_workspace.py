@@ -4,6 +4,7 @@ Target behavior: environment_setup/aifactory/bicep/modules/diagnostics/readme.md
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import re
 import sys
@@ -11,13 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from domain.pipeline_contracts import ADO_COMMON, GHA_COMMON, deployments, load_pipeline
+from base.arm_expressions import arm_value, compile_bicep
+from domain.pipeline_contracts import ADO_COMMON, ADO_SERVICES, GHA_COMMON, GHA_PHASE, deployments, load_pipeline
 
 
 ROOT = Path(__file__).resolve().parents[4]
 BICEP = ROOT / "environment_setup/aifactory/bicep"
 RG_LEVEL = BICEP / "esml-common/main/13-rgLevel.bicep"
 CLS = BICEP / "copy_to_local_settings"
+LOGGING = BICEP / "modules/common/logging.bicep"
+NAMING = BICEP / "modules/common/CmnAIfactoryNaming.bicep"
 SETTINGS_SCRIPT = BICEP / "scripts/logging-settings.py"
 ADO_LOGGING_STEPS = CLS / "azure-devops/esml-yaml-pipelines/variables/logging-settings-steps.yaml"
 
@@ -101,3 +105,338 @@ def test_settings_script_writes_normalized_values_for_later_steps(capsys, monkey
     monkeypatch.setattr(module.os, "environ", {"logAnalyticsRetentionDays": "5"})
     assert module.main(["--format", "azure-devops"]) == 1
     assert "##vso[task.logissue type=error]logAnalyticsRetentionDays" in capsys.readouterr().out
+
+
+# --- Phase 2: one resolver --------------------------------------------------------------------------------
+
+DEV, STAGE, HUB = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", \
+    "33333333-3333-3333-3333-333333333333"
+BYO = f"/subscriptions/{HUB}/resourceGroups/rg-lz-logs/providers/Microsoft.OperationalInsights/workspaces/la-lz"
+ARM = {
+    # Stand-ins with ARM's shape: deterministic, 13 lowercase characters; equal input, equal output.
+    "uniqueString": lambda *parts: hashlib.sha256("|".join(parts).encode()).hexdigest()[:13],
+    "startsWith": lambda text, prefix: text.lower().startswith(prefix.lower()),
+    "subscriptionResourceId": lambda sub, kind, name: f"/subscriptions/{sub}/resourceGroups/{name}",
+}
+
+
+def unique(subscription, group):
+    return ARM["uniqueString"](f"/subscriptions/{subscription}/resourceGroups/{group}")[:5]
+
+
+def call(name, *args):
+    template = compile_bicep(LOGGING)
+    member = next(group for group in template["functions"] if group["namespace"] == "__bicep")["members"][name]
+    values = {item["name"]: value for item, value in zip(member["parameters"], args, strict=True)}
+    return arm_value(member["output"]["value"], values, template, ARM)
+
+
+def resolver_args(env="test", subscription=STAGE, hub="standalone", on=True, byo="", **overrides):
+    group = f"mrvel-esml-common-weu-{env}-001"
+    return {
+        "enableHubLoggingWorkspace": on, "hubLogAnalyticsWorkspaceId": byo,
+        "centralDnsZoneByPolicyInHub": hub in ("external", "both"),
+        "enableAIFactoryHub": hub in ("own", "both"), "accessHubMode": "", "setupHubAccess": False,
+        "privDnsSubscription": HUB, "privDnsResourceGroup": "rg-<network_env>connectivity",
+        "networkEnv": "tst2-", "subscriptionId": subscription, "commonResourceGroupName": group,
+        "devSubscriptionId": DEV, "devCommonResourceGroupName": "mrvel-esml-common-weu-dev-001",
+        "env": env, "locationSuffix": "weu", "commonResourceSuffix": "-001", "cmnName": "cmn", **overrides}
+
+
+def resolve(*args, **kwargs):
+    return call("resolveLogAnalyticsTarget", resolver_args(*args, **kwargs))
+
+
+def environment_workspace(env="test", subscription=STAGE):
+    group = f"mrvel-esml-common-weu-{env}-001"
+    name = f"la-cmn-weu-{env}-{unique(subscription, group)}-001"
+    return {"mode": "environment", "subscriptionId": subscription, "resourceGroup": group, "name": name,
+            "id": f"/subscriptions/{subscription}/resourceGroups/{group}/providers/"
+                  f"Microsoft.OperationalInsights/workspaces/{name}", "createdByEsaf": True}
+
+
+@pytest.mark.parametrize("hub", ["standalone", "external", "own", "both"])
+@pytest.mark.parametrize("byo", ["", BYO])
+def test_hub_logging_off_keeps_the_common_workspace_of_each_environment(hub, byo):
+    assert resolve(hub=hub, on=False, byo=byo) == {**environment_workspace(), "warning": ""}
+
+
+@pytest.mark.parametrize("hub", ["standalone", "external", "own", "both"])
+def test_a_workspace_id_wins_and_is_never_marked_as_esaf_owned(hub):
+    assert resolve(hub=hub, byo=BYO) == {
+        "mode": "byo", "subscriptionId": HUB, "resourceGroup": "rg-lz-logs", "name": "la-lz", "id": BYO,
+        "createdByEsaf": False, "warning": ""}
+
+
+@pytest.mark.parametrize("hub", ["external", "both"])
+def test_external_hub_wins_and_every_environment_shares_one_hub_workspace(hub):
+    expected = {"mode": "externalHub", "subscriptionId": HUB, "resourceGroup": "rg-tst2-connectivity",
+                "name": "la-esaf-hub-weu", "createdByEsaf": True, "warning": "",
+                "id": f"/subscriptions/{HUB}/resourceGroups/rg-tst2-connectivity/providers/"
+                      "Microsoft.OperationalInsights/workspaces/la-esaf-hub-weu"}
+    assert resolve(hub=hub) == expected
+    assert resolve(env="prod", subscription=DEV, hub=hub) == expected
+
+
+def test_own_hub_sends_stage_and_prod_to_the_dev_common_workspace():
+    dev = environment_workspace("dev", DEV)
+    expected = {**dev, "mode": "ownHub", "warning": ""}
+    assert resolve(env="dev", subscription=DEV, hub="own") == expected
+    assert resolve(env="test", subscription=STAGE, hub="own") == expected
+    assert resolve(env="prod", subscription=STAGE, hub="own") == expected
+    # The wizard's integrated access hub is the own hub too.
+    assert resolve(hub="standalone", accessHubMode="Integrated", setupHubAccess=True) == expected
+    assert resolve(hub="standalone", accessHubMode="integrated", setupHubAccess=False)["mode"] == "environment"
+
+
+@pytest.mark.parametrize("dev_subscription", ["", "<todo>_SubID", "$(dev_sub_id)"])
+def test_own_hub_without_a_dev_subscription_uses_this_subscription(dev_subscription):
+    target = resolve(env="test", subscription=STAGE, hub="own", devSubscriptionId=dev_subscription)
+    assert target["subscriptionId"] == STAGE
+    assert target["name"] == f"la-cmn-weu-dev-{unique(STAGE, 'mrvel-esml-common-weu-dev-001')}-001"
+
+
+def test_standalone_keeps_the_environment_workspace_and_says_why():
+    target = resolve(hub="standalone")
+    assert {key: value for key, value in target.items() if key != "warning"} == environment_workspace()
+    assert "no hub" in target["warning"]
+
+
+def test_external_hub_without_hub_parameters_keeps_the_environment_workspace_and_says_why():
+    target = resolve(hub="external", privDnsResourceGroup="<todo>_ResourceGroup_name")
+    assert target["mode"] == "environment" and "privDnsSubscription_param" in target["warning"]
+
+
+def test_environment_mode_names_the_workspace_exactly_as_the_naming_module():
+    template = compile_bicep(NAMING)
+    parameters = {"subscriptionIdDevTestProd": STAGE, "commonResourceGroupName": "mrvel-esml-common-weu-test-001",
+                  "locationSuffix": "weu", "env": "test", "commonResourceSuffix": "-001"}
+    naming = arm_value(template["variables"]["laWorkspaceName"], parameters, template, ARM)
+    assert naming == environment_workspace()["name"] == resolve(on=False)["name"]
+
+
+def test_common_resource_group_name_matches_the_phases():
+    assert call("commonResourceGroupName", "", "mrvel-", "esml-common", "weu", "dev", "-001") == \
+        "mrvel-esml-common-weu-dev-001"
+    assert call("commonResourceGroupName", "my-common-rg", "mrvel-", "esml-common", "weu", "dev", "-001") == \
+        "my-common-rg"
+
+
+# --- Phase 2: the resolver in the pipelines ---------------------------------------------------------------
+
+FOUNDATION = BICEP / "esml-genai-1/01-foundation.bicep"
+PREFLIGHT_SCRIPT = BICEP / "scripts/logging-preflight.py"
+HUB_PARAMETERS = {"enableHubLoggingWorkspace", "hubLogAnalyticsWorkspaceId", "enableAIFactoryHub"}
+
+
+def resolver_input(source: str) -> dict[str, str]:
+    """The object literal each template hands to the resolver: key -> expression."""
+    match = re.search(r"\nvar logAnalyticsInput = \{\n(.*?)\n\}", source, re.S) or \
+        re.search(r"\n    input: \{\n(.*?)\n    \}", source, re.S)
+    assert match
+    return dict(line.strip().split(": ", 1) for line in match[1].splitlines())
+
+
+def compiled_resources(template):
+    resources = template["resources"]
+    return list(resources.values()) if isinstance(resources, dict) else resources
+
+
+def test_common_and_project_templates_resolve_the_workspace_from_the_same_inputs():
+    common = resolver_input(RG_LEVEL.read_text(encoding="utf-8"))
+    project = resolver_input(FOUNDATION.read_text(encoding="utf-8"))
+    fields = re.search(r"type logAnalyticsTargetInput = \{(.*?)\n\}", LOGGING.read_text(encoding="utf-8"), re.S)[1]
+    assert set(common) == set(project) == set(re.findall(r"^\s+(\w+): \w+$", fields, re.M))
+    # Only the local name of the same value differs; devCommonResourceGroupName is checked by evaluation below.
+    renamed = {"commonResourceGroupName": ("commonResourceGroupName", "commonResourceGroup"),
+               "cmnName": ("cmnName", "'cmn'")}
+    for key in set(common) - {"devCommonResourceGroupName"}:
+        assert (common[key], project[key]) == renamed.get(key, (common[key], common[key])), key
+    assert project["devCommonResourceGroupName"].startswith("commonResourceGroupNameFor(commonResourceGroup_param, ")
+
+
+@pytest.mark.parametrize("given", ["", "my-common-rg"])
+def test_common_template_names_the_dev_common_group_like_the_resolver(given):
+    template = compile_bicep(RG_LEVEL)
+    module = next(item for item in compiled_resources(template)
+                  if "LogAnTarget4" in item.get("name", ""))
+    expression = module["properties"]["parameters"]["input"]["value"]["devCommonResourceGroupName"]
+    parameters = {"commonResourceGroup_param": given, "commonRGNamePrefix": "mrvel-",
+                  "commonResourceName": "esml-common", "locationSuffix": "weu", "aifactorySuffixRG": "-001"}
+    assert arm_value(expression, parameters, template, ARM) == \
+        call("commonResourceGroupName", given, "mrvel-", "esml-common", "weu", "dev", "-001")
+
+
+OWN_HUB_CASES = [
+    dict(on=on, byo=byo, central=central, own=own, mode=mode, setup=setup, env=env)
+    for on in (False, True) for byo in ("", " ", BYO) for central in (False, True) for own in (False, True)
+    for mode, setup in (("", False), ("Integrated", True), ("integrated", False)) for env in ("dev", "test")
+]
+
+
+def test_common_template_own_hub_flag_agrees_with_the_resolver():
+    template = compile_bicep(RG_LEVEL)
+    expression = template["variables"]["ownHubLoggingWorkspace"]
+    for case in OWN_HUB_CASES:
+        parameters = {"enableHubLoggingWorkspace": case["on"], "hubLogAnalyticsWorkspaceId": case["byo"],
+                      "centralDnsZoneByPolicyInHub": case["central"], "enableAIFactoryHub": case["own"],
+                      "access_hub_mode": case["mode"], "setup_hub_access": case["setup"], "env": case["env"]}
+        hub = {(False, False): "standalone", (True, False): "external", (False, True): "own",
+               (True, True): "both"}[(case["central"], case["own"])]
+        target = resolve(env=case["env"], hub=hub, on=case["on"], byo=case["byo"],
+                         accessHubMode=case["mode"], setupHubAccess=case["setup"])
+        expected = target["mode"] == "ownHub" and case["env"] == "dev"
+        assert arm_value(expression, parameters, template, ARM) is expected, case
+
+
+def test_foundation_hands_the_target_to_the_naming_module_and_to_the_pipeline():
+    source = FOUNDATION.read_text(encoding="utf-8")
+    _, body = module_body(source, "namingConvention")
+    assert re.search(r"^\s+logAnalyticsInput: logAnalyticsInput$", body, re.M)
+    assert "\nvar logAnalyticsTarget = resolveLogAnalyticsTarget(logAnalyticsInput)\n" in source
+    assert "\noutput logAnalyticsTarget object = logAnalyticsTarget\n" in source
+
+
+@pytest.mark.parametrize("path,module,expected", [
+    (ADO_COMMON, "13-rgLevel.bicep", "$({})"), (GHA_COMMON, "13-rgLevel.bicep", "${{{{ env.{} }}}}"),
+    (ADO_SERVICES, "01-foundation.bicep", "$({})"), (GHA_PHASE, "01-foundation.bicep", "${{{{ env.{} }}}}"),
+])
+def test_both_providers_pass_the_hub_settings_wherever_the_workspace_is_resolved(path, module, expected):
+    found = [item for item in deployments(load_pipeline(path)) if item.module == module]
+    assert found
+    for item in found:
+        for name in HUB_PARAMETERS:
+            assert item.parameters[name] == expected.format(name), (item.name, name)
+        assert item.parameters["devSubscriptionId"] == expected.format("dev_sub_id"), item.name
+
+
+def test_github_jobs_default_the_hub_settings_from_repository_variables():
+    expected = {
+        "enableHubLoggingWorkspace": "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}",
+        "hubLogAnalyticsWorkspaceId": "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}",
+        "enableAIFactoryHub": "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}",
+        "dev_sub_id": "${{ vars.DEV_SUBSCRIPTION_ID || '' }}",
+    }
+    jobs = {**{f"common/{job}": env for job, env in gha_jobs_env(GHA_COMMON).items() if job.startswith("common-")},
+            **{f"phase/{job}": env for job, env in gha_jobs_env(GHA_PHASE).items()}}
+    assert len(jobs) == 4
+    for job, env in jobs.items():
+        assert {name: env.get(name) for name in expected} == expected, job
+
+
+def test_project_pipelines_normalize_settings_first_and_check_the_workspace_after_foundation():
+    steps = load_pipeline(ADO_SERVICES)["steps"]
+    labels = [step.get("displayName") or step.get("template") for step in steps]
+    assert labels.index("00_apply_json_config_override") < labels.index("../../variables/logging-settings-steps.yaml")
+    assert labels.index("../../variables/logging-settings-steps.yaml") < labels.index("61-foundation")
+    assert labels.index("61-foundation-logging-preflight") == labels.index("61-foundation") + 1
+    gha = load_pipeline(GHA_PHASE)["jobs"]["deploy-project"]["steps"]
+    names = [step.get("name") for step in gha]
+    assert names.index("00_Apply_JSON_Config_Override") < names.index("00_Logging_Settings") \
+        < names.index("00_Initialize_Derived_Variables")
+    assert names.index("61-foundation-logging-preflight") == names.index("61-foundation") + 1
+    for found, provider in ((steps, "azure-devops"), (gha, "github")):
+        foundation = next(step for step in found if (step.get("displayName") or step.get("name")) == "61-foundation")
+        preflight = next(step for step in found
+                         if (step.get("displayName") or step.get("name")) == "61-foundation-logging-preflight")
+        assert preflight.get("condition", preflight.get("if")) == foundation.get("condition", foundation.get("if"))
+        deploy = foundation.get("run") or foundation["inputs"]["inlineScript"]
+        check = preflight.get("run") or preflight["inputs"]["inlineScript"]
+        name = re.search(r'--name "([^"]+)"', deploy)[1]
+        assert f'--deployment-name "{name}"' in check and f"--format {provider}" in check
+
+
+def preflight():
+    spec = importlib.util.spec_from_file_location("_logging_preflight", PREFLIGHT_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class FakeAz:
+    def __init__(self, target=None, exists=True, show_fails=False):
+        self.target, self.exists, self.show_fails, self.calls = target, exists, show_fails, []
+
+    def __call__(self, command):
+        import json
+        import subprocess
+        self.calls.append(list(command))
+        if command[:3] == ["az", "deployment", "sub"]:
+            if self.show_fails:
+                return subprocess.CompletedProcess(command, 3, "", "DeploymentNotFound")
+            return subprocess.CompletedProcess(command, 0, json.dumps(self.target), "")
+        found = self.exists and command[command.index("--ids") + 1] == self.target["id"]
+        return subprocess.CompletedProcess(command, 0 if found else 3, self.target["id"] if found else "",
+                                           "" if found else "ResourceNotFound")
+
+
+def test_preflight_does_nothing_without_hub_logging():
+    az = FakeAz()
+    for value in ("", "false", "$(enableHubLoggingWorkspace)"):
+        assert preflight().check(DEV, "61-foundation", "github", {"enableHubLoggingWorkspace": value}, az) == 0
+    assert az.calls == []
+
+
+@pytest.mark.parametrize("fmt,error", [("github", "::error::"), ("azure-devops", "##vso[task.logissue type=error]")])
+def test_preflight_stops_when_the_hub_workspace_is_missing(capsys, fmt, error):
+    target = resolve(hub="external")
+    module = preflight()
+    assert module.check(STAGE, "61-foundation", fmt, {"enableHubLoggingWorkspace": "true"},
+                        FakeAz(target)) == 0
+    assert module.check(STAGE, "61-foundation", fmt, {"enableHubLoggingWorkspace": "true"},
+                        FakeAz(target, exists=False)) == 1
+    output = capsys.readouterr().out
+    assert f"{error}Log Analytics workspace {target['id']} was not found" in output
+    assert "Run the common pipeline (infra-common)" in output
+
+
+def test_preflight_reports_the_standalone_warning_and_a_missing_foundation_output(capsys):
+    module = preflight()
+    target = resolve(hub="standalone")
+    assert module.check(STAGE, "61-foundation", "github", {"enableHubLoggingWorkspace": "true"},
+                        FakeAz(target)) == 0
+    assert f"::warning::{target['warning']}" in capsys.readouterr().out
+    assert module.check(STAGE, "61-foundation", "github", {"enableHubLoggingWorkspace": "true"},
+                        FakeAz(target, show_fails=True)) == 1
+    assert "Cannot read output logAnalyticsTarget" in capsys.readouterr().out
+
+
+def test_hub_workspace_is_created_only_for_an_external_hub_and_only_esaf_workspaces_join_ampls():
+    source = (BICEP / "modules/monitoring/logAnalyticsTarget.bicep").read_text(encoding="utf-8")
+    assert "\nvar createHubWorkspace = deployHubWorkspace && target.mode == 'externalHub'\n" in source
+    header, body = module_body(source, "hubWorkspace")
+    assert header.endswith("= if (createHubWorkspace) {")
+    assert "scope: resourceGroup(target.subscriptionId, target.resourceGroup)" in body
+    header, _ = module_body(source, "hubQueries")
+    assert "createHubWorkspace" in header and "input.env == 'dev'" in header
+    assert "\noutput amplsWorkspaceIds array = createHubWorkspace ? [target.id] : []\n" in source
+    common = RG_LEVEL.read_text(encoding="utf-8")
+    assert "deployHubWorkspace: !deployOnlyAIGatewayNetworking" in module_body(common, "logAnalyticsTarget")[1]
+    assert "[logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId], logAnalyticsTarget.outputs.amplsWorkspaceIds)" \
+        in common
+
+
+@pytest.mark.parametrize("hub,deploy,created", [
+    ("external", True, True), ("external", False, False), ("own", True, False), ("standalone", True, False),
+    ("both", True, True)])
+@pytest.mark.parametrize("byo", ["", BYO])
+def test_wrapper_creates_only_the_external_hub_workspace(hub, deploy, created, byo):
+    template = compile_bicep(BICEP / "modules/monitoring/logAnalyticsTarget.bicep")
+    parameters = {"deployHubWorkspace": deploy, "input": resolver_args(hub=hub, byo=byo)}
+    assert arm_value("[variables('createHubWorkspace')]", parameters, template, ARM) is (created and not byo)
+
+
+def test_workspace_properties_are_unchanged_unless_it_is_the_own_hub_workspace():
+    template = compile_bicep(BICEP / "modules/logAnalyticsWorkspace.bicep")
+    workspace = next(item for item in template["resources"].values()
+                     if isinstance(item, dict) and item.get("type") == "Microsoft.OperationalInsights/workspaces") \
+        if isinstance(template["resources"], dict) else \
+        next(item for item in template["resources"] if item["type"] == "Microsoft.OperationalInsights/workspaces")
+    expression = workspace["properties"]
+    defaults = {"sku": "PerGB2018", "logAnalyticsWkspRentationDays": 30, "enableAMPLS": False}
+    plain = arm_value(expression, {**defaults, "resourcePermissionsOnly": False}, template, ARM)
+    assert "features" not in plain and plain["retentionInDays"] == 30
+    hub = arm_value(expression, {**defaults, "resourcePermissionsOnly": True}, template, ARM)
+    assert hub["features"] == {"enableLogAccessUsingOnlyResourcePermissions": True}
+    assert {key: value for key, value in hub.items() if key != "features"} == plain

@@ -397,18 +397,18 @@ python -m unittest discover -s environment_setup/unit-tests/test-bicep/unit -p t
 
 | Source | Unique public keys |
 |---|---:|
-| `yaml` | 422 |
-| `env` | 415 |
+| `yaml` | 424 |
+| `env` | 417 |
 | `bootstrap` | 93 |
 | `helper` | 17 |
 | `state` | 47 |
-| `json.dev` | 430 |
+| `json.dev` | 432 |
 
 Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).
 
-- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 163, 441; one reference row.
-- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 164, 442; one reference row.
-- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 443, 467; one reference row.
+- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 165, 443; one reference row.
+- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 166, 444; one reference row.
+- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 445, 469; one reference row.
 
 ## YAML and variables.json reference
 
@@ -497,6 +497,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:enableEventHubs --><!-- parameter json.dev:enableEventHubs -->`enableEventHubs` | `ENABLE_EVENT_HUBS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Event Hubs |
 | <!-- parameter yaml:enableFactoryChatAgent --><!-- parameter json.dev:enableFactoryChatAgent -->`enableFactoryChatAgent` | `ENABLE_FACTORY_CHAT_AGENT` | O | Y: `"false"`<br>J.dev: `"false"` | Opt-in creation or versioning of the owned Enterprise Scale AI Factory prompt Agent in the selected project Foundry. Requires Foundry and a succeeded modelGPTXName deployment. False skips the step; it does not delete an existing Agent. |
 | <!-- parameter yaml:enableFunction --><!-- parameter json.dev:enableFunction -->`enableFunction` | `ENABLE_FUNCTION` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Function App |
+| <!-- parameter yaml:enableHubLoggingWorkspace --><!-- parameter json.dev:enableHubLoggingWorkspace -->`enableHubLoggingWorkspace` | `ENABLE_HUB_LOGGING_WORKSPACE` | O | Y: `"false"`<br>J.dev: `"false"` | One Log Analytics workspace for every environment otherwise: true: external hub (centralDnsZoneByPolicyInHub) sends Dev, Stage and Prod to la-esaf-hub- |
 | <!-- parameter yaml:enableLogicApps --><!-- parameter json.dev:enableLogicApps -->`enableLogicApps` | `ENABLE_LOGIC_APPS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Logic Apps |
 | <!-- parameter yaml:enablePersonas --><!-- parameter json.dev:enablePersonas -->`enablePersonas` | No verified binding | O | Y: `false`<br>J.dev: `false` | True selects groups-v1; false preserves configured legacy human/group grants. |
 | <!-- parameter yaml:enablePostgreSQL --><!-- parameter json.dev:enablePostgreSQL -->`enablePostgreSQL` | `ENABLE_POSTGRESQL` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure PostgreSQL |
@@ -593,6 +594,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:functionRuntime --><!-- parameter json.dev:functionRuntime -->`functionRuntime` | `FUNCTION_RUNTIME` | O | Y: `"dotnet"`<br>J.dev: `"dotnet"` | Azure Function runtime otherwise: "python", "node", "java", "powershell". |
 | <!-- parameter yaml:functionVersion --><!-- parameter json.dev:functionVersion -->`functionVersion` | `FUNCTION_VERSION` | O | Y: `"v7.0"`<br>J.dev: `"v7.0"` | Azure Function runtime version |
 | <!-- parameter yaml:highAvailabilityRedisManaged --><!-- parameter json.dev:highAvailabilityRedisManaged -->`highAvailabilityRedisManaged` | `HIGH_AVAILABILITY_REDIS_MANAGED` | O | Y: `"Enabled"`<br>J.dev: `"Enabled"` | Enabled&#124;Disabled; Enabled -&gt; Disabled is unsupported. |
+| <!-- parameter yaml:hubLogAnalyticsWorkspaceId --><!-- parameter json.dev:hubLogAnalyticsWorkspaceId -->`hubLogAnalyticsWorkspaceId` | `HUB_LOG_ANALYTICS_WORKSPACE_ID` | O | Y: `""`<br>J.dev: `""` | Bring your own Log Analytics workspace otherwise: full resource ID of an existing workspace, used when enableHubLoggingWorkspace is true. ESAF never changes it; grant the pipeline service principals Log Analytics Contributor on it. |
 | <!-- parameter yaml:iac --><!-- parameter json.dev:iac -->`iac` | No verified binding | O | Y: `"bicep"`<br>J.dev: `"bicep"` | Infrastructure as code for the common foundation keep-as-is: terraform needs accelerator release/v1.26+ and GitHub Actions (infra-common-terraform.yml). |
 | <!-- parameter yaml:kvNameFromCOMMON_param --><!-- parameter json.dev:kvNameFromCOMMON_param -->`kvNameFromCOMMON_param` | `KV_NAME_FROM_COMMON_PARAM` | O | Y: `""`<br>J.dev: `""` | BYO common Key Vault name otherwise: provide a custom Key Vault name. |
 | <!-- parameter yaml:lakeContainerName --><!-- parameter json.dev:lakeContainerName -->`lakeContainerName` | `LAKE_CONTAINER_NAME` | O | Y: `"lake3"`<br>J.dev: `"lake3"` | Data lake container name |
@@ -956,6 +958,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:GITHUB_USERNAME -->`GITHUB_USERNAME` | `GITHUB_USERNAME` | M | `"<todo>"` | GitHub username or org mandatory: GitHub username or org |
 | <!-- parameter env:GITHUB_USE_SSH -->`GITHUB_USE_SSH` | `GITHUB_USE_SSH` | O | `"false"` | Use SSH for git operations otherwise: true, use SSH instead of HTTPS. |
 | <!-- parameter env:HIGH_AVAILABILITY_REDIS_MANAGED -->`HIGH_AVAILABILITY_REDIS_MANAGED` | `highAvailabilityRedisManaged` | O | `"Enabled"` | High availability redis managed. |
+| <!-- parameter env:HUB_LOG_ANALYTICS_WORKSPACE_ID -->`HUB_LOG_ANALYTICS_WORKSPACE_ID` | `hubLogAnalyticsWorkspaceId` | O | `""` | Bring your own Log Analytics workspace otherwise: full resource ID of an existing workspace, used when ENABLE_HUB_LOGGING_WORKSPACE is true. ESAF never changes it; grant the pipeline service principals Log Analytics Contributor on it. |
 | <!-- parameter env:KEYVAULT_SOFT_DELETE -->`KEYVAULT_SOFT_DELETE` | `admin_keyvaultSoftDeleteDays` | C | `"7"` | Key Vault soft delete days mandatory: if CMK:'true' (purge protection required). otherwise: 90 days recommended; 0 to disable. |
 | <!-- parameter env:KV_NAME_FROM_COMMON_PARAM -->`KV_NAME_FROM_COMMON_PARAM` | `kvNameFromCOMMON_param` | O | `""` | BYO common Key Vault name otherwise: provide a custom Key Vault name. |
 | <!-- parameter env:LAKE_CONTAINER_NAME -->`LAKE_CONTAINER_NAME` | `lakeContainerName` | O | `"lake3"` | Data lake container name |
@@ -1074,6 +1077,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:ENABLE_FACTORY_CHAT_AGENT -->`ENABLE_FACTORY_CHAT_AGENT` | `enableFactoryChatAgent` | O | `"false"` | Opt-in creation or versioning of the owned Enterprise Scale AI Factory prompt Agent in the selected project Foundry. Requires Foundry and a succeeded modelGPTXName deployment. False skips the step; it does not delete an existing Agent. |
 | <!-- parameter env:ENABLE_FOUNDRY_CAPHOST -->`ENABLE_FOUNDRY_CAPHOST` | `enableAFoundryCaphost` | C | `"true"` | Lets private Foundry agents keep their threads, files and vectors in your own Storage, AI Search and Cosmos DB. Needs those three services and enableAIFoundry. |
 | <!-- parameter env:ENABLE_FUNCTION -->`ENABLE_FUNCTION` | `enableFunction` | O | `"false"` | Enable Azure Functions |
+| <!-- parameter env:ENABLE_HUB_LOGGING_WORKSPACE -->`ENABLE_HUB_LOGGING_WORKSPACE` | `enableHubLoggingWorkspace` | O | `"false"` | One Log Analytics workspace for every environment otherwise: true: external hub (CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB) sends Dev, Stage and Prod to la-esaf-hub- |
 | <!-- parameter env:ENABLE_KONG -->`ENABLE_KONG` | `ENABLE_KONG` | O | `"false"` | Enable kong. |
 | <!-- parameter env:ENABLE_LOGIC_APPS -->`ENABLE_LOGIC_APPS` | `enableLogicApps` | O | `"false"` | Enable Azure Logic Apps |
 | <!-- parameter env:ENABLE_PERSONAS -->`ENABLE_PERSONAS` | No verified counterpart | O | `false` | Enable personas. |

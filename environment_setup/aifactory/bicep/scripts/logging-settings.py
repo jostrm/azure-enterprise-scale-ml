@@ -31,9 +31,11 @@ SETTINGS: dict[str, tuple[str, str]] = {
     "enableAksContainerInsights": ("false", "bool"),
     "skipDiagACR": ("false", "bool"),
     "skipDiagAPIM": ("false", "bool"),
+    # Own-hub intent; the templates now pass it to Bicep, so an older variables file needs its default too.
+    "enableAIFactoryHub": ("false", "bool"),
 }
 # Read only, to describe the hub mode.
-HUB_INPUTS = ("centralDnsZoneByPolicyInHub", "enableAIFactoryHub", "access_hub_mode", "setup_hub_access",
+HUB_INPUTS = ("centralDnsZoneByPolicyInHub", "access_hub_mode", "setup_hub_access",
               "privDnsSubscription_param", "privDnsResourceGroup_param")
 WORKSPACE_ID = re.compile(r"^/subscriptions/[0-9A-Fa-f-]{36}/resourceGroups/[^/]+/providers/"
                           r"Microsoft\.OperationalInsights/workspaces/[^/]+$", re.I)

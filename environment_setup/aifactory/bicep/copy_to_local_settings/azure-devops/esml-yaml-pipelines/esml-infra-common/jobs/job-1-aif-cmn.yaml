@@ -239,6 +239,10 @@ steps:
      --parameters adminUsername="$(adminUsername)" \
      --parameters IPwhiteList="$(project_IP_whitelist)" \
      --parameters logAnalyticsRetentionDays="$(logAnalyticsRetentionDays)" \
+     --parameters enableHubLoggingWorkspace="$(enableHubLoggingWorkspace)" \
+     --parameters hubLogAnalyticsWorkspaceId="$(hubLogAnalyticsWorkspaceId)" \
+     --parameters enableAIFactoryHub="$(enableAIFactoryHub)" \
+     --parameters devSubscriptionId="$(dev_sub_id)" \
      --parameters centralDnsZoneByPolicyInHub="$(centralDnsZoneByPolicyInHub)" \
      --parameters privDnsSubscription_param="$(privDnsSubscription_param)" \
      --parameters privDnsResourceGroup_param="$(privDnsResourceGroup_param)" \

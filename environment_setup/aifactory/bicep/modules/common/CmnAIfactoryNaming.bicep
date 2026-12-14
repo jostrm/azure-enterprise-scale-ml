@@ -8,6 +8,7 @@
 // Import types
 import { aifactoryNamingType } from '../types/aifactoryNaming.bicep'
 import { normalizedObjectIds } from 'objectIds.bicep'
+import { resolveLogAnalyticsTarget, logAnalyticsTargetInput, logAnalyticsTarget } from 'logging.bicep'
 
 // ============== PARAMETERS ==============
 @description('Environment: dev, test, prod')
@@ -57,6 +58,9 @@ param addAIFoundryHub bool = false
 
 @description('Add Azure Machine Learning with random naming for debugging/testing')
 param addAzureMachineLearning bool = false
+
+@description('Optional: the phase\'s logging inputs (logging.bicep). Omitted: the common workspace of this environment.')
+param logAnalyticsInput logAnalyticsTargetInput?
 
 // ============== VARIABLES ==============
 var projectName = 'prj${projectNumber}'
@@ -182,6 +186,26 @@ var miPrjName = 'mi-${projectName}-${locationSuffix}-${env}-${uniqueInAIFenv}${r
 
 // Common Resource Group Services
 var laWorkspaceName = 'la-${cmnName}-${locationSuffix}-${env}-${uniqueInAIFenv}${commonResourceSuffix}'
+// Where the logs go: laWorkspaceName unless hub logging says otherwise (logging.bicep).
+var logAnalyticsTargetResolved = resolveLogAnalyticsTarget(logAnalyticsInput ?? {
+  enableHubLoggingWorkspace: false
+  hubLogAnalyticsWorkspaceId: ''
+  centralDnsZoneByPolicyInHub: false
+  enableAIFactoryHub: false
+  accessHubMode: ''
+  setupHubAccess: false
+  privDnsSubscription: ''
+  privDnsResourceGroup: ''
+  networkEnv: ''
+  subscriptionId: subscriptionIdDevTestProd
+  commonResourceGroupName: commonResourceGroupName
+  devSubscriptionId: ''
+  devCommonResourceGroupName: ''
+  env: env
+  locationSuffix: locationSuffix
+  commonResourceSuffix: commonResourceSuffix
+  cmnName: cmnName
+})
 
 // ============================================================================
 // COMPUTED VARIABLES - Networking subnets
@@ -272,6 +296,9 @@ output miPrjName string = miPrjName
 
 // Common Resource Group Services
 output laWorkspaceName string = laWorkspaceName
+@description('Resource ID of the workspace that receives this environment\'s logs. Use it, not laWorkspaceName, for diagnostics.')
+output logAnalyticsWorkspaceId string = logAnalyticsTargetResolved.id
+output logAnalyticsTarget logAnalyticsTarget = logAnalyticsTargetResolved
 
 // Helper variables
 output projectName string = projectName

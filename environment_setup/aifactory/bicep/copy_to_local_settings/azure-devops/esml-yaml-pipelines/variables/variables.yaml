@@ -80,7 +80,7 @@ variables:
   adminUsername: "esmladmin" # <optional>VM admin username<default>esmladmin<keep-as-is>
   # Standalone AI Factory, or centralized private DNS zones by Azure Policy in Hub.
   centralDnsZoneByPolicyInHub: "false" # <optional>Centralized DNS via Hub policy<default>false<keep-as-is> <otherwise> true, uses central private DNS zones in HUB resource group managed by Azure Policy.
-  enableAIFactoryHub: "false" # <optional>Own AI Factory Hub intent<default>false Both flags false: standalone; central DNS true: external Hub takes precedence. Configuration only, no deployment.
+  enableAIFactoryHub: "false" # <optional>Own AI Factory Hub intent<default>false Both flags false: standalone; central DNS true: external Hub takes precedence. No deployment of its own; with enableHubLoggingWorkspace, logs go to the Dev common workspace.
   privDnsSubscription_param: "<todo>_SubscriptionID" # <optional>Hub DNS subscription ID<default><todo>_SubscriptionID<mandatory> if centralDnsZoneByPolicyInHub:'true' <ensure> Hub connectivity subscription ID where central private DNS zones are deployed.
   privDnsResourceGroup_param: "<todo>_ResourceGroup_name" # <optional>Hub DNS resource group<default><todo>_ResourceGroup_name<mandatory> if centralDnsZoneByPolicyInHub:'true' <ensure> Hub connectivity resource group where central private DNS zones are deployed.
   own_hub_vnet_id: "" # <optional>Own access hub: ARM id of the factory own-hub VNet<default>(empty)<keep-as-is> Set by the config wizard only for an added (non-bootstrap) scale set of a factory with its own access hub; peers this scale set with the hub.
@@ -147,6 +147,8 @@ variables:
   # ============================================================================
   diagnosticSettingLevel: "gold" # <optional>Diagnostics level<default>gold<keep-as-is> <otherwise> silver or bronze for less verbose (lower cost) logging.
   logAnalyticsRetentionDays: "30" # <optional>Log Analytics retention in days<default>30<keep-as-is> Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB.
+  enableHubLoggingWorkspace: "false" # <optional>One Log Analytics workspace for every environment<default>false<keep-as-is> <otherwise> true: external hub (centralDnsZoneByPolicyInHub) sends Dev, Stage and Prod to la-esaf-hub-<locationSuffix> in the hub DNS subscription and resource group; own hub (enableAIFactoryHub) to the Dev common workspace; no hub: warning, no change. See bicep/modules/diagnostics/readme.md.
+  hubLogAnalyticsWorkspaceId: "" # <optional>Bring your own Log Analytics workspace<default>""<keep-as-is> <otherwise> full resource ID of an existing workspace, used when enableHubLoggingWorkspace is true. ESAF never changes it; grant the pipeline service principals Log Analytics Contributor on it.
   # ============================================================================
   # MANDATORY(CHANGE RARELY): AI Factory scale set.
   # WHAT: 

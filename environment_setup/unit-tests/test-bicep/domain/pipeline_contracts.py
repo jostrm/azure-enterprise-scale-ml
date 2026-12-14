@@ -37,6 +37,7 @@ ENABLE_PROJECT_VM enableProjectVM
 ENABLE_ENCRYPTION_AT_HOST enableEncryptionAtHost
 ENABLE_VM_BACKUP enableVmBackup
 ENABLE_AI_FACTORY_HUB enableAIFactoryHub
+ENABLE_HUB_LOGGING_WORKSPACE enableHubLoggingWorkspace
 ENABLE_PUBLIC_GENAI_ACCESS enablePublicGenAIAccess
 ENABLE_PUBLIC_ACCESS_WITH_PERIMETER enablePublicAccessWithPerimeter
 ENABLE_APIM ENABLE_APIM
@@ -95,7 +96,6 @@ ADO_ACCESS_FLAGS = {"enablePushOnACR"}
 
 # These flags are inventoried/default-checked, NOT claimed as deployable services.
 CONFIG_ONLY_EXCEPTIONS = {
-    "ENABLE_AI_FACTORY_HUB": "Explicit configuration-only Hub intent; the templates promise no deployment.",
     "ENABLE_AMPLS": "Legacy Hub switch has no GHA common/project binding; known wiring gap, not covered as a deployable flag.",
     "ENABLE_RETRIES": "Legacy retry setting is not forwarded by GHA; task/script retry policy is outside service provisioning.",
 }
@@ -115,7 +115,10 @@ GATEWAY_FLAGS = {"ENABLE_APIM", "ENABLE_KONG"}
 COMMON_FLAGS = {"ENABLE_ADMIN_VM", "ENABLE_DATAFACTORY_COMMON"}
 
 PUBLIC_FLAGS = "enablePublicGenAIAccess enablePublicAccessWithPerimeter"
+# Logging target (modules/common/logging.bicep): every phase that resolves the Log Analytics workspace.
+LOGGING_FLAGS = "enableHubLoggingWorkspace enableAIFactoryHub"
 MODULE_FLAGS = {
+    "01-foundation.bicep": LOGGING_FLAGS,
     "02-core-infrastructure.bicep": PUBLIC_FLAGS + " enableApplicationInsights enableLogicApps enableProjectVM enableEncryptionAtHost enableVmBackup",
     "03-cognitive-services.bicep": PUBLIC_FLAGS + " enableAIServices enableAISearch enableAzureOpenAI enableContentSafety enableAzureAIVision enableAzureSpeech enableAIDocIntelligence enableBingCustomSearch enableBing enableAFoundryCaphost enableAIFoundry enableAISearchSharedPrivateLink",
     "04-databases.bicep": PUBLIC_FLAGS + " enableCosmosDB enablePostgreSQL enableRedisCache enableRedisManaged enableSQLDatabase enableElasticsearch enableAFoundryCaphost enableAIFoundry",
@@ -127,7 +130,7 @@ MODULE_FLAGS = {
 }
 COMMON_MODULE_FLAGS = {
     "11-rgCommon.bicep": "enableAdminVM enableDefenderforAISubLevel enableDefenderforAIResourceLevel",
-    "13-rgLevel.bicep": "enableAdminVM enablePublicAccessWithPerimeter enableDatafactoryCommon enableEncryptionAtHost enableVmBackup",
+    "13-rgLevel.bicep": "enableAdminVM enablePublicAccessWithPerimeter enableDatafactoryCommon enableEncryptionAtHost enableVmBackup " + LOGGING_FLAGS,
 }
 PARAMETER_ALIASES = {"enableBingSearch": "enableBing", "enableCaphost": "enableAFoundryCaphost"}
 ISOLATED_RESOURCE_FLAGS = {

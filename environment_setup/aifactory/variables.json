@@ -105,6 +105,8 @@
     "adminVMBuildAgentName": "",
     "diagnosticSettingLevel": "gold",
     "logAnalyticsRetentionDays": "30",
+    "enableHubLoggingWorkspace": "false",
+    "hubLogAnalyticsWorkspaceId": "",
     "admin_aifactorySuffixRG": "-001",
     "dev_sub_id": "<todo>_SubID",
     "test_sub_id": "<todo>_SubID",

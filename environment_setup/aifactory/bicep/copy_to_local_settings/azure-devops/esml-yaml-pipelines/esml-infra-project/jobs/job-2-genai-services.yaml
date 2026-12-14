@@ -37,6 +37,7 @@ steps:
     scriptPath: '$(System.DefaultWorkingDirectory)/azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-json-config-overrides.py'
     arguments: '--file "$(configOverrideFile)" --environment "$(dev_test_prod)" --format azure-devops'
     workingDirectory: '$(System.DefaultWorkingDirectory)'
+- template: ../../variables/logging-settings-steps.yaml
 - template: ../../variables/logic-app-network-steps.yaml
 - template: ../../variables/persona-access-steps.yaml
   parameters:
@@ -2983,6 +2984,10 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/01-foundation.bicep" \
+     --parameters enableHubLoggingWorkspace="$(enableHubLoggingWorkspace)" \
+     --parameters hubLogAnalyticsWorkspaceId="$(hubLogAnalyticsWorkspaceId)" \
+     --parameters enableAIFactoryHub="$(enableAIFactoryHub)" \
+     --parameters devSubscriptionId="$(dev_sub_id)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters useAdGroups="$(use_ad_groups)" \
      --parameters env="$(dev_test_prod)" \
@@ -3100,6 +3105,22 @@ steps:
      --parameters tags='$(tags)' \
      --parameters tagsProject='$(tagsProject)'
     workingDirectory: '$(System.DefaultWorkingDirectory)/azure-enterprise-scale-ml/environment_setup/aifactory/bicep'
+- task: AzureCLI@2
+  displayName: '61-foundation-logging-preflight'
+  # Hub logging: stop before any service points at a Log Analytics workspace that does not exist.
+  condition: and(eq('${{ parameters.phase }}', 'infra'), ne(variables['deleteAllServicesForProject'], 'true'), ne(variables['debug_disable_61_foundation'], 'true'), succeeded())
+  inputs:
+    azureSubscription: ${{ parameters.serviceConnection }}
+    scriptType: bash
+    scriptLocation: inlineScript
+    inlineScript: |
+     python3 scripts/logging-preflight.py \
+     --subscription "$(dev_test_prod_sub_id)" \
+     --deployment-name "esml-p$(project_number_000)-$(dev_test_prod)-$(admin_locationSuffix)-$(admin_prjResourceSuffix)$(admin_commonResourceSuffix)$PrjDepl-61-foundation" \
+     --format azure-devops
+    workingDirectory: '$(System.DefaultWorkingDirectory)/azure-enterprise-scale-ml/environment_setup/aifactory/bicep'
+  env:
+    enableHubLoggingWorkspace: $(enableHubLoggingWorkspace)
 - task: AzureCLI@2
   displayName: '62-core-infrastructure'
   condition: and(eq('${{ parameters.phase }}', 'infra'), ne(variables['deleteAllServicesForProject'], 'true'), ne(variables['debug_disable_62_core_infrastructure'], 'true'), succeeded())

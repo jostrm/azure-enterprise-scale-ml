@@ -144,6 +144,10 @@ jobs:
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
       # Logging (bicep/modules/diagnostics/readme.md)
       logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
+      enableHubLoggingWorkspace: "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}"
+      hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
+      enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
+      dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -463,6 +467,10 @@ jobs:
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
             --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
+            --parameters enableHubLoggingWorkspace="${{ env.enableHubLoggingWorkspace }}" \
+            --parameters hubLogAnalyticsWorkspaceId="${{ env.hubLogAnalyticsWorkspaceId }}" \
+            --parameters enableAIFactoryHub="${{ env.enableAIFactoryHub }}" \
+            --parameters devSubscriptionId="${{ env.dev_sub_id }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
@@ -640,6 +648,10 @@ jobs:
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
       # Logging (bicep/modules/diagnostics/readme.md)
       logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
+      enableHubLoggingWorkspace: "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}"
+      hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
+      enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
+      dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -956,6 +968,10 @@ jobs:
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
             --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
+            --parameters enableHubLoggingWorkspace="${{ env.enableHubLoggingWorkspace }}" \
+            --parameters hubLogAnalyticsWorkspaceId="${{ env.hubLogAnalyticsWorkspaceId }}" \
+            --parameters enableAIFactoryHub="${{ env.enableAIFactoryHub }}" \
+            --parameters devSubscriptionId="${{ env.dev_sub_id }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
@@ -1135,6 +1151,10 @@ jobs:
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
       # Logging (bicep/modules/diagnostics/readme.md)
       logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
+      enableHubLoggingWorkspace: "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}"
+      hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
+      enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
+      dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -1451,6 +1471,10 @@ jobs:
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
             --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
+            --parameters enableHubLoggingWorkspace="${{ env.enableHubLoggingWorkspace }}" \
+            --parameters hubLogAnalyticsWorkspaceId="${{ env.hubLogAnalyticsWorkspaceId }}" \
+            --parameters enableAIFactoryHub="${{ env.enableAIFactoryHub }}" \
+            --parameters devSubscriptionId="${{ env.dev_sub_id }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \

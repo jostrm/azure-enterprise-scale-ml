@@ -242,6 +242,12 @@ jobs:
       centralDnsZoneByPolicyInHub: ${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB || 'false' }}
       privDnsSubscription_param: ${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM || '' }}
       privDnsResourceGroup_param: ${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM || '' }}
+      # Logging (bicep/modules/diagnostics/readme.md)
+      logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
+      enableHubLoggingWorkspace: "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}"
+      hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
+      enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
+      dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
       own_hub_vnet_id: "${{ vars.OWN_HUB_VNET_ID || '' }}"
       own_hub_private_dns_resource_group_id: "${{ vars.OWN_HUB_PRIVATE_DNS_RESOURCE_GROUP_ID || '' }}"
       commonResourceGroup_param: ${{ vars.COMMON_RESOURCE_GROUP_PARAM || '' }}
@@ -745,6 +751,10 @@ jobs:
             Write-Warning 'PROJECT_MEMBERS_IP_ADDRESS is empty; deployments relying on IP allow lists may fail.'
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
+
+      - name: 00_Logging_Settings
+        shell: bash
+        run: python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py" --format github
 
       - name: 00_Initialize_Derived_Variables
         run: |
@@ -1981,6 +1991,10 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/01-foundation.bicep" \
+              --parameters enableHubLoggingWorkspace="${{ env.enableHubLoggingWorkspace }}" \
+              --parameters hubLogAnalyticsWorkspaceId="${{ env.hubLogAnalyticsWorkspaceId }}" \
+              --parameters enableAIFactoryHub="${{ env.enableAIFactoryHub }}" \
+              --parameters devSubscriptionId="${{ env.dev_sub_id }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters useAdGroups="${{ env.use_groups }}" \
               --parameters env="${{ env.dev_test_prod }}" \
@@ -2096,6 +2110,16 @@ jobs:
               --parameters tags='${{ env.tags }}' \
               --parameters tagsProject='${{ env.tagsProject }}' \
               --parameters diagnosticSettingLevel="${{ env.diagnosticSettingLevel }}"
+
+      - name: 61-foundation-logging-preflight
+        # Hub logging: stop before any service points at a Log Analytics workspace that does not exist.
+        if: inputs.phase == 'infra' && (env.deleteAllServicesForProject != 'true')
+        shell: bash
+        run: |
+            python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-preflight.py" \
+              --subscription "${{ env.dev_test_prod_sub_id }}" \
+              --deployment-name "esml-p${{ env.project_number_000 }}-${{ env.dev_test_prod }}-${{ env.admin_locationSuffix }}-${{ env.admin_prjResourceSuffix }}${{ env.admin_commonResourceSuffix }}PrjDepl-61-foundation" \
+              --format github
 
       - name: 06e-policy-exemptions-foundry-subnets
         # Best-effort: creates policy exemptions on the VNet RG so DINE/auditIfNotExists policies
