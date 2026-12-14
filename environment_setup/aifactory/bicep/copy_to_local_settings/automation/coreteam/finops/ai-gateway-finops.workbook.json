@@ -295,6 +295,88 @@
           },
           {
             "type": 12,
+            "name": "billing-tag-details",
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "loadType": "explicit",
+              "loadButtonText": "Show billed cost by tag · costCenter",
+              "items": [
+                {
+                  "type": 9,
+                  "name": "billing-tags-source",
+                  "content": {
+                    "version": "KqlParameterItem/1.0",
+                    "parameters": [
+                      {
+                        "id": "BillingData_billing_tags",
+                        "version": "KqlParameterItem/1.0",
+                        "name": "BillingData_billing_tags",
+                        "label": "Billing source (if unavailable, wait before refreshing)",
+                        "type": 1,
+                        "isRequired": true,
+                        "isHiddenWhenLocked": true,
+                        "queryType": 12,
+                        "query": "{\"version\":\"ARMEndpoint/1.0\",\"method\":\"POST\",\"path\":\"/subscriptions/{BillingResource:subscription}/providers/Microsoft.CostManagement/query\",\"headers\":[{\"key\":\"ClientType\",\"value\":\"ESAF-FinOps-Workbook\"}],\"urlParams\":[{\"key\":\"api-version\",\"value\":\"2025-03-01\"}],\"batchDisabled\":true,\"data\":\"{\\\"type\\\":\\\"ActualCost\\\",\\\"timeframe\\\":\\\"Custom\\\",\\\"timePeriod\\\":{\\\"from\\\":\\\"{TimeRange:startISO}\\\",\\\"to\\\":\\\"{TimeRange:endISO}\\\"},\\\"dataset\\\":{\\\"granularity\\\":\\\"None\\\",\\\"aggregation\\\":{\\\"totalCost\\\":{\\\"name\\\":\\\"Cost\\\",\\\"function\\\":\\\"Sum\\\"}},\\\"filter\\\":{\\\"dimensions\\\":{\\\"name\\\":\\\"ResourceId\\\",\\\"operator\\\":\\\"In\\\",\\\"values\\\":[\\\"{BillingResource:escapejson}\\\"]}},\\\"grouping\\\":[{\\\"type\\\":\\\"TagKey\\\",\\\"name\\\":\\\"costCenter\\\"}]}}\",\"transformers\":[{\"type\":\"jsonpath\",\"settings\":{\"tablePath\":\"$\",\"columns\":[{\"path\":\"$.properties\",\"columnid\":\"value\"}]}}]}",
+                        "typeSettings": {
+                          "preFormatJsonData": true,
+                          "editorLanguage": "json",
+                          "multiLineText": true
+                        }
+                      }
+                    ],
+                    "style": "above"
+                  }
+                },
+                {
+                  "type": 3,
+                  "name": "billing-tags",
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "queryType": 8,
+                    "size": 1,
+                    "noDataMessage": "Billing unavailable, not zero. Check selection, time, billing delay and Cost Management Reader at subscription scope. On 204, 403, 429 or unsupported tags, use Cost Analysis; do not substitute telemetry estimates.",
+                    "title": "Billed cost by costCenter and currency · blank TagValue = Unattributed",
+                    "visualization": "table",
+                    "query": "{\"version\":\"1.0.0\",\"content\":\"{BillingData_billing_tags}\",\"transformers\":[{\"type\":\"jsonpath\",\"settings\":{\"tablePath\":\"$.rows\",\"columns\":[{\"path\":\"$[0]\",\"columnid\":\"Cost\"},{\"path\":\"$[1]\",\"columnid\":\"TagKey\"},{\"path\":\"$[2]\",\"columnid\":\"TagValue\"},{\"path\":\"$[3]\",\"columnid\":\"Currency\"}]}}]}",
+                    "gridSettings": {
+                      "filter": true,
+                      "rowLimit": 10000,
+                      "formatters": [
+                        {
+                          "columnMatch": "Cost",
+                          "formatter": 0,
+                          "numberFormat": {
+                            "unit": 0,
+                            "options": {
+                              "style": "decimal",
+                              "useGrouping": true,
+                              "maximumFractionDigits": 8
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": 3,
+                  "name": "billing-tags-status",
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "queryType": 8,
+                    "size": 4,
+                    "noDataMessage": "Billing unavailable, not zero. Check selection, time, billing delay and Cost Management Reader at subscription scope. On 204, 403, 429 or unsupported tags, use Cost Analysis; do not substitute telemetry estimates.",
+                    "title": "Response status · expected columns: Cost, TagKey, TagValue, Currency",
+                    "visualization": "table",
+                    "query": "{\"version\":\"1.0.0\",\"content\":\"{BillingData_billing_tags}\",\"transformers\":[{\"type\":\"jsonpath\",\"settings\":{\"tablePath\":\"$\",\"columns\":[{\"path\":\"$.nextLink\",\"columnid\":\"NextPage\"},{\"path\":\"$.nextLink\",\"columnid\":\"PaginationWarning\",\"substringRegexMatch\":\".+\",\"substringReplace\":\"INCOMPLETE \\u2014 further billing pages exist\"},{\"path\":\"$.columns\",\"columnid\":\"ReturnedColumns\"}]}}]}"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": 12,
             "name": "billing-selected-deployment",
             "conditionalVisibility": {
               "parameterName": "BillingDeployment",
@@ -686,7 +768,7 @@
                   "type": 1,
                   "name": "billing-reference",
                   "content": {
-                    "json": "## Foundry billed cost · resource → deployment → daily input / output / cached meters\n\n**Live Azure Cost Management ActualCost, not an invoice and not a token-rate estimate.** Default time range is last 30 days. Current selection: **{TimeRange:label}** ({TimeRange:startISO} → {TimeRange:endISO}). Cost normally arrives 8–24 hours after usage and current-period charges can change before invoice finalization. Amounts are before invoice credits and taxes; any returned negative adjustments, reservations and non-token meters remain signed billing rows. No currency conversion or hardcoded prices.\n\nChoose a billing subscription and a Foundry resource; workspace selection is not required. Each drill filters the actual **ResourceId**, then the billing **deployment** tag. Model or Meter names never identify a deployment. Blank DeploymentTag means **Unattributed (no deployment tag)**, not zero cost or a guessed model deployment.\n\n**Pagination safety:** these are returned-page amounts, never a guaranteed complete bill. Every table has a response-status table: a nonempty **NextPage** (`properties.nextLink`) means **INCOMPLETE**. Native workbook **POST** does not fetch later pages. Narrow the resource/deployment/time scope or use Cost Analysis/export for complete pagination. Rows, pagination status and the chart reuse one response; no second status query is sent. Missing/failed source data is unavailable, not complete. Also compare ReturnedColumns with the expected order; stop interpreting costs on mismatch.\n\nA stable ClientType identifies this workbook; normal entity, tenant and query quotas still apply. Keep auto-refresh off. On 429 wait for Azure's retry-after delay (or at least one minute when the portal does not display it), then refresh only the affected view once."
+                    "json": "## Foundry billed cost · resource → deployment → daily input / output / cached meters\n\n**Live Azure Cost Management ActualCost, not an invoice and not a token-rate estimate.** Default time range is last 30 days. Current selection: **{TimeRange:label}** ({TimeRange:startISO} → {TimeRange:endISO}). Cost normally arrives 8–24 hours after usage and current-period charges can change before invoice finalization. Amounts are before invoice credits and taxes; any returned negative adjustments, reservations and non-token meters remain signed billing rows. No currency conversion or hardcoded prices.\n\nChoose a billing subscription and a Foundry resource; workspace selection is not required. The deployment and custom tag views group the same **ResourceId** costs separately. Do not add these views together. Only the selected deployment drill filters by **deployment**. Model or Meter names never identify a deployment. Blank DeploymentTag means **Unattributed (no deployment tag)**, not zero cost or a guessed model deployment.\n\n**Pagination safety:** these are returned-page amounts, never a guaranteed complete bill. Every table has a response-status table: a nonempty **NextPage** (`properties.nextLink`) means **INCOMPLETE**. Native workbook **POST** does not fetch later pages. Narrow the resource/deployment/time scope or use Cost Analysis/export for complete pagination. Rows, pagination status and the chart reuse one response; no second status query is sent. Missing/failed source data is unavailable, not complete. Also compare ReturnedColumns with the expected order; stop interpreting costs on mismatch.\n\nA stable ClientType identifies this workbook; normal entity, tenant and query quotas still apply. Keep auto-refresh off. On 429 wait for Azure's retry-after delay (or at least one minute when the portal does not display it), then refresh only the affected view once."
                   }
                 },
                 {

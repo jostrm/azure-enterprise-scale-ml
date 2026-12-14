@@ -1,6 +1,7 @@
 """Strict, offline consumer configuration for the AI Factory APIM runner."""
 
 import copy
+import importlib.util
 import ipaddress
 import json
 import re
@@ -53,7 +54,7 @@ RID_TYPES = {
 TOP_KEYS = {
     "schemaVersion", "environment", "tenantId", "subscriptionId", "resourceGroup", "location",
     "serviceName", "serviceMode", "sku", "skuCapacity", "publisherName", "publisherEmail",
-    "ownershipId", "tags", "network", "api",
+    "ownershipId", "tags", "network", "api", "billingTelemetry",
 }
 NETWORK_KEYS = {
     "integrationSubnetId", "createIntegrationSubnet", "integrationSubnetPrefix",
@@ -63,7 +64,10 @@ NETWORK_KEYS = {
 API_KEYS = {
     "apiId", "apiPath", "backendPoolName", "aggregateTokensPerMinute", "callerTokensPerMinute",
     "retryCount", "assignOpenAIUserRole", "managedIdentityPrincipalId", "azureOpenAIBackends",
+    "billingPools", "billingTagKey",
 }
+TELEMETRY = Path(__file__).resolve().parents[1] / "copy_to_local_settings/automation/coreteam/finops/gateway_telemetry.py"
+FOUNDRY_API = "2025-06-01"
 
 
 def keys(value, allowed, required=()):
@@ -217,10 +221,17 @@ def validate_config(data, environment, expected=None):
     if "managedIdentityPrincipalId" in a:
         a["managedIdentityPrincipalId"] = guid(a["managedIdentityPrincipalId"], "managedIdentityPrincipalId")
     backends = a["azureOpenAIBackends"]
-    require(isinstance(backends, list) and 1 <= len(backends) <= 30, "config-invalid", "Provide between 1 and 30 backends.")
+    billing = "billingPools" in a
+    require(billing == ("billingTelemetry" in c) and (billing or "billingTagKey" not in a),
+            "config-invalid", "Billing requires a combined billingTelemetry and billingPools review.")
+    require(isinstance(backends, list) and 1 <= len(backends) <= (800 if billing else 30),
+            "config-invalid", "Provide 1-30 backends per pool within the template loop limit.")
     names, ids = set(), set()
     for b in backends:
-        keys(b, {"name", "endpoint", "resourceId", "weight", "priority"}, {"name", "endpoint", "resourceId", "weight"})
+        required = {"name", "endpoint", "resourceId", "weight"}
+        if billing:
+            required.add("costCenterId")
+        keys(b, required | {"priority"}, required)
         text(b["name"], NAME, "backend name")
         b["endpoint"] = endpoint(b["endpoint"])
         resource_id(b["resourceId"], "backend")
@@ -231,7 +242,125 @@ def validate_config(data, environment, expected=None):
         require(b["name"].lower() != a["backendPoolName"].lower(), "config-invalid", "Backend name cannot equal pool name.")
         names.add(b["name"].lower())
         ids.add(b["resourceId"].lower())
+    if billing:
+        _validate_billing(c)
     return c
+
+
+def _validate_billing(c):
+    """Bind the same reviewed document to both the offline publisher and the live overlay."""
+    spec = importlib.util.spec_from_file_location("_apim_telemetry", TELEMETRY)
+    telemetry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(telemetry)
+    try:
+        t = c["billingTelemetry"] = telemetry.validate_config(c["billingTelemetry"])
+    except telemetry.GatewayError as error:
+        raise GatewayError("config-invalid", str(error)) from None
+    a = c["api"]
+    gateway = (f"/subscriptions/{c['subscriptionId']}/resourceGroups/{c['resourceGroup']}"
+               f"/providers/Microsoft.ApiManagement/service/{c['serviceName']}")
+    require(same_id(t["gatewayResourceId"], gateway) and t["tenantId"] == c["tenantId"]
+            and t["apiIds"] == [a["apiId"]], "target-mismatch", "Billing must review the same tenant, gateway and single API.")
+    require("__" not in a["backendPoolName"], "config-invalid", "Default pool cannot contain policy placeholders.")
+    tag = a.setdefault("billingTagKey", "costCenter")
+    require(isinstance(tag, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", tag),
+            "config-invalid", "Invalid billingTagKey.")
+    require(tag.lower() not in {"deployment", "project", "agent.name", "aifprojectid"}
+            and (tag.lower() != "costcenter" or tag == "costCenter"), "config-invalid", "Reserved billing tag key.")
+    members = {b["name"]: b for b in a["azureOpenAIBackends"]}
+    require(len({b["endpoint"] for b in members.values()}) == len(members), "config-invalid",
+            "Billing targets cannot alias one endpoint.")
+    for b in members.values():
+        require(isinstance(b["costCenterId"], str) and re.fullmatch(telemetry.PROJECT_SLUG, b["costCenterId"]),
+                "config-invalid", "Each backend requires a cost center slug.")
+    pools = a["billingPools"]
+    require(isinstance(pools, list) and 1 <= len(pools) <= 100, "config-invalid", "Provide 1-100 billing pools.")
+    names = {name.lower() for name in members} | {a["backendPoolName"].lower()}
+    owners, assigned = {}, set()
+    for pool in pools:
+        fields = {"name", "costCenterId", "backends"}
+        keys(pool, fields, fields)
+        name = text(pool["name"], NAME, "billing pool name")
+        require(name.lower() not in names, "config-invalid", "Duplicate or reserved billing pool name.")
+        names.add(name.lower())
+        refs = pool["backends"]
+        require(isinstance(refs, list) and 1 <= len(refs) <= 30, "config-invalid", "A billing pool needs 1-30 backends.")
+        for ref in refs:
+            require(isinstance(ref, str) and ref in members and ref not in assigned
+                    and members[ref]["costCenterId"] == pool["costCenterId"],
+                    "config-invalid", "Missing, repeated or mixed cost center backend in billing pool.")
+            assigned.add(ref)
+        owners[name] = pool["costCenterId"]
+    require(1 <= len(members) - len(assigned) <= 30, "config-invalid", "Reserve 1-30 separate default backends.")
+    require(len({b["costCenterId"] for name, b in members.items() if name not in assigned}) == 1,
+            "config-invalid", "The default pool must also have a single cost owner.")
+    patterns, targets = {}, {}
+    for p in t.get("projects", []):
+        if "billing" not in p:
+            continue
+        b = p["billing"]
+        name = b["backendPoolName"]
+        require(owners.get(name) == p["costCenterId"], "config-invalid", "Missing pool or project cost center mismatch.")
+        require(patterns.setdefault(name, b["pattern"]) == b["pattern"], "config-invalid",
+                "Do not mix unrestricted account and dedicated deployment access in one pool.")
+        deployed = targets.setdefault(name, set())
+        for deployment in b.get("deployments", {}).values():
+            require(deployment.lower() not in deployed, "config-invalid", "Ambiguous dedicated deployment.")
+            deployed.add(deployment.lower())
+        require(len(deployed) <= 32, "config-invalid", "Billing targets exceed 32 deployments per account.")
+    require(patterns.keys() == owners.keys(), "config-invalid", "Every billing pool needs a reviewed project.")
+
+
+def billing_targets(c):
+    """Yield the expected account tags or dedicated deployment tags for every failover member."""
+    a = c["api"]
+    members = {b["name"]: b["resourceId"] for b in a["azureOpenAIBackends"]}
+    for pool in a["billingPools"]:
+        tags = {a["billingTagKey"]: pool["costCenterId"]}
+        deployments = {}
+        for project in c["billingTelemetry"]["projects"]:
+            billing = project.get("billing", {})
+            if billing.get("backendPoolName") == pool["name"]:
+                for name in billing.get("deployments", {}).values():
+                    deployments[name] = {**tags, "costCenter": pool["costCenterId"], "aifProjectId": project["projectId"]}
+        for ref in pool["backends"]:
+            yield members[ref], tags, deployments
+
+
+def _require_tags(resource, expected):
+    tags = resource.get("tags")
+    require(isinstance(tags, dict) and all([v for k, v in tags.items() if k.lower() == key.lower()] == [value]
+            for key, value in expected.items()), "billing-tags", "Required billing tag missing, ambiguous or mismatched.")
+
+
+def check_billing_inventory(c, read):
+    """Only full, authoritative GET results count. Never infer compliance from a local declaration."""
+    for account, tags, expected in billing_targets(c):
+        if not expected:
+            resource = read(account)
+            require(isinstance(resource, dict) and same_id(resource.get("id"), account),
+                    "inventory-invalid", "Billing account evidence unavailable.")
+            _require_tags(resource, tags)
+            continue
+        path = account + "/deployments"
+        result = read(path)
+        require(isinstance(result, dict) and isinstance(result.get("value"), list) and not result.get("nextLink"),
+                "inventory-invalid", "Deployment inventory unavailable or incomplete.")
+        actual = {}
+        for row in result["value"]:
+            name = row.get("name") if isinstance(row, dict) else None
+            require(isinstance(name, str) and name and same_id(row.get("id"), path + "/" + name)
+                    and name.lower() not in actual, "inventory-invalid", "Ambiguous billing deployment inventory.")
+            actual[name.lower()] = row
+        require(len(actual.keys() | {name.lower() for name in expected}) <= 32, "billing-capacity",
+                "Existing and required deployments exceed 32 per account.")
+        for name, required in expected.items():
+            row = actual.get(name.lower())
+            require(row and row["name"] == name, "billing-target", "Dedicated deployment missing or case mismatched.")
+            _require_tags(row, required)
+            props = row.get("properties")
+            require(isinstance(props, dict) and not props.get("spilloverDeploymentName") and not props.get("routing"),
+                    "billing-target", "Dedicated deployment routing must not change billing targets.")
 
 
 def legacy_config(environment, env):

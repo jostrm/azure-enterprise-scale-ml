@@ -1,0 +1,66 @@
+{
+    "name": "Audit-FoundryBillingTag",
+    "type": "Microsoft.Authorization/policyDefinitions",
+    "apiVersion": "2021-06-01",
+    "scope": null,
+    "properties": {
+        "policyType": "Custom",
+        "mode": "All",
+        "displayName": "Audit missing billing tags on Foundry accounts or model deployments",
+        "description": "Audit a missing or empty billing tag. Scope A to dedicated Foundry accounts, or B to selected model deployments under shared accounts. Coverage does not establish billing export or attribution.",
+        "metadata": {
+            "version": "1.0.0",
+            "category": "Cost Optimization",
+            "alzCloudEnvironments": ["AzureCloud"]
+        },
+        "parameters": {
+            "pattern": {
+                "type": "String",
+                "metadata": {
+                    "displayName": "Billing pattern",
+                    "description": "A checks AIServices accounts. B checks Cognitive Services model deployments; limit scope to reviewed Foundry targets."
+                },
+                "allowedValues": ["A", "B"],
+                "defaultValue": "A"
+            },
+            "billingTagKey": {
+                "type": "String",
+                "metadata": {
+                    "displayName": "Billing tag key",
+                    "description": "Use the reviewed target key: [A-Za-z][A-Za-z0-9_.-]{0,63}, excluding deployment, project, agent.name and aifProjectId (case insensitive)."
+                },
+                "defaultValue": "costCenter"
+            }
+        },
+        "policyRule": {
+            "if": {
+                "allOf": [
+                    {
+                        "anyOf": [
+                            {
+                                "allOf": [
+                                    { "value": "[parameters('pattern')]", "equals": "A" },
+                                    { "field": "type", "equals": "Microsoft.CognitiveServices/accounts" },
+                                    { "field": "kind", "equals": "AIServices" }
+                                ]
+                            },
+                            {
+                                "allOf": [
+                                    { "value": "[parameters('pattern')]", "equals": "B" },
+                                    { "field": "type", "equals": "Microsoft.CognitiveServices/accounts/deployments" }
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "anyOf": [
+                            { "field": "[concat('tags[', parameters('billingTagKey'), ']')]", "exists": "false" },
+                            { "field": "[concat('tags[', parameters('billingTagKey'), ']')]", "equals": "" }
+                        ]
+                    }
+                ]
+            },
+            "then": { "effect": "Audit" }
+        }
+    }
+}

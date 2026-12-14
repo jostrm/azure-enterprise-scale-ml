@@ -6,6 +6,7 @@ The caller supplies TimeRange (normally 2592000000 milliseconds / last 30 days).
 """
 import copy
 import json
+import re
 
 
 API_VERSION = "2025-03-01"
@@ -15,6 +16,14 @@ RESOURCE_FILTER = {"dimensions": {
     "name": "ResourceId", "operator": "In", "values": ["{BillingResource:escapejson}"]}}
 DEPLOYMENT_GROUP = {"type": "TagKey", "name": "deployment"}
 METER_GROUP = {"type": "Dimension", "name": "Meter"}
+DEFAULT_BILLING_TAG_KEY = "costCenter"
+
+
+def validate_billing_tag_key(key):
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", key):
+        raise ValueError("billingTagKey must match [A-Za-z][A-Za-z0-9_.-]{0,63}")
+    if key.lower() in {"deployment", "project", "agent.name", "aifprojectid"}:
+        raise ValueError("billingTagKey cannot use a reserved tag: deployment, project, agent.name or aifProjectId")
 
 
 def billing_parameters():
@@ -153,8 +162,9 @@ def _on_demand(name, label, items):
     }}
 
 
-def billing_items():
-    """Return billed-cost navigation, deployment drilldowns and daily raw-meter views."""
+def billing_items(billing_tag_key=DEFAULT_BILLING_TAG_KEY):
+    """Return billed-cost tag summaries, deployment drilldowns and daily raw-meter views."""
+    validate_billing_tag_key(billing_tag_key)
     intro = _text("billing-heading", (
         "## Foundry billed cost · resource → deployment → daily input / output / cached meters\n\n"
         "**Live Azure Cost Management ActualCost, not an invoice and not a token-rate estimate.** "
@@ -164,7 +174,8 @@ def billing_items():
         "invoice credits and taxes; any returned negative adjustments, reservations and non-token "
         "meters remain signed billing rows. No currency conversion or hardcoded prices.\n\n"
         "Choose a billing subscription and a Foundry resource; workspace selection is not required. "
-        "Each drill filters the actual **ResourceId**, then the billing **deployment** tag. "
+        "The deployment and custom tag views group the same **ResourceId** costs separately. "
+        "Do not add these views together. Only the selected deployment drill filters by **deployment**. "
         "Model or Meter names never identify a deployment. Blank DeploymentTag means "
         "**Unattributed (no deployment tag)**, not zero cost or a guessed model deployment.\n\n"
         "**Pagination safety:** these are returned-page amounts, never a guaranteed complete bill. "
@@ -216,6 +227,12 @@ def billing_items():
              "parameterType": 1, "defaultValue": ""},
         ],
     )
+    tag_summary = _on_demand(
+        "billing-tag-details", f"Show billed cost by tag · {billing_tag_key}",
+        _pair("billing-tags",
+              f"Billed cost by {billing_tag_key} and currency · blank TagValue = Unattributed",
+              _body([{"type": "TagKey", "name": billing_tag_key}]),
+              ["Cost", "TagKey", "TagValue", "Currency"]))
     meter_note = _text("billing-meter-note", (
         "**Input / output / cached cost:** the **Meter** column is Azure's unmodified billing label. "
         "Input, output, cache-read and cache-write meters are separate rows with their actual "
@@ -277,6 +294,6 @@ def billing_items():
             "**{BillingResource:name} · {TimeRange:label}.** Click a deployment for daily token meters. "
             "These are Azure billing amounts, **not user-attributed costs**. "
             "A nonempty NextPage means incomplete results. Keep auto-refresh off.")),
-        *deployment_rows, selected_group, overview, all_deployments, fallback,
+        *deployment_rows, tag_summary, selected_group, overview, all_deployments, fallback,
         _on_demand("billing-help", "Billing scope, pagination and troubleshooting", [intro, scope, meter_note]),
     ]

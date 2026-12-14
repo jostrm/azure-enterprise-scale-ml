@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+from functools import lru_cache, reduce
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -101,36 +103,90 @@ def nested(compiled, name):
     return deployment["properties"]["template"]
 
 
-def evaluate(value, parameters):
-    """Interpret only the pure ARM functions needed by subnet and DNS assertions."""
+def evaluate(value, parameters, template=None, index=0):
+    """Interpret a small allowlist of pure compiled ARM functions, never arbitrary Python."""
+    @lru_cache(None)
+    def variable(name):
+        return evaluate(template["variables"][name], parameters, template, index)
+
     if isinstance(value, dict):
-        return {key: evaluate(item, parameters) for key, item in value.items()}
+        return {key: evaluate(item, parameters, template, index) for key, item in value.items()}
     if isinstance(value, list):
-        return [evaluate(item, parameters) for item in value]
+        return [evaluate(item, parameters, template, index) for item in value]
     if not isinstance(value, str) or not value.startswith("["):
         return value
     functions = {
         "parameters": lambda name: parameters[name],
-        "union": lambda *objects: {key: item for obj in objects for key, item in obj.items()},
+        "variables": variable,
+        "copyIndex": lambda: index,
+        "union": lambda *objects: (list(dict.fromkeys(sum(objects, []))) if isinstance(objects[0], list)
+                                   else {key: item for obj in objects for key, item in obj.items()}),
         "createObject": lambda *pairs: dict(zip(pairs[::2], pairs[1::2])),
         "createArray": lambda *items: list(items),
         "empty": lambda item: not item,
-        "arm_if": lambda condition, yes, no: yes if condition else no,
+        "true": lambda: True,
+        "false": lambda: False,
+        "arm_not": lambda x: not x,
+        "arm_or": lambda *xs: any(xs),
+        "arm_and": lambda *xs: all(xs),
+        "greater": lambda a, b: a > b,
+        "lessOrEquals": lambda a, b: a <= b,
+        "greaterOrEquals": lambda a, b: a >= b,
+        "length": len,
+        "toLower": str.lower,
+        "first": lambda text: text[:1],
+        "endsWith": str.endswith,
+        "take": lambda xs, count: xs[:count],
+        "sub": lambda a, b: a - b,
+        "substring": lambda s, start, count: s[start:start + count],
+        "range": lambda start, count: range(start, start + count),
+        "string": str,
+        "concat": lambda *arrays: sum(arrays, []),
+        "contains": lambda xs, x: x in xs,
+        "replace": str.replace,
+        "join": lambda xs, separator: separator.join(xs),
+        "flatten": lambda xs: sum(xs, []),
+        "filter": lambda xs, f: list(filter(f, xs)),
+        "map": lambda xs, f: list(map(f, xs)),
+        "reduce": lambda xs, initial, f: reduce(f, xs, initial),
+        "tryGet": lambda obj, key: obj.get(key),
+        "coalesce": lambda *xs: next(x for x in xs if x is not None),
+        "resourceId": lambda kind, service, name: f"{kind}/{service}/{name}",
         "equals": lambda left, right: left == right,
         "split": lambda text, separator: text.split(separator),
         "format": lambda text, *args: text.format(*args),
     }
 
-    def walk(node):
+    def walk(node, bindings=None):
+        def visit(child):
+            return walk(child, bindings)
+
         if isinstance(node, ast.Constant):
             return node.value
+        if isinstance(node, ast.Attribute):
+            return visit(node.value)[node.attr]
         if isinstance(node, ast.Subscript):
-            return walk(node.value)[walk(node.slice)]
+            return visit(node.value)[visit(node.slice)]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            namespace = next(ns for ns in template["functions"] if ns["namespace"] == node.func.value.id)
+            definition = namespace["members"][node.func.attr]
+            args = {p["name"]: visit(arg) for p, arg in zip(definition["parameters"], node.args, strict=True)}
+            return evaluate(definition["output"]["value"], args, template)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            return functions[node.func.id](*[walk(argument) for argument in node.args])
+            name, args = node.func.id, node.args
+            if name == "arm_if":
+                return visit(args[1] if visit(args[0]) else args[2])
+            if name == "arm_lambda":
+                names = list(map(visit, args[:-1]))
+                return lambda *xs: walk(args[-1], {**(bindings or {}), **dict(zip(names, xs, strict=True))})
+            if name == "lambdaVariables":
+                return bindings[visit(args[0])]
+            if name == "fail":
+                raise ValueError(visit(args[0]))
+            return functions[name](*map(visit, args))
         raise AssertionError(f"Unreviewed ARM expression: {value}")
 
-    expression = re.sub(r"\bif\(", "arm_if(", value[1:-1])
+    expression = re.sub(r"\b(if|and|or|not|lambda)\(", r"arm_\1(", value[1:-1])
     return walk(ast.parse(expression, mode="eval").body)
 
 
@@ -316,3 +372,163 @@ def test_configuration_entrypoint_remains_existing_only_with_read_free_actual_id
     assert {child["condition"] for child in children if "condition" in child} == {
         "[parameters('enableSemanticCache')]", "[parameters('emitTokenMetrics')]",
     }
+
+
+def backend(name, owner):
+    return {"name": name, "endpoint": f"https://{name}.openai.azure.com",
+            "resourceId": f"/accounts/{name}", "costCenterId": owner, "weight": 7, "priority": 2}
+
+
+@pytest.fixture
+def gateway(compiled):
+    template = compiled["main"]["resources"][0]["properties"]["template"]
+    params = {name: spec.get("defaultValue") for name, spec in template["parameters"].items()}
+    params.update(apimServiceName="gateway", backendPoolName="shared-pool",
+                  aggregateTokensPerMinute=99000, callerTokensPerMinute=1234, retryCount=2,
+                  azureOpenAIBackends=[backend("aa1", "aa"), backend("bb1", "bb"), backend("cc1", "cc")],
+                  billingPools=[{"name": "pool-a", "costCenterId": "aa", "backends": ["aa1"]},
+                                {"name": "pool-c", "costCenterId": "cc", "backends": ["cc1"]}])
+    return template, params
+
+
+def policy(template, params):
+    return evaluate(template["resources"]["apiPolicy"]["properties"]["value"], params, template)
+
+
+def test_no_billing_preserves_compiled_policy_bytes(compiled, gateway):
+    template, params = gateway
+    params["billingPools"] = []
+    for item in params["azureOpenAIBackends"]:
+        del item["costCenterId"]
+    # Rendered at ca61b12; loadTextContent preserves the checkout's line endings.
+    expected = ("4c0b322ce33d8814df76384a4942c024e0d5167e4a72aa257472919155e12fda"
+                if b"\r\n" in (APIM / "policy.xml").read_bytes() else
+                "55080fc417e603ab65da07e3e37f678c62b6a0cd7c16ac9f1cb943930523388a")
+    assert hashlib.sha256(policy(template, params).encode()).hexdigest() == expected
+    for entry in (compiled["main"], template):
+        assert entry["parameters"]["billingPools"]["defaultValue"] == []
+    assert evaluate(template["resources"]["billingBackendPools"]["copy"]["count"], params, template) == 0
+
+
+def test_billing_pool_partitions_and_role_assignments(compiled, gateway):
+    template, params = gateway
+    configuration, _, assignments = compiled["main"]["resources"]
+    assert configuration["properties"]["parameters"]["billingPools"]["value"] == "[parameters('billingPools')]"
+    assert assignments["copy"]["count"] == "[length(parameters('azureOpenAIBackends'))]"
+    resources = template["resources"]
+    assert "billingBackendPools" in resources["apiPolicy"]["dependsOn"]
+    assert evaluate(resources["billingBackendPools"]["copy"]["count"], params, template) == 2
+    for resource, i, name, member in [("backendPool", 0, "shared-pool", "bb1"),
+                                      ("billingBackendPools", 0, "pool-a", "aa1"),
+                                      ("billingBackendPools", 1, "pool-c", "cc1")]:
+        pool = resources[resource]
+        assert "openAIBackends" in pool["dependsOn"]
+        assert evaluate(pool["name"], params, template, i) == "gateway/" + name
+        services = evaluate(pool["properties"]["pool"]["services"], params, template, i)
+        assert services == [{"id": f"Microsoft.ApiManagement/service/backends/gateway/{member}",
+                             "priority": 2, "weight": 7}]
+
+
+@pytest.mark.parametrize("change", [
+    lambda p, b: p[0].update(backends=[]),
+    lambda p, b: p[0].update(backends=["unknown"]),
+    lambda p, b: p[0].update(backends=["aa1", "aa1"]),
+    lambda p, b: p[1].update(backends=["cc1", "aa1"]),
+    lambda p, b: p[0].update(costCenterId="bb"),
+    lambda p, b: b[1].pop("costCenterId"),
+    lambda p, b: b[1].update(costCenterId=""),
+    lambda p, b: b.append(backend("dd1", "dd")),
+    lambda p, b: b.pop(1),
+    lambda p, b: p[1].update(name="POOL-A"),
+    lambda p, b: p[1].update(name="Shared-Pool"),
+    lambda p, b: b[1].update(name="POOL-A"),
+    lambda p, b: b[1].update(resourceId=b[0]["resourceId"].upper()),
+    lambda p, b: b[1].update(endpoint=b[0]["endpoint"] + "/"),
+    lambda p, b: b.extend(backend(f"bb{i}", "bb") for i in range(2, 32)),
+    lambda p, b: (b.extend(backend(f"aa{i}", "aa") for i in range(2, 32)),
+                  p[0].update(backends=[f"aa{i}" for i in range(1, 32)])),
+])
+def test_billing_rejects_invalid_partitions_in_template(gateway, change):
+    template, params = gateway
+    change(params["billingPools"], params["azureOpenAIBackends"])
+    with pytest.raises(ValueError, match="billing"):
+        evaluate(template["resources"]["openAIBackends"]["copy"]["count"], params, template)
+
+
+@pytest.mark.parametrize("name", ['pool"bad', "pool\\bad", "pool&bad", "pool__RETRY_COUNT__"])
+def test_billing_refuses_unsafe_default_pool(gateway, name):
+    template, params = gateway
+    params["backendPoolName"] = name
+    with pytest.raises(ValueError, match="billing"):
+        evaluate(template["resources"]["openAIBackends"]["copy"]["count"], params, template)
+
+
+@pytest.mark.parametrize("extras", [False, True])
+def test_billing_guard_route_limits_and_cache_are_bound_to_overlay(gateway, extras):
+    template, params = gateway
+    if extras:
+        params.update(enableSemanticCache=True, embeddingsBackendUrl="https://example.invalid",
+                      semanticCacheConnectionString="offline", entraTenantId="tenant",
+                      entraAudiences=["api://test"], userTokensPerMinute=100, emitTokenMetrics=True,
+                      applicationInsightsLoggerName="logger")
+    root = ET.fromstring(policy(template, params))
+    inbound = root.find("inbound")
+    guard = inbound[0]
+    assert guard.tag == "choose" and guard.get("id") == "aifactory-billing-guard"
+    assert inbound[1].tag == "base" and [node.tag for node in guard] == ["when"]
+    project = 'context.Variables.GetValueOrDefault<string>("aifactory-billing-project", "")'
+    assert guard.find("when").get("condition") == (
+        '@(context.Request.Headers.ContainsKey("x-aifactory-project-id") && '
+        '!context.Variables.ContainsKey("aifactory-billing-project"))')
+    assert guard.find("when/return-response/set-status").get("code") == "503"
+    pool = '@(context.Variables.GetValueOrDefault<string>("aifactory-billing-pool", "shared-pool"))'
+    assert root.find("backend/retry/set-backend-service").get("backend-id") == pool
+    assert root.find("backend/retry").get("condition") == "@(context.Response != null && context.Response.StatusCode == 429)"
+    limits = inbound.findall("llm-token-limit")
+    assert [(x.get("counter-key"), x.get("tokens-per-minute")) for x in limits[:2]] == [
+        (pool, "99000"), ("@(context.Subscription.Id)", "1234")]
+    vary = inbound.findall("llm-semantic-cache-lookup/vary-by")
+    if extras:
+        assert [node.text for node in vary] == ["@(context.Subscription.Id)", limits[2].get("counter-key"), f"@({project})"]
+    else:
+        assert not vary
+
+
+def test_compiled_policy_composes_with_reviewed_overlay_and_rejects_drift(gateway):
+    import importlib.util
+    path = APIM.parents[2] / "copy_to_local_settings/automation/coreteam/finops/gateway_telemetry.py"
+    spec = importlib.util.spec_from_file_location("gateway_telemetry", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    example = path.parents[3] / "ai-gateway/apim.billing.dev.example.json"
+    config, review, _ = m._combined(json.loads(example.read_text()))
+    template, params = gateway
+    params.update(review["api"], enableSemanticCache=True, embeddingsBackendUrl="https://example.invalid",
+                  semanticCacheConnectionString="offline")
+    pool = params["backendPoolName"]
+    original = policy(template, params)
+    xml = m.build_policy(original, config, default_pool=pool)
+    assert m.build_policy(xml, config, default_pool=pool) == xml
+    root = ET.fromstring(xml)
+    assert root.find("inbound")[3].get("id") == m.PROJECT_POLICY_IDS[0]
+    assert root.find("inbound")[4].get("id") == "aifactory-billing-guard"
+    assert ET.tostring(root.find("backend")) == ET.tostring(ET.fromstring(original).find("backend"))
+    assert root.find(".//rewrite-uri") is not None and root.find(".//set-body") is not None
+    previous = json.loads(json.dumps(config))
+    config["projects"][0]["allowedCallers"][0]["clientId"] = config["tenantId"]
+    migrated = m.build_policy(xml, config, previous_config=previous, default_pool=pool)
+    assert migrated != xml
+    for xpath, attr, replacement in [
+        ("backend/retry/set-backend-service", "backend-id", "default-pool"),
+        ("inbound/llm-token-limit", "counter-key", "shared"),
+        ("inbound/choose[2]/when", "condition", "@(false)"),
+        ("inbound/llm-semantic-cache-lookup/vary-by[last()]", None, '@("aifactory-billing-project")'),
+    ]:
+        changed = ET.fromstring(migrated)
+        node = changed.find(xpath)
+        if attr:
+            node.set(attr, replacement)
+        else:
+            node.text = replacement
+        with pytest.raises(m.GatewayError):
+            m.build_policy(ET.tostring(changed, encoding="unicode"), config, default_pool=pool)

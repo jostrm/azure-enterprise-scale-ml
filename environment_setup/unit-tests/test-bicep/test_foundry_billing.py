@@ -75,7 +75,7 @@ class FoundryBillingTests(unittest.TestCase):
                                 "Resource Graph pickers require an explicit subscription scope")
 
     def test_queries_are_live_synchronous_arm_post_with_custom_shared_time(self):
-        self.assertEqual(len(self.producers), 5)
+        self.assertEqual(len(self.producers), 6)
         self.assertEqual(self.arm, [])
         for name, producer in self.producers.items():
             with self.subTest(item=name):
@@ -103,7 +103,7 @@ class FoundryBillingTests(unittest.TestCase):
         self.assertEqual(overview["dataset"]["filter"]["dimensions"]["name"], "ResourceType")
         self.assertEqual(self.endpoint("billing-resources")["path"],
                          "{BillingSubscription}/providers/Microsoft.CostManagement/query")
-        for name in ("billing-resource-meters", "billing-deployments",
+        for name in ("billing-resource-meters", "billing-deployments", "billing-tags",
                      "billing-deployment-daily", "billing-all-deployments-daily"):
             with self.subTest(item=name):
                 endpoint = self.endpoint(name)
@@ -151,6 +151,30 @@ class FoundryBillingTests(unittest.TestCase):
         exports = self.by_name["billing-deployments"]["content"]["exportedParameters"]
         self.assertEqual({e["parameterName"]: e["fieldName"] for e in exports},
                          {"BillingDeployment": "DeploymentTag", "BillingCurrency": "Currency"})
+
+    def test_billing_tag_summary_is_an_independent_on_demand_resource_breakdown(self):
+        group = self.by_name["billing-tag-details"]["content"]
+        self.assertEqual(group["loadType"], "explicit")
+        self.assertIn("costCenter", group["loadButtonText"])
+        self.assertEqual([item["name"] for item in group["items"]],
+                         ["billing-tags-source", "billing-tags", "billing-tags-status"])
+        expected = self.body("billing-deployments")
+        expected["dataset"]["grouping"] = [{"type": "TagKey", "name": "costCenter"}]
+        self.assertEqual(self.body("billing-tags"), expected)
+        rows = self.by_name["billing-tags"]["content"]
+        self.assertNotIn("exportedParameters", rows)
+        self.assertIn("Unattributed", rows["title"])
+        settings = self.endpoint("billing-tags")["transformers"][0]["settings"]
+        self.assertEqual(settings["tablePath"], "$.rows")
+        self.assertEqual({c["columnid"]: c["path"] for c in settings["columns"]},
+                         {"Cost": "$[0]", "TagKey": "$[1]", "TagValue": "$[2]", "Currency": "$[3]"})
+        self.assertIn("Cost, TagKey, TagValue, Currency",
+                      self.by_name["billing-tags-status"]["content"]["title"])
+
+    def test_billing_fragment_rejects_reserved_or_unbounded_tag_keys(self):
+        for key in ("Project", "DEPLOYMENT", "Agent.Name", "aifProjectId", "{TimeRange}", "a" * 65):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.module.billing_items(key)
 
     def test_every_post_has_always_visible_pagination_and_column_contract(self):
         for item in self.items:
@@ -210,7 +234,7 @@ class FoundryBillingTests(unittest.TestCase):
         self.assertNotEqual(chart["visualization"], "piechart")
 
     def test_one_response_feeds_rows_status_and_chart_without_more_arm_calls(self):
-        for name in ("billing-resources", "billing-deployments", "billing-deployment-daily",
+        for name in ("billing-resources", "billing-deployments", "billing-tags", "billing-deployment-daily",
                      "billing-all-deployments-daily", "billing-resource-meters"):
             query = json.loads(self.by_name[name]["content"]["query"])
             status = json.loads(self.by_name[name + "-status"]["content"]["query"])

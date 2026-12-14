@@ -1,5 +1,6 @@
 """Offline contracts for scoped, metadata-only gateway identity collection."""
 import copy
+import hashlib
 import html
 import importlib.util
 import json
@@ -76,6 +77,123 @@ def xml_response(policy):
         if node.text and node.text.lstrip().startswith(("@(", "@{")):
             node.text = encode(node.text)
     return {"properties": {"format": "xml", "value": ET.tostring(root, encoding="unicode")}}
+
+
+def billed():
+    c = project_config()
+    c["projects"][0]["billing"] = {"pattern": "A", "backendPoolName": "engineering"}
+    c["projects"][1]["billing"] = {"pattern": "B", "backendPoolName": "shared",
+        "deployments": {"gpt-5.1": "gpt-5.1--synthetic-probe"}}
+    return c
+
+
+class BillingPolicies(unittest.TestCase):
+    def test_live_inventory_checks_pool_membership_and_operation_inheritance(self):
+        m = load()
+        review = json.loads((HELPER.parents[3] / "ai-gateway/apim.billing.dev.example.json").read_text())
+        t, c, shared = m._combined(review)
+        arm = FakeArm(m)
+        prefix = t["gatewayResourceId"] + "/backends/"
+        ops = t["gatewayResourceId"] + "/apis/example-openai/operations"
+        arm.resources[ops] = {"value": [{"name": name, "properties": {"method": "POST", "urlTemplate": url}}
+                                       for name, url in m.OPERATIONS.items()]}
+        for b in c["api"]["azureOpenAIBackends"]:
+            rid = b["resourceId"]
+            arm.resources[rid] = {"id": rid, "kind": "AIServices", "tags": {"costCenter": b["costCenterId"]},
+                "properties": {"endpoints": {"OpenAI Language Model Instance API": b["endpoint"] + "/"}}}
+            arm.resources[prefix+b["name"]] = {"id": prefix+b["name"],
+                "properties": {"resourceId": rid, "url": b["endpoint"] + "/openai"}}
+        arm.resources[rid+"/deployments"] = {"value": [{"id": rid+"/deployments/gpt-5.1--design",
+            "name": "gpt-5.1--design", "tags": {"costCenter": "engineering", "aifProjectId": "design"},
+            "properties": {}}]}
+        for pool in c["api"]["billingPools"] + [{"name":"default-pool", "backends":["default-west"]}]:
+            path = prefix + pool["name"]
+            arm.resources[path] = {"id": path, "properties": {"type": "Pool", "pool": {
+                "services": [{"id": prefix + name} for name in pool["backends"]]}}}
+        m._billing_preflight(arm, c, shared)
+        path = ops + "/responses/policies/policy"
+        arm.resources[path] = {"properties": {"format": "rawxml", "value": POLICY}}
+        with self.assertRaisesRegex(m.GatewayError, "inherit"):
+            m._billing_preflight(arm, c, shared)
+        del arm.resources[path]
+        services = arm.resources[prefix+"finance-pool"]["properties"]["pool"]["services"]
+        services[1]["id"] = prefix + "default-west"
+        with self.assertRaisesRegex(m.GatewayError, "membership"):
+            m._billing_preflight(arm, c, shared)
+        self.assertEqual({r[0] for r in arm.calls}, {"GET"})
+
+    def test_live_plan_rejects_drift_before_writes(self):
+        m = load()
+        review = json.loads((HELPER.parents[3] / "ai-gateway/apim.billing.dev.example.json").read_text())
+        arm = FakeArm(m)
+        arm.account_value = {"id": review["subscriptionId"], "tenantId": review["tenantId"]}
+        members = review["api"]["azureOpenAIBackends"]
+        for b in members:
+            rid = b["resourceId"]
+            arm.resources[rid] = {"id": rid, "kind": "OpenAI", "properties": {"endpoint": b["endpoint"]},
+                                  "tags": {"costCenter": b["costCenterId"]}}
+        with self.assertRaisesRegex(m.GatewayError, "tag"):
+            arm.resources[members[2]["resourceId"]]["tags"] = {}
+            m.run(review, apply=True, client=arm)
+        self.assertNotIn("PUT", [call[0] for call in arm.calls])
+
+    def test_retry_cannot_change_cost_owner(self):
+        m = load()
+        root = ET.fromstring(POLICY)
+        for backend in ('"default"', 'context.Request.Headers["pool"][0]'):
+            retry = root.find("backend/retry")
+            retry.insert(0, ET.Element("set-backend-service", {"backend-id": "@(" + backend + ")"}))
+            with self.assertRaisesRegex(m.GatewayError, "billing"):
+                m.build_policy(ET.tostring(root, encoding="unicode"), billed(), default_pool="default")
+
+    def test_legacy_bytes(self):
+        for c, digest in [(config(), "e47a15be5bbeff82c08e243bbb21f0fd11b48c2a84200d89c02dfc449803effb"),
+                          (project_config(), "6240d3eafb1dd16d9f15c55ab6437207cb1bb8a01b4f0a87bdfc9238a290c91b")]:
+            self.assertEqual(hashlib.sha256(load().build_policy(POLICY, c).encode()).hexdigest(), digest)
+
+    def test_only_authorized_metadata_selects_target(self):
+        m = load()
+        node = m._project_policies(m.validate_config(billed()))["inbound"].find("when")
+        route = node.find("choose[last()]")
+        self.assertLess(list(node).index(node.find("choose[2]")), list(node).index(route))
+        self.assertEqual(node.find("choose[2]//set-status").get("code"), "403")
+        self.assertIn(m.PROJECT_VARIABLE, node.find("set-variable[@name='aifactory-billing-project']").get("value"))
+        self.assertNotIn("Request.Headers", ET.tostring(route, encoding="unicode"))
+        a, b = route.findall("when")
+        self.assertIn("research-agent", a.get("condition"))
+        self.assertEqual(a.find("set-variable").get("value"), "engineering")
+        self.assertIsNone(a.find(".//set-body"))
+        self.assertEqual(b.find("set-variable").get("value"), "shared")
+        mapping = b.find("set-variable[@name='aifactory-billing-deployment']").get("value")
+        for part in ('MatchedParameters', '"deployment"', '"responses"', '"v1-responses"', 'preserveContent: true',
+                     '["model"]', '== "gpt-5.1"', 'return "gpt-5.1--synthetic-probe"', 'return "";'):
+            self.assertIn(part, mapping)
+        self.assertEqual(b.find("choose//set-status").get("code"), "403")
+        self.assertIn("IsNullOrEmpty", b.find("choose/when").get("condition"))
+        self.assertIn("aifactory-billing-deployment", b.find(".//rewrite-uri").get("template"))
+        self.assertIn('["model"] =', b.find(".//set-body").text)
+        self.assertIsNone(b.find(".//trace"))
+        self.assertNotIn("Request.Body", ET.tostring(node.find("trace"), encoding="unicode"))
+
+    def test_billing_requires_reviewed_pair_and_retry(self):
+        m = load()
+        with self.assertRaisesRegex(m.GatewayError, "combined"):
+            m.run(billed(), client=FakeArm(m))
+        with self.assertRaisesRegex(m.GatewayError, "billing"):
+            m.build_policy(POLICY, billed())
+
+    def test_reject_invalid_billing(self):
+        m = load()
+        b = billed()["projects"][1]["billing"]
+        for bad in [None, {}, dict(b, pattern="C"), dict(b, pattern="A"), dict(b, extra=True),
+                    dict(b, backendPoolName="a/b"), dict(b, deployments={}),
+                    *(dict(b, deployments={model: target}) for model, target in [
+                        ("x", "x--another"), ("x?", "x?--synthetic-probe"),
+                        ("x"*49, "x"*49+"--synthetic-probe"), ("x", None)])]:
+            c = billed()
+            c["projects"][1]["billing"] = bad
+            with self.subTest(bad=bad), self.assertRaises(m.GatewayError):
+                m.validate_config(c)
 
 
 class FakeArm:

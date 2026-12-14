@@ -595,6 +595,42 @@ class FinOpsTests(unittest.TestCase):
         names = [item["name"] for item in all_items(workbook["items"])]
         self.assertLess(names.index("billing-heading"), names.index("requester-totals"))
 
+    def test_billing_tag_config_is_optional_exact_and_bounded(self):
+        self.assertNotIn("billingTagKey", self.module.validate_config(config()))
+        for key in ("A", "Tag_1.a-b", "Z" * 64):
+            with self.subTest(key=key):
+                card = {**config(), "billingTagKey": key}
+                self.assertEqual(self.module.validate_config(card)["billingTagKey"], key)
+        for key in (None, True, 1, [], {}, "", "1tag", "_tag", "tag ", "tag\n", "Täg",
+                    "a" * 65, "a/b", "{BillingResource}", "DePloyment", "PROJECT", "Agent.Name", "AIFProjectID"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "billingTagKey"):
+                self.module.validate_config({**config(), "billingTagKey": key})
+
+    def test_custom_billing_tag_survives_refresh_without_changing_deployment_or_estimates(self):
+        original = self.module.build_workbook(self.kong_config())
+        params = {p["name"]: p for p in all_parameters(original)}
+        self.assertNotIn("billingTagKey", json.loads(params["Configuration"]["value"]))
+        key = "Finance.CC_1-Org"
+        card = {**self.kong_config(), "billingTagKey": key}
+        workbook = self.module.build_workbook(card)
+        saved = {p["name"]: p for p in all_parameters(workbook)}
+        self.assertEqual(json.loads(saved["Configuration"]["value"]), self.module.validate_config(card))
+        source = saved["BillingData_billing_tags"]
+        body = json.loads(json.loads(source["query"])["data"])
+        self.assertEqual(body["dataset"]["grouping"], [{"type": "TagKey", "name": key}])
+        self.assertEqual(saved["BillingData_billing_deployments"], params["BillingData_billing_deployments"])
+        items = {i["name"]: i["content"] for i in all_items(workbook["items"])}
+        self.assertIn(key, items["billing-tag-details"]["loadButtonText"])
+        self.assertIn(key, items["billing-tags"]["title"])
+        for item in original["items"]:
+            if item["name"] in ("requester-view", "usage-view"):
+                self.assertEqual(items[item["name"]], item["content"])
+        source["value"] = '{"rows":[["STALE COST"]]}'
+        self.assertEqual(self.module.render_workbook(existing=json.dumps(workbook)), self.module.build_workbook(card))
+        saved["Configuration"]["value"] = json.dumps({**card, "billingTagKey": "Project"})
+        with self.assertRaisesRegex(ValueError, "billingTagKey"):
+            self.module.render_workbook(existing=workbook)
+
     def test_query_resource_pickers_follow_native_serialized_contract(self):
         parameters = all_parameters(self.module.build_workbook())
         for parameter in parameters:

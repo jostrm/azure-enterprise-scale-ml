@@ -1,5 +1,5 @@
 <policies>
-  <inbound>
+  <inbound>__BILLING_GUARD__
     <base />
     __ENTRA_VALIDATION__
     <llm-token-limit counter-key="azure-openai-gpt55-pool-global" tokens-per-minute="__AGGREGATE_TPM__" estimate-prompt-tokens="true" retry-after-header-name="Retry-After" />

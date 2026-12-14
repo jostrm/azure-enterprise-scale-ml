@@ -12,6 +12,13 @@ APIM is deliberately the only Azure OpenAI traffic controller. It applies aggreg
 
 ## Why Kong does not directly load-balance Azure OpenAI
 
+For [native billing targets](../apim/readme.md#native-billing-targets), Kong
+passes the optional project header unchanged. It neither authorizes a cost
+center nor rewrites a model or retries model requests. APIM alone routes
+authorized requests; edge observations do not add usage. In Cost Analysis use
+the account billing key for A or the Foundry `deployment` tag for B, never an
+edge header. See [finance setup](../readme.md#native-azure-cost-analysis-by-billing-target).
+
 The old content in this folder was an unfinished proof of concept, not a safe deployable gateway. It contained one hard-coded Azure OpenAI endpoint, required a shared Azure OpenAI API key, referenced pipeline files that did not exist, and only limited requests—not tokens.
 
 Kong OSS provides weighted round-robin and can mark a target unhealthy after a `429`, but it does not provide Azure OpenAI token accounting or a `Retry-After`-aware cooldown. Direct multi-subscription routing would also require secure per-backend Azure OpenAI authentication. Routing Kong to APIM retains the complete, supported implementation instead of creating two conflicting quota controllers.

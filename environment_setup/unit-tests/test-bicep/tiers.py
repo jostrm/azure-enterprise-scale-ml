@@ -101,6 +101,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "test_dashboard_only.py",
         "test_dashboard_usage.py",
         "test_foundry_billing.py",
+        "unit/test_foundry_billing_targets.py",
         "test_gateway_telemetry.py",
         "test_gateway_navigation.py",
         "unit/test_kong_edge.py",

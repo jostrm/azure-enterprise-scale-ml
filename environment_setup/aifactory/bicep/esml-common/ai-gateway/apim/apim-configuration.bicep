@@ -1,6 +1,9 @@
 targetScope = 'resourceGroup'
 
 import {
+  billingGuardXml
+  billingPolicyXml
+  billingPoolExpression
   clientLimitsXml
   entraValidationXml
   semanticCacheLookupXml
@@ -22,7 +25,7 @@ param apiPath string
 param backendPoolName string
 
 @minValue(1)
-@description('Aggregate TPM admitted by APIM. Set to 80-90% of the total TPM of all backend deployments.')
+@description('Aggregate TPM admitted by APIM per pool. With billing, size for the smallest pool.')
 param aggregateTokensPerMinute int
 
 @minValue(1)
@@ -37,6 +40,10 @@ param retryCount int
 @minLength(1)
 @description('Azure OpenAI backends. Each object requires name, endpoint, resourceId, and weight; priority is optional and defaults to 1.')
 param azureOpenAIBackends array
+
+@maxLength(100)
+@description('Optional dedicated pools: {name, costCenterId, backends: [backend names]}. Requires costCenterId on every backend and 1-30 separate default backends.')
+param billingPools array = []
 
 @minValue(0)
 @description('Requests per minute allowed from one client IP address. 0 turns the limit off.')
@@ -82,10 +89,55 @@ param embeddingsBackendUrl string = ''
 @description('Connection string of the external Redis with RediSearch that APIM uses as its cache.')
 param semanticCacheConnectionString string = ''
 
-var backendEndpoints = [for backend in azureOpenAIBackends: endsWith(backend.endpoint, '/') ? substring(backend.endpoint, 0, length(backend.endpoint) - 1) : backend.endpoint]
+func unique(values array) bool => length(union(values, values)) == length(values)
+
+func validIdentifier(value string, owner bool) bool => !contains([
+  !empty(value)
+  length(value) <= (owner ? 64 : 80)
+  contains('abcdefghijklmnopqrstuvwxyz0123456789', first(toLower(value)))
+  empty(filter(range(0, length(value)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789._-', substring(owner ? value : toLower(value), i, 1))))
+], false)
+
+func origin(url string) string => endsWith(url, '/') ? take(url, length(url) - 1) : url
+
+func poolServices(service string, members array) array => map(members, backend => {
+  id: resourceId('Microsoft.ApiManagement/service/backends', service, backend.name)
+  priority: backend.?priority ?? 1
+  weight: backend.?weight ?? 1
+})
+
+var billingEnabled = !empty(billingPools)
 var embeddingsBackendName = '${backendPoolName}-embeddings'
+var backendNames = map(azureOpenAIBackends, backend => backend.name)
+var resourceNames = concat([backendPoolName], backendNames, map(billingPools, pool => pool.name), enableSemanticCache ? [embeddingsBackendName] : [])
+var assigned = flatten(map(billingPools, pool => pool.backends))
+var defaultBackends = filter(azureOpenAIBackends, backend => !contains(assigned, backend.name))
+var defaultOwners = map(defaultBackends, backend => backend.?costCenterId ?? '')
+
+// Validate before creating any backend, even for direct template deployments. APIM
+// names share one namespace. Member references, unlike name collisions, are exact.
+var billingChecks = [
+  unique(map(resourceNames, name => toLower(name)))
+  empty(filter(resourceNames, name => !validIdentifier(name, false)))
+  !contains(backendPoolName, '__')
+  unique(map(azureOpenAIBackends, backend => toLower(origin(backend.resourceId))))
+  unique(map(azureOpenAIBackends, backend => toLower(origin(backend.endpoint))))
+  empty(filter(azureOpenAIBackends, backend => !validIdentifier(backend.?costCenterId ?? '', true)))
+  unique(assigned)
+  empty(filter(assigned, name => !contains(backendNames, name)))
+  length(defaultBackends) >= 1 && length(defaultBackends) <= 30
+  length(union(defaultOwners, defaultOwners)) == 1
+  empty(filter(billingPools, pool => empty(pool.backends) || length(pool.backends) > 30))
+  empty(filter(billingPools, pool => !empty(filter(azureOpenAIBackends, backend => contains(pool.backends, backend.name) && (backend.?costCenterId ?? '') != pool.costCenterId))))
+]
+var checkedBackends = !billingEnabled ? azureOpenAIBackends : contains(billingChecks, false)
+  ? fail('Invalid billing partition. Require distinct resources and names, disjoint pools of 1-30 known backends and one matching costCenterId per pool, including default.')
+  : azureOpenAIBackends
+
+var poolExpression = billingEnabled ? billingPoolExpression(backendPoolName) : backendPoolName
 var policyReplacements = [
-  { token: '__BACKEND_POOL_NAME__', value: backendPoolName }
+  { token: '__BILLING_GUARD__', value: billingEnabled ? billingGuardXml() : '' }
+  { token: '__BACKEND_POOL_NAME__', value: poolExpression }
   { token: '__AGGREGATE_TPM__', value: string(aggregateTokensPerMinute) }
   { token: '__CALLER_TPM__', value: string(callerTokensPerMinute) }
   { token: '__RETRY_COUNT__', value: string(retryCount) }
@@ -96,24 +148,27 @@ var policyReplacements = [
   {
     token: '__SEMANTIC_CACHE_LOOKUP__'
     value: semanticCacheLookupXml(enableSemanticCache, embeddingsBackendName, semanticCacheScoreThreshold,
-      !empty(embeddingsBackendUrl) && !empty(semanticCacheConnectionString), entraTenantId)
+      !empty(embeddingsBackendUrl) && !empty(semanticCacheConnectionString), entraTenantId, billingEnabled)
   }
   { token: '__SEMANTIC_CACHE_STORE__', value: semanticCacheStoreXml(enableSemanticCache, semanticCacheDurationSeconds) }
 ]
-var policyXml = reduce(policyReplacements, loadTextContent('./policy.xml'), (xml, item) => replace(xml, item.token, item.value))
+var policyTemplate = loadTextContent('./policy.xml')
+var rawPolicy = billingEnabled ? replace(policyTemplate, 'azure-openai-gpt55-pool-global', poolExpression) : policyTemplate
+var renderedPolicy = reduce(policyReplacements, rawPolicy, (xml, item) => replace(xml, item.token, item.value))
+var policyXml = billingEnabled ? billingPolicyXml(renderedPolicy) : renderedPolicy
 
 resource apimService 'Microsoft.ApiManagement/service@2024-05-01' existing = {
   name: apimServiceName
 }
 
-resource openAIBackends 'Microsoft.ApiManagement/service/backends@2024-05-01' = [for (backend, index) in azureOpenAIBackends: {
+resource openAIBackends 'Microsoft.ApiManagement/service/backends@2024-05-01' = [for backend in checkedBackends: {
   parent: apimService
   name: backend.name
   properties: {
     title: backend.name
-    description: 'Azure OpenAI backend for ${backendPoolName}'
+    description: billingEnabled ? 'Azure OpenAI backend for ${backend.costCenterId}' : 'Azure OpenAI backend for ${backendPoolName}'
     protocol: 'http'
-    url: '${backendEndpoints[index]}/openai'
+    url: '${origin(backend.endpoint)}/openai'
     resourceId: backend.resourceId
     tls: {
       validateCertificateChain: true
@@ -150,14 +205,30 @@ resource backendPool 'Microsoft.ApiManagement/service/backends@2024-05-01' = {
     description: 'Weighted, active-active Azure OpenAI pool with 429 circuit breakers.'
     type: 'Pool'
     pool: {
-      services: [for (backend, index) in azureOpenAIBackends: {
-        id: openAIBackends[index].id
-        priority: backend.?priority ?? 1
-        weight: backend.?weight ?? 1
-      }]
+      services: poolServices(apimServiceName, billingEnabled ? defaultBackends : azureOpenAIBackends)
     }
   }
+  dependsOn: [
+    openAIBackends
+  ]
 }
+
+resource billingBackendPools 'Microsoft.ApiManagement/service/backends@2024-05-01' = [for pool in billingPools: {
+  parent: apimService
+  name: pool.name
+  #disable-next-line BCP035
+  properties: {
+    title: pool.name
+    description: 'Dedicated Azure OpenAI pool for ${pool.costCenterId}'
+    type: 'Pool'
+    pool: {
+      services: poolServices(apimServiceName, filter(checkedBackends, backend => contains(pool.backends, backend.name)))
+    }
+  }
+  dependsOn: [
+    openAIBackends
+  ]
+}]
 
 resource api 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
   parent: apimService
@@ -262,6 +333,7 @@ resource apiPolicy 'Microsoft.ApiManagement/service/apis/policies@2024-05-01' = 
   }
   dependsOn: [
     backendPool
+    billingBackendPools
     apiOperations
     semanticCache
     embeddingsBackend

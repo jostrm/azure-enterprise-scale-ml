@@ -40,6 +40,7 @@ Open this directory as an Obsidian vault, or read the Markdown directly. No plug
 - [[Agent-Factory]], [[Chat-and-Grounding]], [[MCP-Boundary]].
 - [[Lake-and-Data-Lineage]], [[Retrieval-Provenance]].
 - [[ADR-001-Dual-Graph]] — proposed integration architecture, not an invented accepted historical decision.
+- [[ADR-002-Tag-Routed-Billing-Targets]] — proposed native Cost Analysis attribution through authorized Foundry targets.
 
 ## Reading the evidence
 

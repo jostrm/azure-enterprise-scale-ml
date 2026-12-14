@@ -23,6 +23,19 @@ spec.loader.exec_module(gw)
 from apim_gateway_config import load_config
 
 
+def test_billing_example_binds_both_patterns_without_publishing_callers():
+    config = load_config(EXAMPLES / "apim.billing.dev.example.json", "dev", {})
+    plan = gw.review_plan(config)
+    assert {p["billing"]["pattern"] for p in plan["billing"]["targets"]} == {"A", "B"}
+    assert "allowedCallers" not in json.dumps(plan)
+    assert plan["billing"]["armEvidence"] == "unknown"
+    runner = gw.Deployment(config, Mock(), cli=Mock())
+    runner.service = {"identity": {"type": "SystemAssigned", "principalId": "33333333-3333-3333-3333-333333333333"}}
+    params = runner.parameters("configuration")
+    assert params["billingPools"] == config["api"]["billingPools"]
+    assert "billingTelemetry" not in params
+
+
 @pytest.fixture
 def consumer_area():
     area = ROOT / ".apim-examples-unit" / uuid.uuid4().hex

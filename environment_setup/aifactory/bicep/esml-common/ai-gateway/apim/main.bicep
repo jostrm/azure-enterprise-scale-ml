@@ -19,7 +19,7 @@ param apiPath string = 'openai'
 param backendPoolName string = 'aoai-gpt55-pool'
 
 @minValue(1)
-@description('Aggregate TPM admitted by APIM. Set to 80-90% of the total TPM of all backend deployments.')
+@description('Aggregate TPM admitted by APIM per pool. With billing, size for the smallest pool.')
 param aggregateTokensPerMinute int
 
 @minValue(1)
@@ -40,6 +40,10 @@ param apimManagedIdentityPrincipalId string = ''
 @minLength(1)
 @description('Azure OpenAI backends. Each object requires name, endpoint, resourceId, and weight; priority is optional and defaults to 1. All production backends should use priority 1 and expose identically named deployments.')
 param azureOpenAIBackends array
+
+@maxLength(100)
+@description('Optional dedicated pools: {name, costCenterId, backends: [backend names]}. Requires costCenterId on every backend and 1-30 separate default backends. Reapply the authorized billing overlay after publication.')
+param billingPools array = []
 
 @minValue(0)
 @description('Requests per minute allowed from one client IP address. 0 turns the limit off.')
@@ -100,6 +104,7 @@ module apimConfiguration 'apim-configuration.bicep' = {
     callerTokensPerMinute: callerTokensPerMinute
     retryCount: retryCount
     azureOpenAIBackends: azureOpenAIBackends
+    billingPools: billingPools
     clientIpRequestsPerMinute: clientIpRequestsPerMinute
     clientIpTokensPerMinute: clientIpTokensPerMinute
     userTokensPerMinute: userTokensPerMinute
@@ -147,6 +152,10 @@ module apimOpenAIUserAssignments 'openai-role-assignment.bicep' = [for backend i
     azureOpenAIResourceName: last(split(backend.resourceId, '/'))
     apimManagedIdentityPrincipalId: apimManagedIdentityPrincipalId
   }
+  // Do not grant access to a partition that configuration validation rejected.
+  dependsOn: [
+    apimConfiguration
+  ]
 }]
 
 output apimApiId string = apimConfiguration.outputs.apimApiId

@@ -81,6 +81,87 @@ def config(managed=False, create=False):
     return validate_config(c, "dev")
 
 
+def billing_config(pattern="B"):
+    c = config()
+    a = c["api"]
+    a["azureOpenAIBackends"][0]["costCenterId"] = "shared"
+    a["azureOpenAIBackends"].append({"name": "owned", "costCenterId": "engineering", "weight": 1,
+        "endpoint": "https://owned.openai.azure.com", "resourceId": BACKEND.replace("aoai-one", "owned")})
+    a["billingPools"] = [{"name": "bill", "costCenterId": "engineering", "backends": ["owned"]}]
+    billing = {"pattern": pattern, "backendPoolName": "bill"}
+    if pattern == "B":
+        billing["deployments"] = {"model": "model--alpha"}
+    c["billingTelemetry"] = {"tenantId": TENANT, "gatewayResourceId": gw.service_id(c),
+        "workspaceResourceId": RG + "/providers/Microsoft.OperationalInsights/workspaces/logs",
+        "apiIds": ["chat-api"], "audiences": ["https://cognitiveservices.azure.com"],
+        "projects": [{"projectId": "alpha", "costCenterId": "engineering", "synthetic": False,
+                      "allowedCallers": [{"objectId": PRINCIPAL, "clientId": SUB, "requesterKind": "user"}],
+                      "billing": billing}]}
+    return c
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda c,a,p: a.update(backendPoolName="shared__RETRY_COUNT__"),
+    lambda c,a,p: a["azureOpenAIBackends"].append({"name":"extra", "costCenterId":"unrelated", "weight":1,
+        "resourceId": BACKEND.replace("aoai-one", "extra"), "endpoint":"https://extra.openai.azure.com"}),
+    lambda c,a,p: p["billing"].update(backendPoolName="absent"),
+    lambda c,a,p: p.update(costCenterId="another"),
+    lambda c,a,p: a["billingPools"][0]["backends"].append("aoai-one"),
+    lambda c,a,p: a["billingPools"][0].update(backends=["owned", "owned"]),
+    lambda c,a,p: a["billingPools"][0].update(name="CHAT-POOL"),
+    lambda c,a,p: a["azureOpenAIBackends"][1].update(costCenterId="wrong"),
+    lambda c,a,p: a["azureOpenAIBackends"][1].update(endpoint=a["azureOpenAIBackends"][0]["endpoint"]),
+    lambda c,a,p: a.update(billingTagKey="DEPLOYMENT"),
+    lambda c,a,p: c["billingTelemetry"].update(apiIds=["wrong"]),
+    lambda c,a,p: c.pop("billingTelemetry"),
+    lambda c,a,p: a.pop("billingPools"),
+    lambda c,a,p: p["billing"].update(deployments={f"m{i}": f"m{i}--alpha" for i in range(33)}),
+])
+def test_billing_pair_must_be_unambiguous(mutate):
+    c = billing_config()
+    mutate(c, c["api"], c["billingTelemetry"]["projects"][0])
+    with pytest.raises(GatewayError):
+        validate_config(c, "dev")
+
+
+def test_billing_plan_binds_and_redacts_callers(modules):
+    c = validate_config(billing_config(), "dev")
+    plan = gw.review_plan(c, modules)
+    assert plan["billing"]["armEvidence"] == "unknown"
+    assert PRINCIPAL not in json.dumps(plan)
+    assert c["api"]["billingTagKey"] == "costCenter"
+    c["billingTelemetry"]["projects"][0]["allowedCallers"][0]["objectId"] = TENANT
+    assert gw.review_plan(c, modules)["planDigest"] != plan["planDigest"]
+
+
+@pytest.mark.parametrize("pattern", ["A", "B"])
+def test_billing_evidence_tags_and_capacity(pattern):
+    from apim_gateway_config import check_billing_inventory
+    c = billing_config(pattern)
+    c["api"]["billingTagKey"] = "department"
+    c = validate_config(c, "dev")
+    account = c["api"]["azureOpenAIBackends"][1]["resourceId"]
+    tags = {"department": "engineering"}
+    if pattern == "B":
+        tags.update(costCenter="engineering", aifProjectId="alpha")
+    deployments = [{"id": account+"/deployments/model--alpha", "name": "model--alpha", "tags": tags, "properties": {}}]
+    def read(rid):
+        return {"value": deployments} if rid.endswith("/deployments") else {"id": rid, "tags": tags}
+    check_billing_inventory(c, read)
+    for key in list(tags):
+        value = tags.pop(key)
+        with pytest.raises(GatewayError, match="tag"):
+            check_billing_inventory(c, read)
+        tags[key] = value
+    if pattern == "B":
+        deployments[:] = [{"name": f"x{i}", "id": account+f"/deployments/x{i}"} for i in range(32)]
+        with pytest.raises(GatewayError, match="32"):
+            check_billing_inventory(c, read)
+        deployments.clear()
+        with pytest.raises(GatewayError, match="missing"):
+            check_billing_inventory(c, read)
+
+
 def resource(rid, properties=None, **kwargs):
     return {"id": rid, "location": "swedencentral", "properties": properties or {}, **kwargs}
 

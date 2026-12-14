@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
+from enum import Enum
 import html
 import importlib.util
 import json
@@ -108,6 +109,39 @@ RESOURCE = re.compile(
 
 class GatewayError(Exception):
     """A sanitized, fail-closed configuration, ownership or ARM failure."""
+
+
+class BillingPattern(str, Enum):
+    ACCOUNT = "A"
+    DEPLOYMENT = "B"
+
+
+def _validate_target(project):
+    b = project["billing"]
+    if not isinstance(b, dict) or b.get("pattern") not in tuple(BillingPattern):
+        raise GatewayError("Billing pattern must be A or B.")
+    fields = {"pattern", "backendPoolName"}
+    if b["pattern"] == BillingPattern.DEPLOYMENT:
+        fields.add("deployments")
+    pool = b.get("backendPoolName")
+    if (set(b) != fields or not isinstance(pool, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", pool)
+            or pool.endswith(".")):
+        raise GatewayError("Invalid billing fields or backendPoolName.")
+    if "deployments" in fields:
+        deployments = b["deployments"]
+        if not isinstance(deployments, dict) or not 1 <= len(deployments) <= 32:
+            raise GatewayError("Pattern B requires 1-32 deployment mappings.")
+        seen = set()
+        for model, name in deployments.items():
+            if (not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model)
+                    or model.lower() in seen or name != model + "--" + project["projectId"] or len(name) > 64):
+                raise GatewayError("Invalid or ambiguous <model>--<projectId> deployment; maximum length is 64.")
+            seen.add(model.lower())
+        b["deployments"] = dict(sorted(deployments.items()))
+
+
+def _billing_enabled(config):
+    return any("billing" in p for p in config.get("projects", []))
 
 
 def _guid(value, label):
@@ -158,14 +192,16 @@ def validate_config(value):
         project_ids = set()
         total_callers = 0
         for project in projects:
-            if not isinstance(project, dict) or set(project) != {"projectId", "costCenterId", "allowedCallers", "synthetic"}:
-                raise GatewayError("Each project requires exactly projectId, costCenterId, allowedCallers and synthetic.")
+            if not isinstance(project, dict) or set(project) - {"billing"} != {"projectId", "costCenterId", "allowedCallers", "synthetic"}:
+                raise GatewayError("Each project requires exactly projectId, costCenterId, allowedCallers and synthetic, plus optional billing.")
             for key in ("projectId", "costCenterId"):
                 if not isinstance(project[key], str) or not re.fullmatch(PROJECT_SLUG, project[key]):
                     raise GatewayError(f"{key} must be a lowercase slug of 1-64 characters.")
             if project["projectId"] in project_ids:
                 raise GatewayError("projectId values must be unique.")
             project_ids.add(project["projectId"])
+            if "billing" in project:
+                _validate_target(project)
             if type(project["synthetic"]) is not bool:
                 raise GatewayError("Project synthetic must be an explicit JSON boolean.")
             callers = project["allowedCallers"]
@@ -321,6 +357,53 @@ def _project_rejection(parent, condition, code, reason):
     ET.SubElement(response, "set-header", {"name": PROJECT_HEADER, "exists-action": "delete"})
 
 
+def _deployment_rewrite(branch, deployments):
+    matches = "\n".join(f'if (model == "{model}") {{ return "{name}"; }}' for model, name in deployments.items())
+    expression = '''@{
+string model = "";
+if (context.Operation.Id == "chat-completions") {
+    model = context.Request.MatchedParameters.GetValueOrDefault("deployment", "");
+} else if (context.Operation.Id == "responses" || context.Operation.Id == "v1-responses") {
+    try {
+        var body = context.Request.Body.As<Newtonsoft.Json.Linq.JObject>(preserveContent: true);
+        var token = body["model"];
+        if (token == null || token.Type != Newtonsoft.Json.Linq.JTokenType.String) { return ""; }
+        model = (string)token;
+    } catch { return ""; }
+} else { return ""; }
+''' + matches + '''
+return "";
+}'''
+    ET.SubElement(branch, "set-variable", {"name": "aifactory-billing-deployment", "value": expression})
+    _project_rejection(branch, '@(String.IsNullOrEmpty((string)context.Variables["aifactory-billing-deployment"]))',
+                       "403", "Deployment not authorized")
+    rewrite = ET.SubElement(branch, "choose")
+    chat = ET.SubElement(rewrite, "when", {"condition": '@(context.Operation.Id == "chat-completions")'})
+    ET.SubElement(chat, "rewrite-uri", {"template": (
+        '@("/deployments/" + (string)context.Variables["aifactory-billing-deployment"] + "/chat/completions")')})
+    responses = ET.SubElement(rewrite, "otherwise")
+    ET.SubElement(responses, "set-body").text = '''@{
+var body = context.Request.Body.As<Newtonsoft.Json.Linq.JObject>();
+body["model"] = (string)context.Variables["aifactory-billing-deployment"];
+return body.ToString(Newtonsoft.Json.Formatting.None);
+}'''
+
+
+def _billing_policies(tagged, projects):
+    ET.SubElement(tagged, "set-variable", {"name": "aifactory-billing-project", "value":
+        f'@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["{PROJECT_VARIABLE}"])["project_id"])'})
+    route = ET.SubElement(tagged, "choose")
+    for project in projects:
+        if "billing" not in project:
+            continue
+        b = project["billing"]
+        branch = ET.SubElement(route, "when", {"condition":
+            f'@((string)context.Variables["aifactory-billing-project"] == "{project["projectId"]}")'})
+        ET.SubElement(branch, "set-variable", {"name": "aifactory-billing-pool", "value": b["backendPoolName"]})
+        if b["pattern"] == BillingPattern.DEPLOYMENT:
+            _deployment_rewrite(branch, b["deployments"])
+
+
 def _project_policies(config):
     inbound = ET.Element("choose", {"id": PROJECT_POLICY_IDS[0]})
     tagged = ET.SubElement(inbound, "when", {"condition": f'@(context.Request.Headers.ContainsKey("{PROJECT_HEADER}"))'})
@@ -332,6 +415,8 @@ return values.Length != 1 || !System.Text.RegularExpressions.Regex.IsMatch(value
     ET.SubElement(tagged, "set-variable", {"name": PROJECT_VARIABLE, "value": _project_metadata(config)})
     _project_rejection(tagged, f'@(String.IsNullOrEmpty((string)context.Variables["{PROJECT_VARIABLE}"]))',
                        "403", "Project not authorized")
+    if _billing_enabled(config):
+        _billing_policies(tagged, config["projects"])
     if config.get("projects"):
         trace = ET.SubElement(tagged, "trace", {
             "id": PROJECT_POLICY_PREFIX + "trace-v1", "source": PROJECT_SOURCE, "severity": "information"})
@@ -375,7 +460,33 @@ def parse_policy(policy_xml, policy_format="rawxml"):
     return root
 
 
-def build_policy(policy_xml, config, policy_format="rawxml", previous_config=None):
+def _check_billing_policy(root, owned, default_pool):
+    selector = f'@(context.Variables.GetValueOrDefault<string>("aifactory-billing-pool", "{default_pool}"))'
+    retry = root.find("backend/retry")
+    guard = root.find("inbound/choose[@id='aifactory-billing-guard']")
+    condition = ('@(context.Request.Headers.ContainsKey("x-aifactory-project-id") && '
+                 '!context.Variables.ContainsKey("aifactory-billing-project"))')
+    if (not default_pool or retry is None or len(root.find("backend")) != 1
+            or [n.tag for n in retry] != ["set-backend-service", "forward-request"]
+            or retry[0].attrib != {"backend-id": selector} or retry[1].get("buffer-request-body") != "true"
+            or len(root.findall(".//set-backend-service")) != 1
+            or guard is None or len(guard) != 1 or guard[0].get("condition") != condition
+            or guard.find("when/return-response/set-status[@code='503']") is None):
+        raise GatewayError("Publish the reviewed billing policy with a single pool-preserving retry before overlay.")
+    limits = root.findall("inbound/llm-token-limit")
+    if not limits or limits[0].get("counter-key") != selector:
+        raise GatewayError("Expected per-pool billing token limit.")
+    partition = '@(context.Variables.GetValueOrDefault<string>("aifactory-billing-project", ""))'
+    for cache in root.findall(".//llm-semantic-cache-lookup"):
+        if partition not in [(n.text or "").strip() for n in cache.findall("vary-by")]:
+            raise GatewayError("Expected authorized project partition in billing cache.")
+    for node in root.iter():
+        if node not in owned and (node.tag in {"rewrite-uri", "set-body", "include-fragment"}
+                                  or any(v.startswith("aifactory-billing-") for k, v in node.attrib.items() if k != "id")):
+            raise GatewayError("Unreviewed billing variable or rewrite in API policy.")
+
+
+def build_policy(policy_xml, config, policy_format="rawxml", previous_config=None, default_pool=None):
     """Compose overlays; migrate only exact reviewed previous project ownership."""
     config = validate_config(config)
     previous_config = _validate_previous_config(config, previous_config)
@@ -427,6 +538,10 @@ def build_policy(policy_xml, config, policy_format="rawxml", previous_config=Non
     elif previous_config is not None and (not owned or previous_config.get("projects")):
         raise GatewayError("Reviewed previous configuration does not match existing owned identity-only policies.")
     project_nodes = {node for owner in owned_projects for node in owner.iter()}
+    if _billing_enabled(config):
+        _check_billing_policy(root, project_nodes, default_pool)
+    elif root.find(".//choose[@id='aifactory-billing-guard']") is not None:
+        raise GatewayError("A billing gateway requires a combined billing configuration.")
     for section in correlation:
         for node in root.find(section).iter():
             if (node.tag == "set-header" and node.get("name", "").lower() == CORRELATION_HEADER and
@@ -534,6 +649,7 @@ class ArmClient:
     def __init__(self, config):
         self.config = validate_config(config)
         self.reads, self.writes = _paths(self.config)
+        self.billing_reads = set()
         self._token = None
         self.opener = build_opener(_NoRedirect())
 
@@ -560,10 +676,11 @@ class ArmClient:
         return self._az(["account", "show"])
 
     def request(self, method, resource_id, api_version, body=None, headers=None, allow_missing=False):
-        if ((method == "GET" and resource_id not in self.reads) or
+        billing_get = method == "GET" and (resource_id, api_version) in self.billing_reads
+        if ((method == "GET" and resource_id not in self.reads and not billing_get) or
                 (method == "PUT" and resource_id not in self.writes) or method not in ("GET", "PUT")):
             raise GatewayError("Refusing an ARM request outside the explicitly configured child-resource scopes.")
-        if api_version not in (APIM_API, DIAGNOSTIC_API, MONITOR_API, WORKSPACE_API):
+        if not billing_get and api_version not in (APIM_API, DIAGNOSTIC_API, MONITOR_API, WORKSPACE_API):
             raise GatewayError("Unsupported ARM API version.")
         if api_version == DIAGNOSTIC_API and not (
                 "/apis/" in resource_id and
@@ -695,9 +812,104 @@ def _verify_change(client, change, gateway):
     raise GatewayError("Persisted configuration verification failed at " + change["resourceId"] + "; stop and re-plan.")
 
 
+OPERATIONS = {"chat-completions": "/deployments/{deployment}/chat/completions",
+              "responses": "/responses", "v1-responses": "/v1/responses"}
+
+
+def _combined(value):
+    if not isinstance(value, dict) or "billingTelemetry" not in value:
+        config = validate_config(value)
+        if _billing_enabled(config):
+            raise GatewayError("Billing projects require the combined APIM and billingTelemetry configuration.")
+        return config, None, None
+    # Load maintained code only, never a module beside a consumer-supplied config.
+    source = Path(__file__).resolve().parents[4] / "scripts/apim_gateway_config.py"
+    if not source.is_file():
+        raise GatewayError("Use the maintained gateway_telemetry.py in the pinned accelerator for billing.")
+    spec = importlib.util.spec_from_file_location("_billing_config", source)
+    shared = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shared)
+    try:
+        c = shared.validate_config(value, value.get("environment"))
+    except shared.GatewayError as error:
+        raise GatewayError(str(error)) from None
+    return c["billingTelemetry"], c, shared
+
+
+def _billing_preflight(client, c, shared):
+    a = c["api"]
+    gateway = c["billingTelemetry"]["gatewayResourceId"]
+    prefix = gateway + "/backends/"
+    ops = gateway + "/apis/" + a["apiId"] + "/operations"
+    pools = {pool["name"]: pool["backends"] for pool in a["billingPools"]}
+    assigned = {name for refs in pools.values() for name in refs}
+    members = a["azureOpenAIBackends"]
+    pools[a["backendPoolName"]] = [b["name"] for b in members if b["name"] not in assigned]
+    if isinstance(client, ArmClient):
+        client.billing_reads = {(ops, APIM_API)}
+        client.billing_reads.update((ops + "/" + op + "/policies/policy", APIM_API) for op in OPERATIONS)
+        client.billing_reads.update((prefix + name, APIM_API) for name in pools)
+        for b in members:
+            client.billing_reads.add((prefix + b["name"], APIM_API))
+            client.billing_reads.add((b["resourceId"], shared.FOUNDRY_API))
+        client.billing_reads.update((rid + "/deployments", shared.FOUNDRY_API)
+                                    for rid, _, expected in shared.billing_targets(c) if expected)
+
+    def get(path, version=APIM_API):
+        return client.request("GET", path, version)[0]
+
+    try:
+        shared.check_billing_inventory(c, lambda rid: get(rid, shared.FOUNDRY_API))
+    except shared.GatewayError as error:
+        raise GatewayError(str(error)) from None
+    for b in members:
+        rid = b["resourceId"]
+        account = get(rid, shared.FOUNDRY_API)
+        props = account.get("properties") or {}
+        endpoint = ((props.get("endpoints") or {}).get("OpenAI Language Model Instance API")
+                    if str(account.get("kind")).lower() == "aiservices" else props.get("endpoint"))
+        if not shared.same_id(account.get("id"), rid) or str(endpoint).rstrip("/") != b["endpoint"]:
+            raise GatewayError("Foundry account and billing backend origin do not match.")
+        path = prefix + b["name"]
+        member = get(path)
+        props = member.get("properties") or {}
+        target = str(props.get("resourceId", "")).removeprefix("https://management.azure.com")
+        if (not shared.same_id(member.get("id"), path) or not shared.same_id(target, rid)
+                or props.get("url", "").rstrip("/") != b["endpoint"] + "/openai"):
+            raise GatewayError("Live billing backend differs from the reviewed account.")
+    for name, refs in pools.items():
+        path = prefix + name
+        pool = get(path)
+        props = pool.get("properties") or {}
+        services = (props.get("pool") or {}).get("services")
+        if (not shared.same_id(pool.get("id"), path) or props.get("type") != "Pool" or not isinstance(services, list)
+                or len(services) != len(refs) or {str(s.get("id")).lower() for s in services}
+                != {(prefix + ref).lower() for ref in refs}):
+            raise GatewayError("Live billing pool membership differs; refusing cross-owner retry.")
+    rows = _collection(get(ops), "API operations")
+    if len(rows) != len(OPERATIONS):
+        raise GatewayError("Unexpected billing operation coverage.")
+    seen = set()
+    for row in rows:
+        op = row.get("name")
+        properties = row.get("properties", {})
+        if (op not in OPERATIONS or op in seen or properties.get("method") != "POST"
+                or properties.get("urlTemplate") != OPERATIONS[op]):
+            raise GatewayError("Unexpected billing operation route.")
+        seen.add(op)
+        policy, _ = client.request("GET", ops + "/" + op + "/policies/policy", APIM_API, allow_missing=True)
+        if policy is not None:
+            p = policy.get("properties", {})
+            tree = parse_policy(p.get("value"), p.get("format"))
+            if _element_signature(tree) != _element_signature(parse_policy(DEFAULT_POLICY)):
+                raise GatewayError("Billing operations must inherit the API policy without overrides.")
+
+
 def run(config, apply=False, client=None, previous_config=None):
     """Plan with GETs only, or preflight all targets, apply exact child writes and verify."""
-    config = validate_config(config)
+    config, combined, shared = _combined(config)
+    if previous_config is not None:
+        previous_config = _combined(previous_config)[0]
     previous_config = _validate_previous_config(config, previous_config)
     if type(apply) is not bool:
         raise GatewayError("apply must be a boolean.")
@@ -708,6 +920,8 @@ def run(config, apply=False, client=None, previous_config=None):
     if (str(account.get("id", "")).lower() != subscription or
             str(account.get("tenantId", "")).lower() != config["tenantId"]):
         raise GatewayError("Current Azure CLI account must match the exact configured subscription and tenant.")
+    if combined:
+        _billing_preflight(client, combined, shared)
     for resource, version in ((gateway, APIM_API), (config["workspaceResourceId"], WORKSPACE_API)):
         existing, _ = client.request("GET", resource, version)
         if not existing or str(existing.get("id", "")).lower() != resource.lower():
@@ -766,7 +980,8 @@ def run(config, apply=False, client=None, previous_config=None):
         else:
             original = DEFAULT_POLICY
             policy_format = "rawxml"
-        composed = build_policy(original, config, policy_format=policy_format, previous_config=previous_config)
+        composed = build_policy(original, config, policy_format=policy_format, previous_config=previous_config,
+                                default_pool=combined["api"]["backendPoolName"] if combined else None)
         original_tree = parse_policy(original, policy_format)
         policy_current = bool(policy) and _element_signature(parse_policy(composed)) == _element_signature(original_tree)
         identity_owned = bool(policy) and any(node.get("id") == POLICY_IDS[0] for node in original_tree.iter())
@@ -807,6 +1022,8 @@ def run(config, apply=False, client=None, previous_config=None):
         "responseCorrelationHeader": CORRELATION_HEADER,
         "authRequirement": "Microsoft Entra validated tenant/audience/oid/client identity AND existing APIM subscription key",
         "identitySchema": SCHEMA, "verified": bool(apply),
+        **({"billing": {"armEvidence": "matched", "billingTagKey": combined["api"]["billingTagKey"],
+                        "costRecords": "unknown"}} if combined else {}),
         "changes": [{"resourceId": item["resourceId"], "kind": item["kind"]} for item in changes],
         "warnings": [
             "Native logs are operational delivery, not durable or exactly-once audit.",

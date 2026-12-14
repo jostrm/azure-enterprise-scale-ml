@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "environment": "dev",
+  "tenantId": "11111111-1111-1111-1111-111111111111",
+  "subscriptionId": "22222222-2222-2222-2222-222222222222",
+  "resourceGroup": "rg-example-gateway-dev",
+  "location": "westeurope",
+  "serviceName": "apim-example-existing-dev",
+  "api": {
+    "apiId": "example-openai",
+    "apiPath": "openai",
+    "backendPoolName": "default-pool",
+    "aggregateTokensPerMinute": 10000,
+    "assignOpenAIUserRole": true,
+    "billingTagKey": "costCenter",
+    "billingPools": [
+      {"name": "finance-pool", "costCenterId": "finance", "backends": ["finance-west", "finance-north"]},
+      {"name": "engineering-pool", "costCenterId": "engineering", "backends": ["engineering-west"]}
+    ],
+    "azureOpenAIBackends": [
+      {
+        "name": "default-west", "costCenterId": "shared", "weight": 1,
+        "endpoint": "https://example-default-west.openai.azure.com",
+        "resourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-example-ai-dev/providers/Microsoft.CognitiveServices/accounts/example-default-west"
+      },
+      {
+        "name": "finance-west", "costCenterId": "finance", "weight": 1,
+        "endpoint": "https://example-finance-west.openai.azure.com",
+        "resourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-example-ai-dev/providers/Microsoft.CognitiveServices/accounts/example-finance-west"
+      },
+      {
+        "name": "finance-north", "costCenterId": "finance", "weight": 1,
+        "endpoint": "https://example-finance-north.openai.azure.com",
+        "resourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-example-ai-dev/providers/Microsoft.CognitiveServices/accounts/example-finance-north"
+      },
+      {
+        "name": "engineering-west", "costCenterId": "engineering", "weight": 1,
+        "endpoint": "https://example-engineering-west.openai.azure.com",
+        "resourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-example-ai-dev/providers/Microsoft.CognitiveServices/accounts/example-engineering-west"
+      }
+    ]
+  },
+  "billingTelemetry": {
+    "gatewayResourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-example-gateway-dev/providers/Microsoft.ApiManagement/service/apim-example-existing-dev",
+    "workspaceResourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-example-gateway-dev/providers/Microsoft.OperationalInsights/workspaces/example-logs",
+    "apiIds": ["example-openai"],
+    "tenantId": "11111111-1111-1111-1111-111111111111",
+    "audiences": ["https://cognitiveservices.azure.com"],
+    "projects": [
+      {
+        "projectId": "ledger", "costCenterId": "finance", "synthetic": true,
+        "allowedCallers": [{"objectId": "33333333-3333-3333-3333-333333333333", "clientId": "44444444-4444-4444-4444-444444444444", "requesterKind": "serviceprincipal"}],
+        "billing": {"pattern": "A", "backendPoolName": "finance-pool"}
+      },
+      {
+        "projectId": "design", "costCenterId": "engineering", "synthetic": true,
+        "allowedCallers": [{"objectId": "55555555-5555-5555-5555-555555555555", "clientId": "44444444-4444-4444-4444-444444444444", "requesterKind": "serviceprincipal"}],
+        "billing": {"pattern": "B", "backendPoolName": "engineering-pool", "deployments": {"gpt-5.1": "gpt-5.1--design"}}
+      }
+    ]
+  }
+}

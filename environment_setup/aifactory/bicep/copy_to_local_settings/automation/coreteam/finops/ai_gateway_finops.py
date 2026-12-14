@@ -10,6 +10,7 @@ import argparse
 import copy
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 import hmac
 import importlib.util
@@ -102,15 +103,27 @@ def _rate(value):
     return number
 
 
+@lru_cache(maxsize=1)
+def _billing_module():
+    spec = importlib.util.spec_from_file_location("foundry_billing", HERE / "foundry_billing.py")
+    billing = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(billing)
+    return billing
+
+
 def validate_config(configuration):
     """Validate exact mappings and half-open, nonoverlapping rate intervals."""
     config = copy.deepcopy(configuration)
     if not isinstance(config, dict) or not set(EMPTY_CONFIG) <= set(config) or set(config) - (
-            set(EMPTY_CONFIG) | {"gatewayApis", "kongGateways"}):
-        raise ValueError(f"Configuration requires {', '.join(EMPTY_CONFIG)}; gatewayApis/kongGateways are optional")
-    if any(not isinstance(config[key], list) for key in config):
-        raise ValueError("Configuration values must be arrays")
-    if any(len(config[key]) > 1000 for key in config):
+            set(EMPTY_CONFIG) | {"gatewayApis", "kongGateways", "billingTagKey"}):
+        raise ValueError(f"Configuration requires {', '.join(EMPTY_CONFIG)}; "
+                         "gatewayApis, kongGateways and billingTagKey are optional")
+    if "billingTagKey" in config:
+        _billing_module().validate_billing_tag_key(config["billingTagKey"])
+    arrays = config.keys() - {"billingTagKey"}
+    if any(not isinstance(config[key], list) for key in arrays):
+        raise ValueError("Configuration values other than billingTagKey must be arrays")
+    if any(len(config[key]) > 1000 for key in arrays):
         raise ValueError("Configuration supports at most 1000 entries per array")
     containers = set()
     for mapping in config.get("kongGateways", []):
@@ -910,9 +923,8 @@ def _request_audit_query():
 def build_workbook(configuration=None):
     config = validate_config(EMPTY_CONFIG if configuration is None else configuration)
     query = (HERE / "ai-gateway-finops.kql").read_text(encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("foundry_billing", HERE / "foundry_billing.py")
-    billing = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(billing)
+    billing = _billing_module()
+    billing_tag_key = config.get("billingTagKey", billing.DEFAULT_BILLING_TAG_KEY)
     parameters = [
         {"id": "finops-workspaces", "name": "Workspaces", "type": 5, "isRequired": True,
          "multiSelect": True, "value": [], "quote": "'", "delimiter": ",", "queryType": 1,
@@ -1183,7 +1195,7 @@ Usage
         parameter_step("billing-parameters", ("BillingSubscription", "BillingResource"), visible("Billed costs")),
         parameter_step("telemetry-parameters", ("Workspaces", "GatewayPath"), visible("Billed costs", exclude=True)),
         parameter_step("usage-parameters", ("GroupBy",), visible("Usage details")),
-        group("billed-view", billing.billing_items(), "Billed costs"),
+        group("billed-view", billing.billing_items(billing_tag_key), "Billed costs"),
     ]
     queries = {}
     for name, title, visualization, suffix in sections:

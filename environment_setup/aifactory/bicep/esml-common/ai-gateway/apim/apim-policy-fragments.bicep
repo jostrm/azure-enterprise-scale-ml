@@ -5,6 +5,17 @@
 
 func userCounterKey() string => '@(context.Variables.GetValueOrDefault<Jwt>("entra-token")?.Claims.GetValueOrDefault("oid", "anonymous"))'
 
+// Until the overlay authorizes project tags, only untagged traffic can use the default.
+@export()
+func billingGuardXml() string => '<choose id="aifactory-billing-guard"><when condition="@(context.Request.Headers.ContainsKey(&quot;x-aifactory-project-id&quot;) &amp;&amp; !context.Variables.ContainsKey(&quot;aifactory-billing-project&quot;))"><return-response><set-status code="503" reason="Billing authorization unavailable" /></return-response></when></choose>'
+
+@export()
+func billingPoolExpression(defaultPool string) string => '@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;aifactory-billing-pool&quot;, &quot;${defaultPool}&quot;))'
+
+// Billing policies must also parse as XML for overlay composition, unlike legacy rawxml.
+@export()
+func billingPolicyXml(xml string) string => replace(replace(xml, '&&', '&amp;&amp;'), userCounterKey(), '@(context.Variables.GetValueOrDefault&lt;Jwt&gt;(&quot;entra-token&quot;)?.Claims.GetValueOrDefault(&quot;oid&quot;, &quot;anonymous&quot;))')
+
 @export()
 @description('validate-azure-ad-token for Microsoft Entra callers; empty when tenantId is empty. Stores the validated token in variable entra-token.')
 func entraValidationXml(tenantId string, clientApplicationIds array, audiences array) string => empty(tenantId)
@@ -35,11 +46,11 @@ func tokenMetricsXml(enabled bool, loggerName string, tenantId string) string =>
 
 @export()
 @description('llm-semantic-cache-lookup. Lower scoreThreshold values require closer matches (Microsoft Learn suggests starting at 0.05). Entries are partitioned per subscription and, with Entra validation, per user.')
-func semanticCacheLookupXml(enabled bool, embeddingsBackendId string, scoreThreshold string, hasInputs bool, tenantId string) string => !enabled
+func semanticCacheLookupXml(enabled bool, embeddingsBackendId string, scoreThreshold string, hasInputs bool, tenantId string, billing bool) string => !enabled
   ? ''
   : !hasInputs
       ? fail('enableSemanticCache requires embeddingsBackendUrl and semanticCacheConnectionString (an external Redis with RediSearch).')
-      : '<llm-semantic-cache-lookup score-threshold="${scoreThreshold}" embeddings-backend-id="${embeddingsBackendId}" embeddings-backend-auth="system-assigned" ignore-system-messages="true"><vary-by>@(context.Subscription.Id)</vary-by>${empty(tenantId) ? '' : '<vary-by>${userCounterKey()}</vary-by>'}</llm-semantic-cache-lookup>'
+      : '<llm-semantic-cache-lookup score-threshold="${scoreThreshold}" embeddings-backend-id="${embeddingsBackendId}" embeddings-backend-auth="system-assigned" ignore-system-messages="true"><vary-by>@(context.Subscription.Id)</vary-by>${empty(tenantId) ? '' : '<vary-by>${userCounterKey()}</vary-by>'}${billing ? '<vary-by>@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;aifactory-billing-project&quot;, &quot;&quot;))</vary-by>' : ''}</llm-semantic-cache-lookup>'
 
 @export()
 @description('llm-semantic-cache-store in the outbound section; empty when the cache is off.')

@@ -84,6 +84,16 @@ The runner is the only writer in the opt-in path; the pipeline scripts only seri
 (no `az` calls, no inline input evaluation) and publish `plan.json`, `receipt.json` and phase
 previews as artifacts, also on failure.
 
+## Optional native billing targets (source only, 2026-12-14)
+
+[[ADR-002-Tag-Routed-Billing-Targets]] describes the opt-in combined APIM and
+`billingTelemetry` input. The reviewed configuration validator binds each
+authorized project to a cost-consistent pool before either runner proceeds.
+Only the APIM parameters, not caller mappings, reach the configuration template.
+The API-level overlay adds the authorized selection and deployment rewrite.
+ARM inventory and policy checks do not establish data-plane connectivity or
+Cost Management propagation. See `environment_setup/aigateway/apim/readme.md`.
+
 ## Managed lifecycle (Template Method over phase templates)
 
 `Deployment.execute` runs one fixed algorithm per invocation - inventory, resolve the next phase,

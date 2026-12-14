@@ -340,6 +340,28 @@ tenant, API or collection changes are not adopted. Subsequent unchanged runs use
 the target configuration alone. Keep the approved previous version in the
 consumer's configuration history, never credentials.
 
+#### Native Azure Cost Analysis by billing target
+
+The project header is **not** a billing tag. For native attribution, the
+[reviewed APIM configuration](apim/readme.md#native-billing-targets) sends authorized
+requests to separate billable units. Azure records the charge; APIM does not split it.
+
+| Billing boundary | Azure portal: Cost Management > Cost analysis |
+| --- | --- |
+| **A: dedicated Foundry accounts per cost center.** Tag every account, including failover accounts, with `costCenter` or the configured `billingTagKey`. | Select the billing scope and Foundry resources. Group by **Tag** and select that key. This groups all charges for the account, not individual callers or projects within the center. |
+| **B: dedicated deployments per project in a shared account.** Use `<model>--<projectId>` consistently across replicas. | Filter to the relevant accounts, then group or filter by the Foundry **`deployment`** billing tag. Select all the project's model deployments. The deployment's ARM tags are not proof of billing-tag propagation. |
+
+Enable **tag inheritance** in Cost Management where subscription/resource-group
+tags are needed, and review precedence so inherited values cannot mask ownership.
+Allow **8–24 hours** after usage. Tags do not retag historical usage. Keep
+unattributed charges visible. A shared account tag cannot distinguish its projects.
+Avoid reusing deployment names for different owners in the same reporting scope.
+
+The workbook's optional **Show billed cost by tag** uses ActualCost for the selected
+resource. Set the workbook's top-level `billingTagKey` to the same key as APIM
+(default `costCenter`). This and the deployment view are different groupings of
+the same costs, not amounts to add together. Requester estimates remain separate.
+
 #### Kong edge reporting
 
 The same workbook supports **Kong → APIM** traffic through its gateway-path

@@ -15,6 +15,7 @@ import time
 import uuid
 
 from apim_gateway_config import (
+    FOUNDRY_API, TELEMETRY, check_billing_inventory,
     GatewayError, canonical, endpoint, guid, ipv4_prefix, load_config, require, same_id,
 )
 
@@ -132,6 +133,12 @@ def service_id(c):
 
 def review_plan(c, module_root=MODULE_ROOT):
     sources = source_manifest(module_root)
+    billing = {}
+    if "billingTelemetry" in c:
+        sources["runner/gateway_telemetry.py"] = text_hash(TELEMETRY.read_bytes())
+        billing = {"billing": {"armEvidence": "unknown", "billingTagKey": c["api"]["billingTagKey"],
+                               "targets": [{k: p[k] for k in ("projectId", "costCenterId", "billing", "synthetic")}
+                                           for p in c["billingTelemetry"]["projects"] if "billing" in p]}}
     managed = c["serviceMode"] == "managed"
     if managed:
         require(all((Path(module_root) / name).is_file() for name in set(PHASE_TEMPLATES.values())),
@@ -141,7 +148,7 @@ def review_plan(c, module_root=MODULE_ROOT):
         "schemaVersion": 1, "action": "plan", "offline": True, "armPreviewExecuted": False,
         "planDigest": digest, "approvalMeaning": "Content equality only; pipeline environment approval and exclusive writer governance are required.",
         "target": {key: c[key] for key in ("environment", "tenantId", "subscriptionId", "resourceGroup", "location", "serviceName")},
-        "config": c, "sourceHashes": sources,
+        "config": {k: v for k, v in c.items() if k != "billingTelemetry"}, "sourceHashes": sources, **billing,
         "resourceChanges": (["Dedicated integration subnet only when requested and absent", "Owned StandardV2 service",
                              "Gateway private endpoint", "Existing private DNS zone group only in existingZone mode"] if managed else [])
                            + ["APIM API, policy, backend members and pool"]
@@ -547,6 +554,10 @@ class Deployment:
                 reported_endpoint = properties.get("endpoint")
             require(endpoint(reported_endpoint) == backend["endpoint"],
                     "backend-mismatch", "Declared Azure OpenAI resource and endpoint do not match live inventory.")
+        if "billingTelemetry" in self.c:
+            check_billing_inventory(self.c, lambda rid: self.cli.read([
+                "rest", "--method", "get", "--url", f"https://management.azure.com{rid}?api-version={FOUNDRY_API}",
+                "--subscription", self.c["subscriptionId"], "--only-show-errors", "--output", "json"]))
         if "network" in self.c:
             self.inventory_network()
         self.save()
@@ -577,7 +588,8 @@ class Deployment:
         a = c["api"]
         return common | {key: a[key] for key in ("apiId", "apiPath", "backendPoolName", "aggregateTokensPerMinute",
                                                "callerTokensPerMinute", "retryCount", "assignOpenAIUserRole", "azureOpenAIBackends")} | {
-            "apimManagedIdentityPrincipalId": self.identity(self.service)}
+            "apimManagedIdentityPrincipalId": self.identity(self.service),
+            **({"billingPools": a["billingPools"]} if "billingPools" in a else {})}
 
     def preview_value(self, value, depth=0):
         require(depth <= 64, "preview-unsafe", "ARM preview structure is too deep to inspect safely.")
@@ -653,6 +665,7 @@ class Deployment:
             allowed.update(api + "/operations/" + name for name in ("chat-completions", "responses", "v1-responses"))
             allowed.update(service + "/backends/" + name.lower()
                            for name in [a["backendPoolName"], *[b["name"] for b in a["azureOpenAIBackends"]]])
+            allowed.update(service + "/backends/" + pool["name"].lower() for pool in a.get("billingPools", []))
             if a["assignOpenAIUserRole"]:
                 for backend in a["azureOpenAIBackends"]:
                     base = backend["resourceId"].lower()
