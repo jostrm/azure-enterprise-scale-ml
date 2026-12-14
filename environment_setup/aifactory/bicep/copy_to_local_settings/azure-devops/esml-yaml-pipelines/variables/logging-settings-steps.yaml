@@ -1,0 +1,24 @@
+# Logging settings (bicep/modules/diagnostics/readme.md): normalize, validate and report once per job, after the
+# JSON override and before any deployment step. A variables.yaml from before a setting leaves its macro
+# unexpanded; the script then sets the documented default, so an existing Factory deploys as before.
+steps:
+- task: PythonScript@0
+  displayName: '00_logging_settings'
+  condition: succeeded()
+  inputs:
+    scriptPath: '$(System.DefaultWorkingDirectory)/azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py'
+    arguments: '--format azure-devops'
+    workingDirectory: '$(System.DefaultWorkingDirectory)'
+  env:
+    logAnalyticsRetentionDays: $(logAnalyticsRetentionDays)
+    enableHubLoggingWorkspace: $(enableHubLoggingWorkspace)
+    hubLogAnalyticsWorkspaceId: $(hubLogAnalyticsWorkspaceId)
+    updateDiagnosticSettings: $(updateDiagnosticSettings)
+    enableVmMonitoring: $(enableVmMonitoring)
+    enableAksContainerInsights: $(enableAksContainerInsights)
+    skipDiagACR: $(skipDiagACR)
+    skipDiagAPIM: $(skipDiagAPIM)
+    centralDnsZoneByPolicyInHub: $(centralDnsZoneByPolicyInHub)
+    enableAIFactoryHub: $(enableAIFactoryHub)
+    privDnsSubscription_param: $(privDnsSubscription_param)
+    privDnsResourceGroup_param: $(privDnsResourceGroup_param)

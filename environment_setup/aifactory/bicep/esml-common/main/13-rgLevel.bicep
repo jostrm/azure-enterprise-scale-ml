@@ -42,6 +42,10 @@ param adminPassword string
 param adminUsername string
 @description('Log analytics can only add search queries in BICEP once, otherwise will give error 2nd time, entry key already exists')
 param enableLogAnalyticsQueries bool = true
+@minValue(7)
+@maxValue(730)
+@description('Interactive retention, in days, of every Log Analytics workspace ESAF creates. Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB.')
+param logAnalyticsRetentionDays int = 30
 param enableDatafactoryCommon bool = false
 param deployOnlyAIGatewayNetworking bool = false
 param vmSKUSelectedArrayIndex int = 0
@@ -646,6 +650,7 @@ module logAnalyticsWorkspaceOpInsight '../../modules/logAnalyticsWorkspace.bicep
     location: location
     keyvaultName: kvNameCommon
     enableAMPLS: enableAMPLS
+    logAnalyticsWkspRentationDays: logAnalyticsRetentionDays
   }
 
   dependsOn: [

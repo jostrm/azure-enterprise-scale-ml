@@ -142,6 +142,8 @@ jobs:
       enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
       admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
+      # Logging (bicep/modules/diagnostics/readme.md)
+      logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -314,6 +316,10 @@ jobs:
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
 
+      - name: Logging settings
+        shell: bash
+        run: python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py" --format github
+
       - name: Initialize derived variables
         shell: pwsh
         run: |
@@ -456,6 +462,7 @@ jobs:
             --parameters lakeContainerName="${{ env.lakeContainerName }}" \
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
+            --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
@@ -631,6 +638,8 @@ jobs:
       enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
       admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
+      # Logging (bicep/modules/diagnostics/readme.md)
+      logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -803,6 +812,10 @@ jobs:
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
 
+      - name: Logging settings
+        shell: bash
+        run: python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py" --format github
+
       - name: Initialize derived variables
         shell: pwsh
         run: |
@@ -942,6 +955,7 @@ jobs:
             --parameters lakeContainerName="${{ env.lakeContainerName }}" \
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
+            --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
@@ -1119,6 +1133,8 @@ jobs:
       enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
       admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
+      # Logging (bicep/modules/diagnostics/readme.md)
+      logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -1291,6 +1307,10 @@ jobs:
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
 
+      - name: Logging settings
+        shell: bash
+        run: python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py" --format github
+
       - name: Initialize derived variables
         shell: pwsh
         run: |
@@ -1430,6 +1450,7 @@ jobs:
             --parameters lakeContainerName="${{ env.lakeContainerName }}" \
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
+            --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \

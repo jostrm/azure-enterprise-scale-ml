@@ -37,6 +37,8 @@ DEFAULTS = {
     )},
     # AI Search accepts only Entra ID unless an operator re-enables keys (Defender for Cloud).
     "aiSearchDisableLocalAuth": True,
+    # Logging (modules/diagnostics/readme.md): 30 days unless an operator keeps logs longer.
+    "logAnalyticsRetentionDays": "30",
 }
 ENV_NAMES = {
     "enablePersonas": "ENABLE_PERSONAS", "aksSkuTier": "AKS_SKU_TIER",
@@ -48,6 +50,7 @@ ENV_NAMES = {
     "skipDiagDocIntelligence": "SKIP_DIAG_DOC_INTELLIGENCE",
     "skipDiagSpeech": "SKIP_DIAG_SPEECH", "skipDiagVision": "SKIP_DIAG_VISION",
     "aiSearchDisableLocalAuth": "AI_SEARCH_DISABLE_LOCAL_AUTH",
+    "logAnalyticsRetentionDays": "LOG_ANALYTICS_RETENTION_DAYS",
 }
 UPLOAD_SCRIPT = GHA / "03a-GH-create-or-update-github-variables.sh"
 # Names 03a reads from .env although .env.template leaves them out on purpose: name -> reason.

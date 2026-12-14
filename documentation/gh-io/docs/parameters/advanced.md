@@ -397,18 +397,18 @@ python -m unittest discover -s environment_setup/unit-tests/test-bicep/unit -p t
 
 | Source | Unique public keys |
 |---|---:|
-| `yaml` | 421 |
-| `env` | 414 |
+| `yaml` | 422 |
+| `env` | 415 |
 | `bootstrap` | 93 |
 | `helper` | 17 |
 | `state` | 47 |
-| `json.dev` | 429 |
+| `json.dev` | 430 |
 
 Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).
 
-- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 162, 440; one reference row.
-- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 163, 441; one reference row.
-- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 442, 466; one reference row.
+- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 163, 441; one reference row.
+- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 164, 442; one reference row.
+- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 443, 467; one reference row.
 
 ## YAML and variables.json reference
 
@@ -596,6 +596,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:iac --><!-- parameter json.dev:iac -->`iac` | No verified binding | O | Y: `"bicep"`<br>J.dev: `"bicep"` | Infrastructure as code for the common foundation keep-as-is: terraform needs accelerator release/v1.26+ and GitHub Actions (infra-common-terraform.yml). |
 | <!-- parameter yaml:kvNameFromCOMMON_param --><!-- parameter json.dev:kvNameFromCOMMON_param -->`kvNameFromCOMMON_param` | `KV_NAME_FROM_COMMON_PARAM` | O | Y: `""`<br>J.dev: `""` | BYO common Key Vault name otherwise: provide a custom Key Vault name. |
 | <!-- parameter yaml:lakeContainerName --><!-- parameter json.dev:lakeContainerName -->`lakeContainerName` | `LAKE_CONTAINER_NAME` | O | Y: `"lake3"`<br>J.dev: `"lake3"` | Data lake container name |
+| <!-- parameter yaml:logAnalyticsRetentionDays --><!-- parameter json.dev:logAnalyticsRetentionDays -->`logAnalyticsRetentionDays` | `LOG_ANALYTICS_RETENTION_DAYS` | O | Y: `"30"`<br>J.dev: `"30"` | Log Analytics retention in days keep-as-is: Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB. |
 | <!-- parameter yaml:logicAppType --><!-- parameter json.dev:logicAppType -->`logicAppType` | `LOGIC_APP_TYPE` | O | Y: `"Standard"`<br>J.dev: `"Standard"` | Logic Apps hosting type |
 | <!-- parameter yaml:org-department-id --><!-- parameter json.dev:org-department-id -->`org-department-id` | `ORG_DEPARTMENT_ID` | O | Y: `""`<br>J.dev: `""` | Project organizational department ID keep-as-is: Text, max 128 characters, not necessarily a GUID; identical across environments. No identity or authentication effect. |
 | <!-- parameter yaml:org-department-name --><!-- parameter json.dev:org-department-name -->`org-department-name` | `ORG_DEPARTMENT_NAME` | O | Y: `""`<br>J.dev: `""` | Project organizational department name keep-as-is: Unicode text, max 200 characters; identical across environments, independent of cost center. No factory inheritance or Azure tag writes. |
@@ -960,6 +961,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:LAKE_CONTAINER_NAME -->`LAKE_CONTAINER_NAME` | `lakeContainerName` | O | `"lake3"` | Data lake container name |
 | <!-- parameter env:LAKE_PREFIX -->`LAKE_PREFIX` | `commonLakeNamePrefixMax8chars` | O | `"xxxyyy"` | Data lake storage name prefix keep-as-is: Max 8 characters. |
 | <!-- parameter env:LOGIC_APP_TYPE -->`LOGIC_APP_TYPE` | `logicAppType` | O | `"Standard"` | Logic Apps plan type keep-as-is: Consumption is multi-tenant with NO private endpoints/VNet integration - only valid when ENABLE_PUBLIC_ACCESS_WITH_PERIMETER:'true'. Use Standard for private networking. |
+| <!-- parameter env:LOG_ANALYTICS_RETENTION_DAYS -->`LOG_ANALYTICS_RETENTION_DAYS` | `logAnalyticsRetentionDays` | O | `"30"` | Log Analytics retention in days keep-as-is: Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB. |
 | <!-- parameter env:MAX_RETRY_ATTEMPTS -->`MAX_RETRY_ATTEMPTS` | `maxRetryAttempts` | O | `"2"` | Maximum retry attempts keep-as-is: Valid values: 1, 2, or 3. |
 | <!-- parameter env:ORG_DEPARTMENT_ID -->`ORG_DEPARTMENT_ID` | `org-department-id` | O | `""` | Project organizational department ID keep-as-is: Text, max 128 characters, not necessarily a GUID; identical across environments. No identity or authentication effect. |
 | <!-- parameter env:ORG_DEPARTMENT_NAME -->`ORG_DEPARTMENT_NAME` | `org-department-name` | O | `""` | Project organizational department name keep-as-is: Unicode text, max 200 characters; identical across environments, independent of cost center. No factory inheritance or Azure tag writes. |

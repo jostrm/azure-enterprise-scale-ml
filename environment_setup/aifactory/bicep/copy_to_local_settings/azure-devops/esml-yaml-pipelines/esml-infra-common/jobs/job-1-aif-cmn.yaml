@@ -24,6 +24,8 @@ steps:
     serviceConnection: ${{ parameters.serviceConnection }}
     scope: common
 
+- template: ../../variables/logging-settings-steps.yaml
+
 # ---------------------------------------------------------------------------
 # PREFLIGHT (early, fail-fast): validate region support, resource-provider
 # registration and policy assignments for the common subscription BEFORE any
@@ -236,6 +238,7 @@ steps:
      --parameters lakeContainerName="$(lakeContainerName)" \
      --parameters adminUsername="$(adminUsername)" \
      --parameters IPwhiteList="$(project_IP_whitelist)" \
+     --parameters logAnalyticsRetentionDays="$(logAnalyticsRetentionDays)" \
      --parameters centralDnsZoneByPolicyInHub="$(centralDnsZoneByPolicyInHub)" \
      --parameters privDnsSubscription_param="$(privDnsSubscription_param)" \
      --parameters privDnsResourceGroup_param="$(privDnsResourceGroup_param)" \
