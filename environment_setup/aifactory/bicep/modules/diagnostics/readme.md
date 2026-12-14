@@ -1,0 +1,210 @@
+# Logging in ESAF: diagnostic settings and Log Analytics
+
+ESAF sends the resource logs and metrics of the services it deploys to a Log Analytics workspace through
+Azure Monitor **diagnostic settings**. This page explains where the logs go in each hub mode, how long they
+are kept, what each service sends, and why some services have a skip flag.
+
+> **Status:** this page describes logging after the feature branch `feature/logging-hub-workspace-retention`
+> lands. The service table shows **today on main** next to **after this feature**. The work is planned in
+> [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+
+## In short
+
+| Question | Answer |
+|---|---|
+| Where do logs go? | To one Log Analytics workspace per environment (Dev, Stage, Prod) in the common resource group. With `enableHubLoggingWorkspace: "true"` they go to one workspace in the hub instead. |
+| How long are they kept? | `logAnalyticsRetentionDays`, default **30** days. Set **365** for one year (Azure allows 7–730). |
+| How much is logged? | `diagnosticSettingLevel`: `gold` (default, `allLogs`), `silver` or `bronze`. |
+| Can I turn one service off? | Yes, with its `skipDiag*` flag. Use it when an Azure Policy already sends that service's logs to the same workspace. |
+| Are existing resources changed? | Only with `updateDiagnosticSettings: "true"`. By default a diagnostic setting is created together with its resource. |
+
+## The hub modes
+
+The **hub mode** is chosen when the Factory is created. It decides where the shared network lives, and with
+`enableHubLoggingWorkspace` it also decides where the logging workspace lives. See
+[Hub and network modes](../../../../../documentation/v2/concepts/hub-and-network-modes.md) and the
+[architecture diagrams](https://jostrm.github.io/azure-enterprise-scale-ml/architectures/).
+
+| External hub | Standalone, own hub | Standalone, no hub |
+|---|---|---|
+| <a href="../../../../../documentation/gh-io/docs/assets/architecture/esaf-architecture-external-hub.svg"><img src="../../../../../documentation/gh-io/docs/assets/architecture/esaf-architecture-external-hub.png" width="300" alt="Diagram that shows the AI Factory connected to an external hub."></a> | <a href="../../../../../documentation/gh-io/docs/assets/architecture/esaf-architecture-own-hub.svg"><img src="../../../../../documentation/gh-io/docs/assets/architecture/esaf-architecture-own-hub.png" width="300" alt="Diagram that shows the AI Factory with its own hub in the Dev network."></a> | <a href="../../../../../documentation/gh-io/docs/assets/architecture/esaf-architecture-standalone.svg"><img src="../../../../../documentation/gh-io/docs/assets/architecture/esaf-architecture-standalone.png" width="300" alt="Diagram that shows a standalone AI Factory without a hub."></a> |
+| The Factory connects to a hub that you already own, in its own subscription and resource group. Several Factories can share it. | The Factory creates its own hub in the **Dev** common resource group: VPN gateway, DNS Private Resolver and Bastion. | The Factory keeps its network and private DNS zones in its common resource group, one per environment. |
+| `centralDnsZoneByPolicyInHub: "true"`, with `privDnsSubscription_param` and `privDnsResourceGroup_param` | `enableAIFactoryHub: "true"` (the wizard sets `access_hub_mode: integrated` and `setup_hub_access: true`) | Both `centralDnsZoneByPolicyInHub` and `enableAIFactoryHub` are `"false"` |
+
+The same three modes as animations:
+
+| External hub | Own hub | Standalone |
+|---|---|---|
+| <a href="../../../../../documentation/gh-io/docs/assets/animations/factory-topology-external-hub.svg"><img src="../../../../../documentation/gh-io/docs/assets/animations/factory-topology-external-hub.png" width="260" alt="Animation still: an AI Factory connected to a separately owned external hub."></a> | <a href="../../../../../documentation/gh-io/docs/assets/animations/factory-topology-own-hub.svg"><img src="../../../../../documentation/gh-io/docs/assets/animations/factory-topology-own-hub.png" width="260" alt="Animation still: a standalone AI Factory with its own hub and project networks."></a> | <a href="../../../../../documentation/gh-io/docs/assets/animations/factory-topology-standalone.svg"><img src="../../../../../documentation/gh-io/docs/assets/animations/factory-topology-standalone.png" width="260" alt="Animation still: a standalone AI Factory without a hub connection."></a> |
+
+Select an image to open the full-size diagram or the animation.
+
+## Where the logs go
+
+`enableHubLoggingWorkspace` chooses between a workspace per environment and one workspace in the hub.
+
+| Hub mode | `enableHubLoggingWorkspace: "false"` (default) | `enableHubLoggingWorkspace: "true"` |
+|---|---|---|
+| External hub | The common workspace of each environment: `la-<cmn>-<loc>-<env>-<unique>` in the common resource group of Dev, Stage and Prod. | **One workspace in the external hub**: `hubLogAnalyticsWorkspaceId` if set, otherwise ESAF creates or reuses `la-esaf-hub-<loc>` in `privDnsSubscription_param` / `privDnsResourceGroup_param`. Dev, Stage and Prod all send there. |
+| Own hub | The common workspace of each environment, as today. | **One workspace in ESAF's own hub**: the Dev common workspace, in the Dev common resource group where the own hub lives. Stage and Prod send there too. |
+| Standalone, no hub | The common workspace of each environment, as today. | No hub exists, so ESAF keeps the common workspace of each environment and the pipeline prints a warning. |
+
+```mermaid
+flowchart TD
+  A{enableHubLoggingWorkspace} -- false --> C(Common workspace of each environment):::pink
+  A -- true --> B{Hub mode}
+  B -- external hub --> E(One workspace in the external hub subscription):::blue
+  B -- own hub --> O(The Dev common workspace, where the own hub lives):::purple
+  B -- standalone --> W(Common workspace of each environment, plus a warning):::pink
+  classDef blue fill:#191919,stroke:#5AA9FF,stroke-width:2px,color:#ECF6FF
+  classDef purple fill:#191919,stroke:#B07CFF,stroke-width:2px,color:#ECF6FF
+  classDef pink fill:#191919,stroke:#FF6FD8,stroke-width:2px,color:#ECF6FF
+```
+
+Everything that writes to Log Analytics follows the same choice: diagnostic settings, workspace-based
+Application Insights, the Container Apps environment, the AKS control-plane logs and Defender profile, VM data
+collection rules, the saved queries, dashboards and workbooks, and AMPLS when `enableAMPLS` is on.
+
+Good to know:
+
+- **The workspace must exist first.** A diagnostic setting can only point to a workspace that already exists.
+  In own-hub mode, run the Dev common pipeline before Stage and Prod. In external-hub mode, ESAF creates the
+  hub workspace in the common pipeline before any project phase uses it. The pipelines stop with a clear
+  message if the workspace is missing.
+- **Other subscriptions are fine, other tenants are not.** The workspace can be in another subscription when
+  the deployment identity has access to both. A workspace in another Entra tenant needs Azure Lighthouse and
+  is not supported here.
+- **Bring your own workspace.** Set `hubLogAnalyticsWorkspaceId` to the full resource ID of an existing
+  workspace, for example your landing zone's central workspace. ESAF then sends logs there and never changes
+  that workspace: no retention, no access mode, no saved queries.
+- **The per-environment workspaces stay.** With hub logging on, the common workspace of each environment is
+  still deployed, so nothing that depends on it breaks, but it receives no new logs. Empty workspaces cost
+  nothing.
+
+## Retention
+
+`logAnalyticsRetentionDays` sets the interactive retention of every workspace that ESAF creates: the common
+workspace of each environment and the hub workspace. The default is **30** days. Set **365** to keep a year.
+
+```yaml
+logAnalyticsRetentionDays: "30" # Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB.
+```
+
+A redeploy of the common pipeline updates the retention of existing workspaces. Tables that have their own
+retention keep it. A workspace given through `hubLogAnalyticsWorkspaceId` is not changed.
+
+## What each service sends
+
+All settings go to the workspace chosen above, at `diagnosticSettingLevel`. `gold` sends the `allLogs`
+category group and `AllMetrics`.
+
+| Service | Bicep | Today on main | After this feature | Switch |
+|---|---|---|---|---|
+| Azure Kubernetes Service | `modules/aksCluster.bicep` | Control-plane logs (kube-audit-admin, controller-manager, scheduler, autoscaler, guard) and Defender | Same, plus Container Insights (pod and container logs) when switched on | `enableAksContainerInsights`, default `false` |
+| Virtual machines, Windows and Linux | new `modules/monitoring/vmMonitoring.bicep` | None: only Guest Configuration and attestation | Azure Monitor Agent with a data collection rule: performance counters, Windows events or Syslog | `enableVmMonitoring`, default `true` |
+| App Service | `webAppsDiagnostics.bicep` | On | On | |
+| Azure Functions | `functionAppsDiagnostics.bicep` | On | On | |
+| Azure Container Apps | `containerAppsDiagnostics.bicep`, `containerappsEnv.bicep` | Environment app logs, AllMetrics per app | Same | |
+| Azure Container Instances | Kong gateway (`environment_setup/aigateway/kong`) | Opt-in | Opt-in | `kongGatewayLogAnalyticsEnabled` |
+| Azure Container Registry | `containerRegistryDiagnostics.bicep` | Project ACR only; the shared ACR has none | Project ACR and shared ACR | `skipDiagACR`, default `false` |
+| Azure Load Balancer | none | None | None in Bicep: the AKS load balancer lives in the AKS node resource group. Use the Azure Policy initiative below. | |
+| Storage accounts | `storageAccountDiagnostics.bicep` | On: account plus blob, file, queue and table | On | |
+| Key Vault | `keyVaultDiagnostics.bicep` | On: project, common and admin vaults | On | |
+| Azure Database for PostgreSQL | `postgresqlDiagnostics.bicep` | On, but always `silver` | On, at `diagnosticSettingLevel` | |
+| Azure Cosmos DB | `cosmosDbDiagnostics.bicep` | On | On | |
+| Microsoft Foundry | `cognitiveServicesDiagnostics.bicep` | On | On | |
+| Azure OpenAI | `csOpenAI.bicep`, `cognitiveServicesDiagnostics.bicep` | New accounts on; existing accounts opt-in | On | `skipDiagAOAI`, default `false` |
+| Logic Apps Standard | `functionAppsDiagnostics.bicep` | On | On | |
+| Logic Apps Consumption | AVM `logic/workflow` in `11-integration.bicep` | None | On | |
+| Azure AI Search | `aiSearchDiagnostics.bicep` | On | On | `skipDiagAISearch`, default `false` |
+| API Management | `esml-common/ai-gateway/apim/apim-service.bicep` | None; only token metrics to Application Insights | On, with resource-specific tables | `skipDiagAPIM`, default `false` |
+| Document Intelligence | `cognitiveServicesDiagnostics.bicep` | Opt-in | On | `skipDiagDocIntelligence`, default `false` |
+| AI Services, Content Safety, Speech, Vision | `cognitiveServicesDiagnostics.bicep` | AI Services on; the others opt-in | Same | `skipDiagAIServices` (`false`), `skipDiagContentSafety`, `skipDiagSpeech`, `skipDiagVision` (`true`) |
+
+To cover anything Bicep doesn't create, such as the AKS load balancer or resources teams add by hand, assign
+the built-in Azure Policy initiative **Enable allLogs category group resource logging for supported resources to
+Log Analytics** with the same workspace. Read the next section first.
+
+## Why the skip flags exist
+
+The `skipDiag*` flags avoid a conflict with Azure Policy, as the git history shows:
+
+| Date | Commit | What changed |
+|---|---|---|
+| 2026-06-03 | `75c981c9` | Seven flags added to `03-cognitive-services.bicep`. In tenants where a policy (`DeployIfNotExists`, "Deploy diagnostic settings for Cognitive Services to Log Analytics workspace") already created a setting called `default`, ARM rejected the second one: *Data sink '&lt;workspaceId&gt;' is already used in diagnostic setting 'default' for category 'Audit'.* |
+| 2026-06-03 | `7d6dc659` | All seven set to `true` in the pipeline variables. |
+| 2026-06-22 | `c0a4b853` | Removed from the variables. Bicep defaults to `true`, to avoid the 409 "Data sinks can't be reused". |
+| 2026-10-01 | `89af343d` | AI Search moved to `aiSearchDeployment.bicep`, still default `true`. |
+| 2026-10-09 | `48283383` | Back in all three variable templates, all `true`: diagnostics stayed opt-in per service. |
+| 2026-10-23 | `1c7941ad` | Defender for Cloud defaults: AI Search and AI Services set to `false`, so they log by default. |
+
+Separately, `csOpenAI.bicep` creates its own setting for a new Azure OpenAI account. That is why the module in
+`03-cognitive-services.bicep` runs only for an account that already existed: a second setting would conflict.
+
+Azure rejects two diagnostic settings on one resource that send the same category to the same workspace. So
+the risk **grows with hub logging**: when your landing zone's policy and ESAF both send to the same hub
+workspace, they collide. With the per-environment workspaces, they usually point to different workspaces and
+don't. If you see that error, set the skip flag of that service to `"true"` and let the policy own the
+setting.
+
+## Existing resources
+
+Diagnostic modules run when ESAF creates the resource, so a rerun never touches a resource that ESAF reused.
+After you switch `enableHubLoggingWorkspace` or change the level, set `updateDiagnosticSettings: "true"`
+for one run. ESAF then rewrites its own settings, by the same names, on existing resources so they point to
+the new workspace. Settings created by policy or by hand are left alone. Set the flag back to `"false"` after
+the run.
+
+## Who can read the logs
+
+The hub workspace uses **resource-context access** (`enableLogAccessUsingOnlyResourcePermissions: true`). A
+project team that can read its own resources can query their logs, but not those of other projects or
+environments. The core team gets Log Analytics Reader on the whole workspace. A Dev, Stage and Prod in one
+workspace is a data boundary decision: check that it is allowed for your Prod data before you turn it on.
+
+## Private monitoring (AMPLS)
+
+With `enableAMPLS: "true"`, the Azure Monitor Private Link Scope in the hub includes the chosen workspace, so
+ingestion and queries stay private. A workspace given through `hubLogAnalyticsWorkspaceId` must be added to
+your own AMPLS by its owner.
+
+## Cost
+
+- Ingestion is billed per GB. `gold` sends the most; `silver` and `bronze` send less.
+- Retention past the free period is billed per GB per month, so 365 days costs more than 30.
+- A hub workspace in another region than the Factory adds data transfer between regions.
+- Container Insights and VM data collection add the most volume. Both have their own switch.
+
+## Settings
+
+| Azure DevOps (`variables.yaml`) | GitHub Actions (`.env`) | `variables.json` | Default |
+|---|---|---|---|
+| `logAnalyticsRetentionDays` | `LOG_ANALYTICS_RETENTION_DAYS` | `logAnalyticsRetentionDays` | `30` |
+| `enableHubLoggingWorkspace` | `ENABLE_HUB_LOGGING_WORKSPACE` | `enableHubLoggingWorkspace` | `false` |
+| `hubLogAnalyticsWorkspaceId` | `HUB_LOG_ANALYTICS_WORKSPACE_ID` | `hubLogAnalyticsWorkspaceId` | empty |
+| `updateDiagnosticSettings` | `UPDATE_DIAGNOSTIC_SETTINGS` | `updateDiagnosticSettings` | `false` |
+| `diagnosticSettingLevel` | `DIAGNOSTIC_SETTING_LEVEL` | `diagnosticSettingLevel` | `gold` |
+| `enableVmMonitoring` | `ENABLE_VM_MONITORING` | `enableVmMonitoring` | `true` |
+| `enableAksContainerInsights` | `ENABLE_AKS_CONTAINER_INSIGHTS` | `enableAksContainerInsights` | `false` |
+| `skipDiagACR`, `skipDiagAPIM` | `SKIP_DIAG_ACR`, `SKIP_DIAG_APIM` | same as Azure DevOps | `false` |
+| `skipDiagAOAI`, `skipDiagDocIntelligence` | `SKIP_DIAG_AOAI`, `SKIP_DIAG_DOC_INTELLIGENCE` | same as Azure DevOps | `false` (was `true`) |
+
+The hub mode itself comes from `centralDnsZoneByPolicyInHub`, `enableAIFactoryHub`,
+`privDnsSubscription_param` and `privDnsResourceGroup_param`. Logging adds no hub setting of its own.
+
+## Troubleshooting
+
+| You see | Do this |
+|---|---|
+| *Data sink '…' is already used in diagnostic setting '…' for category '…'* | A policy or a person already sends that category to the same workspace. Set the service's `skipDiag*` flag to `"true"`. |
+| *Log Analytics workspace '…' was not found* | The target workspace doesn't exist yet. Run the Dev common pipeline first (own hub), or check `hubLogAnalyticsWorkspaceId` and the hub subscription and resource group (external hub). |
+| *AuthorizationFailed* on the workspace | The deployment identity needs access to the hub workspace's subscription too, for example Log Analytics Contributor on the hub resource group. |
+| Logs arrive late | Data can take up to 90 minutes to arrive after a setting is created, and a table appears with its first record. |
+
+## Related
+
+- [Hub and network modes](../../../../../documentation/v2/concepts/hub-and-network-modes.md)
+- [Architecture diagrams, one tab per hub mode](https://jostrm.github.io/azure-enterprise-scale-ml/architectures/)
+- [IaC and private networking](../../../../../documentation/architecture/infrastructure/IaC-and-Private-Networking.md)
+- [Diagnostic settings in Azure Monitor](https://learn.microsoft.com/azure/azure-monitor/data-collection/diagnostic-settings)
+- [Create diagnostic settings at scale with built-in policies](https://learn.microsoft.com/azure/azure-monitor/data-collection/diagnostic-settings-policy-built-in)
