@@ -123,6 +123,8 @@ jobs:
       adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
       enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
       enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
+      enableVmMonitoring: "${{ vars.ENABLE_VM_MONITORING || 'true' }}"
+      skipDiagACR: "${{ vars.SKIP_DIAG_ACR || 'false' }}"
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
@@ -450,6 +452,8 @@ jobs:
             --subscription "${{ env.dev_test_prod_sub_id }}" \
             --location "${{ env.admin_location }}" \
             --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
+            --parameters skipDiagACR="${{ env.skipDiagACR }}" \
+            --parameters enableVmMonitoring="${{ env.enableVmMonitoring }}" \
             --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
             --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
             --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
@@ -627,6 +631,8 @@ jobs:
       adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
       enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
       enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
+      enableVmMonitoring: "${{ vars.ENABLE_VM_MONITORING || 'true' }}"
+      skipDiagACR: "${{ vars.SKIP_DIAG_ACR || 'false' }}"
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
@@ -951,6 +957,8 @@ jobs:
             --subscription "${{ env.dev_test_prod_sub_id }}" \
             --location "${{ env.admin_location }}" \
             --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
+            --parameters skipDiagACR="${{ env.skipDiagACR }}" \
+            --parameters enableVmMonitoring="${{ env.enableVmMonitoring }}" \
             --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
             --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
             --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
@@ -1130,6 +1138,8 @@ jobs:
       adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
       enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
       enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
+      enableVmMonitoring: "${{ vars.ENABLE_VM_MONITORING || 'true' }}"
+      skipDiagACR: "${{ vars.SKIP_DIAG_ACR || 'false' }}"
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
@@ -1454,6 +1464,8 @@ jobs:
             --subscription "${{ env.dev_test_prod_sub_id }}" \
             --location "${{ env.admin_location }}" \
             --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
+            --parameters skipDiagACR="${{ env.skipDiagACR }}" \
+            --parameters enableVmMonitoring="${{ env.enableVmMonitoring }}" \
             --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
             --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
             --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \

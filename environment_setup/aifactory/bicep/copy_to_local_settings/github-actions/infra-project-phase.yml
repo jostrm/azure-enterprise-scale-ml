@@ -291,11 +291,12 @@ jobs:
       skipDiagAISearch: ${{ vars.SKIP_DIAG_AI_SEARCH || 'false' }}
       skipDiagAIServices: ${{ vars.SKIP_DIAG_AI_SERVICES || 'false' }}
       aiSearchDisableLocalAuth: ${{ vars.AI_SEARCH_DISABLE_LOCAL_AUTH || 'true' }}
-      skipDiagAOAI: ${{ vars.SKIP_DIAG_AOAI || 'true' }}
+      skipDiagAOAI: ${{ vars.SKIP_DIAG_AOAI || 'false' }}
       skipDiagContentSafety: ${{ vars.SKIP_DIAG_CONTENT_SAFETY || 'true' }}
-      skipDiagDocIntelligence: ${{ vars.SKIP_DIAG_DOC_INTELLIGENCE || 'true' }}
+      skipDiagDocIntelligence: ${{ vars.SKIP_DIAG_DOC_INTELLIGENCE || 'false' }}
       skipDiagSpeech: ${{ vars.SKIP_DIAG_SPEECH || 'true' }}
       skipDiagVision: ${{ vars.SKIP_DIAG_VISION || 'true' }}
+      skipDiagACR: ${{ vars.SKIP_DIAG_ACR || 'false' }}
       enableContentSafety: ${{ vars.ENABLE_CONTENT_SAFETY || 'false' }}
       enableBing: ${{ vars.ENABLE_BING || 'false' }}
       enableBingCustomSearch: ${{ vars.ENABLE_BING_CUSTOM_SEARCH || 'false' }}
@@ -468,6 +469,8 @@ jobs:
       enableProjectVM: ${{ vars.ENABLE_PROJECT_VM || 'false' }}
       enableEncryptionAtHost: ${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}
       enableVmBackup: ${{ vars.ENABLE_VM_BACKUP || 'false' }}
+      enableVmMonitoring: ${{ vars.ENABLE_VM_MONITORING || 'true' }}
+      enableAksContainerInsights: ${{ vars.ENABLE_AKS_CONTAINER_INSIGHTS || 'false' }}
       aca_a_registry_image: ${{ vars.ACA_W_REGISTRY_IMAGE || 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest' }}
       aca_w_registry_image: ${{ vars.ACA_W_REGISTRY_IMAGE || 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest' }}
 
@@ -2196,6 +2199,8 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/02-core-infrastructure.bicep" \
+              --parameters skipDiagACR="${{ env.skipDiagACR }}" \
+              --parameters enableVmMonitoring="${{ env.enableVmMonitoring }}" \
               --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
               --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters adminPassword="$ADMIN_PASSWORD" \
@@ -2566,6 +2571,7 @@ jobs:
               --subscription "${{ env.dev_test_prod_sub_id }}" \
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/05-compute-services.bicep" \
+              --parameters enableAksContainerInsights="${{ env.enableAksContainerInsights }}" \
               --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
               --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters aksSkuTier="${{ env.aksSkuTier }}" \

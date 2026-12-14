@@ -572,7 +572,10 @@ def test_common_key_vault_settings_follow_the_target_only_with_hub_logging():
     source = text(RG_LEVEL)
     expected = ("    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : "
                 "logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId\n")
-    assert source.count(expected) == 2
+    # Both vaults, plus the shared registry and the admin VM (Phase 4).
+    assert source.count(expected) == 4
+    for symbol in ("kvCmnDiagnostics", "kvAdminDiagnostics"):
+        assert expected in module_body(source, symbol)[1] + "\n", symbol
 
 
 def test_dashboards_keep_an_explicit_workspace_override():
@@ -581,3 +584,162 @@ def test_dashboards_keep_an_explicit_workspace_override():
             " : (laTargetSet ? logAnalyticsWorkspaceId : '')") in source
     # The agent monitoring workbook reads the workspace the operator names (test_agent_monitoring_workbook.py).
     assert "workspaceResourceId: agentMonitoringWorkspaceResourceId\n" in source
+
+
+# --- Phase 4: coverage gaps -------------------------------------------------------------------------------
+
+LA13 = ("enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : "
+        "logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId")
+VM_MODULE = BICEP / "modules/virtualMachinePrivate.bicep"
+VM_MONITORING = BICEP / "modules/monitoring/vmMonitoring.bicep"
+AKS = BICEP / "modules/aksCluster.bicep"
+TEMPLATE_DEFAULTS = {"skipDiagACR": "false", "skipDiagAPIM": "false", "enableVmMonitoring": "true",
+                     "enableAksContainerInsights": "false", "skipDiagAOAI": "false", "skipDiagDocIntelligence": "false"}
+
+
+def condition(source: str, symbol: str) -> str:
+    header, _ = module_body(source, symbol)
+    return re.sub(r"\s+", "", header.split("= if", 1)[1].rsplit("{", 1)[0])
+
+
+def test_shared_registry_logs_to_the_common_target_unless_skipped():
+    source = text(RG_LEVEL)
+    assert "param skipDiagACR bool = false\n" in source
+    header, body = module_body(source, "acrCmnDiagnostics")
+    assert "containerRegistryDiagnostics.bicep" in header
+    assert condition(source, "acrCmnDiagnostics") == "(!deployOnlyAIGatewayNetworking&&!skipDiagACR)"
+    assert f"logAnalyticsWorkspaceId: {LA13}\n" in body
+    assert "containerRegistryName: acrCommonName\n" in body and "acrCommon\n" in body
+
+
+def test_project_registry_diagnostics_honor_the_skip_flag():
+    source = text(GENAI / "02-core-infrastructure.bicep")
+    assert "param skipDiagACR bool = false\n" in source
+    assert condition(source, "containerRegistryDiagnostics") == (
+        "((!acrProjectExists||updateDiagnosticSettings)&&!useCommonACR&&!skipDiagACR)")
+
+
+def test_document_intelligence_and_existing_openai_send_logs_by_default():
+    source = text(GENAI / "03-cognitive-services.bicep")
+    assert "param skipDiagAOAI bool = false\n" in source
+    assert "param skipDiagDocIntelligence bool = false\n" in source
+
+
+def test_vm_monitoring_module_installs_the_agent_and_routes_guest_data_to_the_workspace():
+    source = text(VM_MONITORING)
+    assert "publisher: 'Microsoft.Azure.Monitor'" in source
+    assert "osType == 'Windows' ? 'AzureMonitorWindowsAgent' : 'AzureMonitorLinuxAgent'" in source
+    assert "enableAutomaticUpgrade: true" in source
+    # Azure Monitor requires the rule in the region of its Log Analytics destination; ARM needs it at deploy start.
+    assert "param workspaceLocation string\n" in source and "location: workspaceLocation\n" in source
+    assert "workspaceResourceId: logAnalyticsWorkspaceId\n" in source
+    assert "'Microsoft-Event'" in source and "'Microsoft-Syslog'" in source and "'Microsoft-Perf'" in source
+    association = source[source.index("resource dataCollectionRuleAssociation"):]
+    assert "scope: vm\n" in association and "dataCollectionRuleId: dataCollectionRule.id" in association
+    assert "azureMonitorAgent\n" in association
+    template = compile_bicep(VM_MONITORING)
+    assert {"vmName", "location", "osType", "logAnalyticsWorkspaceId", "workspaceLocation"} <= template["parameters"].keys()
+
+
+def test_vm_module_monitors_only_when_asked_and_given_a_workspace():
+    source = text(VM_MODULE)
+    assert "param enableVmMonitoring bool = false\n" in source
+    assert "param logAnalyticsWorkspaceId string = ''\n" in source
+    assert condition(source, "monitoring") == "(enableVmMonitoring&&!empty(logAnalyticsWorkspaceId))"
+    _, body = module_body(source, "monitoring")
+    assert "logAnalyticsWorkspaceId: logAnalyticsWorkspaceId\n" in body and "securityExtensions\n" in body
+    assert "workspaceLocation: monitoringWorkspace!.location\n" in body
+
+
+@pytest.mark.parametrize("path,symbol,workspace,guard", [
+    (RG_LEVEL, "vmPrivate", LA13, "(enableAdminVM&&!deployOnlyAIGatewayNetworking)"),
+    (GENAI / "02-core-infrastructure.bicep", "vmPrivate", "logAnalyticsWorkspace.id",
+     "(enableProjectVM==true&&(!vmExists||enableVmBackup||enableVmMonitoring))"),
+])
+def test_admin_and_project_vms_are_monitored_by_default(path, symbol, workspace, guard):
+    source = text(path)
+    assert "param enableVmMonitoring bool = true\n" in source
+    assert condition(source, symbol) == guard
+    _, body = module_body(source, symbol)
+    assert "enableVmMonitoring: enableVmMonitoring\n" in body
+    assert f"logAnalyticsWorkspaceId: {workspace}\n" in body
+
+
+def test_aks_container_insights_is_optional_and_uses_managed_identity_and_container_log_v2():
+    source = text(AKS)
+    assert "param enableContainerInsights bool = false\n" in source
+    assert "var containerInsights = enableContainerInsights && sendToLogAnalytics\n" in source
+    assert "useAADAuth: 'true'" in source
+    assert condition(source, "containerInsightsRule") == "(!aksExists&&containerInsights)"
+    _, body = module_body(source, "containerInsightsRule")
+    assert "workspaceLocation: containerInsightsWorkspace!.location\n" in body
+    rule = text(BICEP / "modules/monitoring/aksContainerInsights.bicep")
+    assert "'Microsoft-ContainerInsights-Group-Default'" in rule and "enableContainerLogV2: true" in rule
+    assert "location: workspaceLocation\n" in rule and "workspaceResourceId: logAnalyticsWorkspaceResourceId\n" in rule
+    association = rule[rule.index("resource containerInsightsAssociation"):]
+    assert "name: 'ContainerInsightsExtension'" in association and "scope: aksCluster\n" in association
+    compute = text(GENAI / "05-compute-services.bicep")
+    assert "param enableAksContainerInsights bool = false\n" in compute
+    for symbol in ("aksDev", "aksTestProd"):
+        _, body = module_body(compute, symbol)
+        assert "enableContainerInsights: enableAksContainerInsights\n" in body, symbol
+
+
+def test_logic_apps_consumption_sends_logs_and_metrics_to_the_workspace():
+    _, body = module_body(text(GENAI / "11-integration.bicep"), "logicAppConsumption")
+    settings = body[body.index("diagnosticSettings: ["):]
+    assert "workspaceResourceId: logAnalyticsWorkspace.id\n" in settings
+    assert "categoryGroup: 'allLogs'" in settings and "category: 'AllMetrics'" in settings
+
+
+def test_postgresql_capacity_deployment_receives_the_diagnostic_level_from_both_providers():
+    spec = importlib.util.spec_from_file_location("_capacity", BICEP / "scripts/deploy-capacity-resource.py")
+    capacity = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = capacity
+    spec.loader.exec_module(capacity)
+    template = {"parameters": {"diagnosticSettingLevel": {"type": "string", "defaultValue": "silver"}}}
+    for name in ("diagnosticSettingLevel", "DIAGNOSTICSETTINGLEVEL"):  # GitHub job env, Azure DevOps variable
+        environment = {key.upper(): value for key, value in {name: "gold"}.items()}
+        result = capacity.deployment_parameters(template, {"parameters": {}}, environment, {})
+        assert result["parameters"]["diagnosticSettingLevel"] == {"value": "gold"}
+    assert "param diagnosticSettingLevel string" in text(GENAI / "04b-postgresql.bicep")
+    phase_env = load_pipeline(GHA_PHASE)["jobs"]
+    assert all(job.get("env", {}).get("diagnosticSettingLevel") for job in phase_env.values())
+    variables = load_pipeline(CLS / "azure-devops/esml-yaml-pipelines/variables/variables.yaml")["variables"]
+    assert variables["diagnosticSettingLevel"]
+
+
+@pytest.mark.parametrize("path,module,names,expected", [
+    (ADO_COMMON, "13-rgLevel.bicep", ("skipDiagACR", "enableVmMonitoring"), "$({})"),
+    (GHA_COMMON, "13-rgLevel.bicep", ("skipDiagACR", "enableVmMonitoring"), "${{{{ env.{} }}}}"),
+    (ADO_SERVICES, "02-core-infrastructure.bicep", ("skipDiagACR", "enableVmMonitoring"), "$({})"),
+    (GHA_PHASE, "02-core-infrastructure.bicep", ("skipDiagACR", "enableVmMonitoring"), "${{{{ env.{} }}}}"),
+    (ADO_SERVICES, "05-compute-services.bicep", ("enableAksContainerInsights",), "$({})"),
+    (GHA_PHASE, "05-compute-services.bicep", ("enableAksContainerInsights",), "${{{{ env.{} }}}}"),
+])
+def test_both_providers_pass_the_coverage_settings(path, module, names, expected):
+    found = [item for item in deployments(load_pipeline(path)) if item.module == module]
+    assert found
+    for item in found:
+        for name in names:
+            assert item.parameters[name] == expected.format(name), (item.name, name)
+
+
+def test_github_jobs_default_the_coverage_settings_like_the_templates():
+    variables = {"skipDiagACR": "SKIP_DIAG_ACR", "enableVmMonitoring": "ENABLE_VM_MONITORING",
+                 "enableAksContainerInsights": "ENABLE_AKS_CONTAINER_INSIGHTS",
+                 "skipDiagAOAI": "SKIP_DIAG_AOAI", "skipDiagDocIntelligence": "SKIP_DIAG_DOC_INTELLIGENCE"}
+    common = {job: env for job, env in gha_jobs_env(GHA_COMMON).items() if job.startswith("common-")}
+    for job, env in common.items():
+        for name in ("skipDiagACR", "enableVmMonitoring"):
+            assert env[name] == f"${{{{ vars.{variables[name]} || '{TEMPLATE_DEFAULTS[name]}' }}}}", (job, name)
+    for job, env in gha_jobs_env(GHA_PHASE).items():
+        for name, variable in variables.items():
+            assert env[name] in (f"${{{{ vars.{variable} || '{TEMPLATE_DEFAULTS[name]}' }}}}",
+                                 f"\"${{{{ vars.{variable} || '{TEMPLATE_DEFAULTS[name]}' }}}}\""), (job, name)
+
+
+def test_the_settings_script_defaults_match_the_templates():
+    settings = logging_settings().SETTINGS
+    for name in ("skipDiagACR", "skipDiagAPIM", "enableVmMonitoring", "enableAksContainerInsights"):
+        assert settings[name] == (TEMPLATE_DEFAULTS[name], "bool"), name

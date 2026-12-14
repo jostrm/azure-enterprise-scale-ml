@@ -84,8 +84,8 @@ var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 // category + sink, returning:
 //   "Data sink '<workspaceId>' is already used in diagnostic setting 'default'
 //    for category 'Audit'."
-@description('Skip creating the AOAI diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one; bicep-created setting would 409 on sink+category reuse).')
-param skipDiagAOAI bool = true
+@description('Skip the diagnostic setting of an existing Azure OpenAI account. Default false: resource logs to Log Analytics. Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
+param skipDiagAOAI bool = false
 @description('Skip creating the AI Search diagnostic setting. Default false: resource logs to Log Analytics (Defender for Cloud). Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
 param skipDiagAISearch bool = false
 @description('AI Search accepts only Entra ID tokens (API keys disabled, Defender for Cloud). Set false only for a client that needs keys.')
@@ -98,8 +98,8 @@ param skipDiagContentSafety bool = true
 param skipDiagVision bool = true
 @description('Skip creating the Speech diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
 param skipDiagSpeech bool = true
-@description('Skip creating the Document Intelligence diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
-param skipDiagDocIntelligence bool = true
+@description('Skip creating the Document Intelligence diagnostic setting. Default false: resource logs to Log Analytics. Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
+param skipDiagDocIntelligence bool = false
 
 // CMK Parameters
 param cmk bool = false

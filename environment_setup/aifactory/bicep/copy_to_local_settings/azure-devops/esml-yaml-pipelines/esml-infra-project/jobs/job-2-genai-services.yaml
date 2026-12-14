@@ -3161,6 +3161,8 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/02-core-infrastructure.bicep" \
+     --parameters skipDiagACR="$(skipDiagACR)" \
+     --parameters enableVmMonitoring="$(enableVmMonitoring)" \
      --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
      --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters adminPassword="$ADMIN_PASSWORD" \
@@ -3488,6 +3490,7 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/05-compute-services.bicep" \
+     --parameters enableAksContainerInsights="$(enableAksContainerInsights)" \
      --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
      --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters aksSkuTier="$(aksSkuTier)" \

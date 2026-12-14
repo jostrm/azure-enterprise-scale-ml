@@ -69,6 +69,8 @@ jobs:
       APIM_GATEWAY_MANAGED_IDENTITY_PRINCIPAL_ID: ${{ vars.APIM_GATEWAY_MANAGED_IDENTITY_PRINCIPAL_ID || '' }}
       APIM_GATEWAY_BACKENDS_JSON: ${{ vars.APIM_GATEWAY_BACKENDS_JSON || '[]' }}
       APIM_GATEWAY_MANAGED_PROVISIONING: ${{ vars.APIM_GATEWAY_MANAGED_PROVISIONING || 'false' }}
+      # APIM resource logs (modules/diagnostics/readme.md): true keeps logAnalyticsWorkspaceId of the gateway JSON unused.
+      SKIP_DIAG_APIM: ${{ vars.SKIP_DIAG_APIM || 'false' }}
       APIM_GATEWAY_CONFIG_FILE: ${{ vars.APIM_GATEWAY_CONFIG_FILE || '' }}
       ADD_AI_FACTORY_MCP_2_APIM: ${{ vars.ADD_AI_FACTORY_MCP_2_APIM || 'false' }}
       ENABLE_KONG: ${{ vars.ENABLE_KONG || 'false' }}

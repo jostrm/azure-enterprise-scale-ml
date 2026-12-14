@@ -181,6 +181,8 @@ param enableWebApp bool = false
 
 @description('Enable standalone AKS deployment')
 param enableAKS bool = false
+@description('Container Insights on a new AKS cluster: the monitoring add-on and a data collection rule (ContainerLogV2) to the Log Analytics workspace of the environment. Default false: it adds ingestion cost.')
+param enableAksContainerInsights bool = false
 @description('Defender for Cloud: encryption at host on the AKS node pools of a new cluster. Needs the subscription feature Microsoft.Compute/EncryptionAtHost.')
 param enableEncryptionAtHost bool = true
 
@@ -1127,6 +1129,7 @@ module aksDev '../modules/aksCluster.bicep' = if(env == 'dev' && !aksExists && !
     loadBalancerSku: aksLoadBalancerSku
     enableEncryptionAtHost: enableEncryptionAtHost
     logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id
+    enableContainerInsights: enableAksContainerInsights
   }
   dependsOn: [
     existingTargetRG
@@ -1177,6 +1180,7 @@ module aksTestProd '../modules/aksCluster.bicep' = if((env == 'test' || env == '
     loadBalancerSku: aksLoadBalancerSku
     enableEncryptionAtHost: enableEncryptionAtHost
     logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id
+    enableContainerInsights: enableAksContainerInsights
   }
   dependsOn: [
     existingTargetRG

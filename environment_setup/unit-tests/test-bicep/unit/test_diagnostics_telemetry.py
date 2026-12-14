@@ -209,7 +209,8 @@ class TestDiagnosticsTelemetry(unittest.TestCase):
                     condition = re.search(rf"module {module} '[^']+' = if \((.*)\) \{{", source)
                     self.assertIsNotNone(condition)
                     self.assertEqual(expected, re.sub(r"\s+", "", condition.group(1)))
-        self.assertIn("param skipDiagAOAI bool = true", self.cognitive_services)
+        # Azure OpenAI and Document Intelligence send resource logs by default (modules/diagnostics/readme.md).
+        self.assertIn("param skipDiagAOAI bool = false", self.cognitive_services)
         # AI Services sends resource logs by default (Defender for Cloud); the operator switch remains.
         self.assertIn("param skipDiagAIServices bool = false", self.cognitive_services)
 

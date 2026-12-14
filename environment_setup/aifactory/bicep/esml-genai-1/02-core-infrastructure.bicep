@@ -77,6 +77,10 @@ param enableProjectVM bool = false
 param enableEncryptionAtHost bool = true
 @description('Opt-in Azure Backup for the project VM: Recovery Services vault + daily Enhanced policy. Also protects an existing VM.')
 param enableVmBackup bool = false
+@description('Azure Monitor Agent and a data collection rule on the project VM, to the Log Analytics workspace of the environment. Also for an existing VM. Default true.')
+param enableVmMonitoring bool = true
+@description('Skip the diagnostic setting of the project container registry. Default false.')
+param skipDiagACR bool = false
 @description('Common resource abbreviation for short names. Default is "cmn"')
 param commonResourceShortName string = 'cmn'
 
@@ -738,7 +742,7 @@ module miPrjRbacCmnACR '../modules/miRbac.bicep' = if(useCommonACR && !miPrjExis
 // ============== VIRTUAL MACHINE ==============
 
 // An existing VM is never PUT again (vmExists); the module then only adds opt-in backup.
-module vmPrivate '../modules/virtualMachinePrivate.bicep' = if(enableProjectVM == true && (!vmExists || enableVmBackup)) {
+module vmPrivate '../modules/virtualMachinePrivate.bicep' = if(enableProjectVM == true && (!vmExists || enableVmBackup || enableVmMonitoring)) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('02-privVM4${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -755,6 +759,8 @@ module vmPrivate '../modules/virtualMachinePrivate.bicep' = if(enableProjectVM =
     vmExists: vmExists
     enableEncryptionAtHost: enableEncryptionAtHost
     enableVmBackup: enableVmBackup
+    enableVmMonitoring: enableVmMonitoring
+    logAnalyticsWorkspaceId: logAnalyticsWorkspace.id
   }
   dependsOn: [
     existingTargetRG
@@ -926,7 +932,7 @@ module keyVaultDiagnostics '../modules/diagnostics/keyVaultDiagnostics.bicep' = 
 }
 
 // Container Registry Diagnostic Settings
-module containerRegistryDiagnostics '../modules/diagnostics/containerRegistryDiagnostics.bicep' = if ((!acrProjectExists || updateDiagnosticSettings) && !useCommonACR) {
+module containerRegistryDiagnostics '../modules/diagnostics/containerRegistryDiagnostics.bicep' = if ((!acrProjectExists || updateDiagnosticSettings) && !useCommonACR && !skipDiagACR) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('02-diagACR-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {

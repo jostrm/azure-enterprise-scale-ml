@@ -222,6 +222,8 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-common/main/13-rgLevel.bicep" \
+     --parameters skipDiagACR="$(skipDiagACR)" \
+     --parameters enableVmMonitoring="$(enableVmMonitoring)" \
      --parameters adminPassword="$(date +%s | sha256sum | base64 | head -c 32 ; echo)" \
      --parameters aifactorySuffixRG="$(admin_aifactorySuffixRG)" \
      --parameters commonRGNamePrefix="$(admin_aifactoryPrefixRG)" \

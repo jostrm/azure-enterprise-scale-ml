@@ -701,6 +701,26 @@ module logicAppConsumption 'br/public:avm/res/logic/workflow:0.5.3' = if(logiApp
       userAssignedResourceIds: miPrjName != '' ? [resourceId(subscriptionIdDevTestProd, targetResourceGroup, 'Microsoft.ManagedIdentity/userAssignedIdentities', miPrjName)] : []
     }
     
+    // Diagnostic settings: workflow runtime logs and metrics to the Log Analytics workspace of the environment
+    diagnosticSettings: [
+      {
+        name: 'logicAppDiagnostics'
+        workspaceResourceId: logAnalyticsWorkspace.id
+        logCategoriesAndGroups: [
+          {
+            categoryGroup: 'allLogs'
+            enabled: true
+          }
+        ]
+        metricCategories: [
+          {
+            category: 'AllMetrics'
+            enabled: true
+          }
+        ]
+      }
+    ]
+
     // Workflow parameters for integration with other services
     workflowParameters: {
       KeyVaultName: {

@@ -49,11 +49,12 @@ RID_TYPES = {
     "route": r"Microsoft\.Network/routeTables/" + RESOURCE_NAME,
     "zone": r"Microsoft\.Network/privateDnsZones/privatelink\.azure-api\.net",
     "backend": r"Microsoft\.CognitiveServices/accounts/[A-Za-z0-9][A-Za-z0-9-]{1,62}",
+    "workspace": r"Microsoft\.OperationalInsights/workspaces/[A-Za-z0-9][A-Za-z0-9-]{2,61}[A-Za-z0-9]",
 }
 TOP_KEYS = {
     "schemaVersion", "environment", "tenantId", "subscriptionId", "resourceGroup", "location",
     "serviceName", "serviceMode", "sku", "skuCapacity", "publisherName", "publisherEmail",
-    "ownershipId", "tags", "network", "api",
+    "ownershipId", "tags", "network", "api", "logAnalyticsWorkspaceId",
 }
 NETWORK_KEYS = {
     "integrationSubnetId", "createIntegrationSubnet", "integrationSubnetPrefix",
@@ -167,6 +168,9 @@ def validate_config(data, environment, expected=None):
         text(key, r"[A-Za-z0-9][A-Za-z0-9_. -]{0,127}", "tag name")
         text(value, r"[A-Za-z0-9_. @()+/-]{0,256}", "tag value")
         require(key.lower() != "aifactory-gateway-owner", "config-invalid", "The ownership tag is controlled by ownershipId.")
+    if "logAnalyticsWorkspaceId" in c:
+        # APIM resource logs and metrics (Dedicated tables); the workspace may be in another subscription (hub).
+        resource_id(c["logAnalyticsWorkspaceId"], "workspace")
     if c["serviceMode"] == "managed":
         require(c["sku"] == "StandardV2", "config-invalid", "Managed provisioning supports StandardV2 only.")
         require(all(key in c for key in ("publisherName", "publisherEmail", "ownershipId", "network")),
@@ -283,6 +287,9 @@ def load_config(path, environment, env):
     else:
         value = legacy_config(environment, env)
     c = validate_config(value, environment, env)
+    # skipDiagAPIM (variables.yaml / SKIP_DIAG_APIM) keeps the APIM diagnostic setting out of plan and preview.
+    if str(env.get("SKIP_DIAG_APIM", "")).strip().lower() == "true":
+        c.pop("logAnalyticsWorkspaceId", None)
     # The MCP and Kong pipeline steps locate the APIM through the apimGateway* variables.
     for key, name in (("subscriptionId", "APIM_GATEWAY_SUBSCRIPTION_ID"), ("resourceGroup", "APIM_GATEWAY_RESOURCE_GROUP"),
                       ("serviceName", "APIM_GATEWAY_SERVICE_NAME")):

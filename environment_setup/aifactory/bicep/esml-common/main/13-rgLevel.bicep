@@ -54,6 +54,10 @@ param hubLogAnalyticsWorkspaceId string = ''
 param enableAIFactoryHub bool = false
 @description('Dev subscription ID (dev_sub_id): where the own hub, and so the Dev common workspace, lives. Empty: this subscription.')
 param devSubscriptionId string = ''
+@description('Skip the diagnostic setting of the shared container registry (acrCommon). Default false: registry login and repository events to Log Analytics.')
+param skipDiagACR bool = false
+@description('Azure Monitor Agent and a data collection rule on the admin VM, to the Log Analytics workspace of the environment. Default true.')
+param enableVmMonitoring bool = true
 param enableDatafactoryCommon bool = false
 param deployOnlyAIGatewayNetworking bool = false
 param vmSKUSelectedArrayIndex int = 0
@@ -876,6 +880,19 @@ module kvCmnDiagnostics '../../modules/diagnostics/keyVaultDiagnostics.bicep' = 
   ]
 }
 
+// Resource logs of the shared container registry, to the same workspace as the vault.
+module acrCmnDiagnostics '../../modules/diagnostics/containerRegistryDiagnostics.bicep' = if(!deployOnlyAIGatewayNetworking && !skipDiagACR) {
+  scope: esmlCommonResourceGroup
+  name: take('${acrCommonName}-diag-${uniqueInAIFenv}', 64)
+  params: {
+    containerRegistryName: acrCommonName
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
+  }
+  dependsOn: [
+    acrCommon
+  ]
+}
+
 // Key Vault access is Azure RBAC (kvRbacPrincipals.bicep). Each grant below is the role equivalent of the
 // access policy it replaced: secrets get or get/list -> secretsUser, secrets all -> secretsOfficer.
 
@@ -1110,6 +1127,8 @@ module vmPrivate '../../modules/virtualMachinePrivate.bicep' = if(enableAdminVM 
     vmExists: adminVmExists
     enableEncryptionAtHost: enableEncryptionAtHost
     enableVmBackup: enableVmBackup
+    enableVmMonitoring: enableVmMonitoring
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
   }
 
   dependsOn: [

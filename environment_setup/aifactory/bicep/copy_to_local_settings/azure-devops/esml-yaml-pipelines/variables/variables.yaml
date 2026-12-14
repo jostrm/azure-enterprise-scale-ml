@@ -4,18 +4,21 @@ variables:
   persona_access_manifest: "" # Repository-relative reviewed manifest for this environment/project.
   persona_preflight_ready: "false"
   aksSkuTier: "Standard"
+  enableAksContainerInsights: "false" # <optional>Container Insights on a new AKS cluster<default>false <otherwise> true, adds the monitoring add-on and a ContainerLogV2 data collection rule to the Log Analytics workspace (ingestion cost).
   enableProjectVM: false
   updateRbac: false
-  # Match Bicep defaults: AI Search and AI Services send resource logs to Log Analytics by default
-  # (Defender for Cloud); the other services remain opt-in.
+  # Match Bicep defaults: AI Search, AI Services, Azure OpenAI, Document Intelligence, container registries and
+  # APIM send resource logs to Log Analytics by default; Content Safety, Speech and Vision remain opt-in.
   skipDiagAISearch: false
   skipDiagAIServices: false
   aiSearchDisableLocalAuth: true # Entra ID only on AI Search (no API keys). false re-enables keys for a key-based client.
-  skipDiagAOAI: true
+  skipDiagAOAI: false
   skipDiagContentSafety: true
-  skipDiagDocIntelligence: true
+  skipDiagDocIntelligence: false
   skipDiagSpeech: true
   skipDiagVision: true
+  skipDiagACR: false
+  skipDiagAPIM: false
   aifactory-dash-01: "" # <optional>Existing Azure Portal AI Factory dashboard URL; never deploys a dashboard.<default>""
   scaling-mode: "shared-subscriptions" # <optional>Wizard network preset: own-subscriptions or shared-subscriptions. Does not provision subscriptions or resize existing networks.<default>shared-subscriptions
   # ============================================================f================  
@@ -137,6 +140,7 @@ variables:
   enableAdminVM: "false" # <optional>Enable Admin VM in common RG<default>false<keep-as-is>
   adminVMSize: "Standard_D2s_v5" # <optional>Admin VM size<default>Standard_D2s_v5<keep-as-is> Override when the regional SKU is unavailable.
   enableEncryptionAtHost: "true" # <optional>Defender for Cloud encryption at host on new VMs and AKS node pools<default>true<keep-as-is> Needs the subscription feature Microsoft.Compute/EncryptionAtHost (the bootstrap registers it). Existing VMs are never changed; false opts out.
+  enableVmMonitoring: "true" # <optional>Azure Monitor Agent on the admin and project VMs<default>true <otherwise> false. Performance counters and System/Application events go to the Log Analytics workspace of the environment.
   enableVmBackup: "false" # <optional>Azure Backup for the admin and project VMs<default>false <otherwise> true, creates or reuses a Recovery Services vault with a daily Enhanced policy and protects the VM.
   useSelfHostedBuildAgent: "false" # <optional>Use a self-hosted build agent/runner<default>false<keep-as-is> ADO uses adminVMBuildAgentPool/adminVMBuildAgentName; GHA uses selfHostedRunnerLabel.
   selfHostedRunnerLabel: "aifactory-admin-vm" # <optional>GitHub self-hosted runner label<default>aifactory-admin-vm<keep-as-is>

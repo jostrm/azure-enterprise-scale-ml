@@ -397,18 +397,18 @@ python -m unittest discover -s environment_setup/unit-tests/test-bicep/unit -p t
 
 | Source | Unique public keys |
 |---|---:|
-| `yaml` | 425 |
-| `env` | 418 |
+| `yaml` | 429 |
+| `env` | 422 |
 | `bootstrap` | 93 |
 | `helper` | 17 |
 | `state` | 47 |
-| `json.dev` | 433 |
+| `json.dev` | 437 |
 
 Counts are source-qualified: a spelling present in YAML and JSON is covered in each source, not counted as two settings. Repeated template assignments are consolidated below (last assignment wins).
 
-- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 166, 444; one reference row.
-- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 167, 445; one reference row.
-- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 446, 470; one reference row.
+- Source duplicate: `env:ADMIN_COMMON_RESOURCE_SUFFIX`, lines 169, 448; one reference row.
+- Source duplicate: `env:ADMIN_PRJ_RESOURCE_SUFFIX`, lines 170, 449; one reference row.
+- Source duplicate: `env:USE_COMMON_ACR_OVERRIDE`, lines 450, 474; one reference row.
 
 ## YAML and variables.json reference
 
@@ -472,6 +472,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:enableAKS --><!-- parameter json.dev:enableAKS -->`enableAKS` | `ENABLE_AKS` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy standalone AKS cluster in project RG |
 | <!-- parameter yaml:enableAMPLS --><!-- parameter json.dev:enableAMPLS -->`enableAMPLS` | `ENABLE_AMPLS` | O | Y: `"false"`<br>J.dev: `"false"` | Enable AMPLS in Hub otherwise: true, AMPLS created in Hub subscription; AppInsights in private/private mode. |
 | <!-- parameter yaml:enableAdminVM --><!-- parameter json.dev:enableAdminVM -->`enableAdminVM` | `ENABLE_ADMIN_VM` | O | Y: `"false"`<br>J.dev: `"false"` | Enable Admin VM in common RG |
+| <!-- parameter yaml:enableAksContainerInsights --><!-- parameter json.dev:enableAksContainerInsights -->`enableAksContainerInsights` | `ENABLE_AKS_CONTAINER_INSIGHTS` | O | Y: `"false"`<br>J.dev: `"false"` | Container Insights on a new AKS cluster otherwise: true, adds the monitoring add-on and a ContainerLogV2 data collection rule to the Log Analytics workspace (ingestion cost). |
 | <!-- parameter yaml:enableAksForAzureML --><!-- parameter json.dev:enableAksForAzureML -->`enableAksForAzureML` | `ENABLE_AKS_FOR_AZURE_ML` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy AKS for Azure ML inference |
 | <!-- parameter yaml:enableAppInsightsDashboard --><!-- parameter json.dev:enableAppInsightsDashboard -->`enableAppInsightsDashboard` | `ENABLE_APPINSIGHTS_DASHBOARD` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Application Insights dashboard |
 | <!-- parameter yaml:enableApplicationInsights --><!-- parameter json.dev:enableApplicationInsights -->`enableApplicationInsights` | `ENABLE_APPLICATION_INSIGHTS` | O | Y: `"true"`<br>J.dev: `"true"` | Deploy project Application Insights |
@@ -508,6 +509,7 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:enableRetries --><!-- parameter json.dev:enableRetries -->`enableRetries` | `ENABLE_RETRIES` | O | Y: `"false"`<br>J.dev: `"false"` | Enable automatic job retries otherwise: true, enable automatic retries on failure for GenAI services deployment. |
 | <!-- parameter yaml:enableSQLDatabase --><!-- parameter json.dev:enableSQLDatabase -->`enableSQLDatabase` | `ENABLE_SQL_DATABASE` | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure SQL Database |
 | <!-- parameter yaml:enableVmBackup --><!-- parameter json.dev:enableVmBackup -->`enableVmBackup` | `ENABLE_VM_BACKUP` | O | Y: `"false"`<br>J.dev: `"false"` | Azure Backup for the admin and project VMs otherwise: true, creates or reuses a Recovery Services vault with a daily Enhanced policy and protects the VM. |
+| <!-- parameter yaml:enableVmMonitoring --><!-- parameter json.dev:enableVmMonitoring -->`enableVmMonitoring` | `ENABLE_VM_MONITORING` | O | Y: `"true"`<br>J.dev: `"true"` | Azure Monitor Agent on the admin and project VMs otherwise: false. Performance counters and System/Application events go to the Log Analytics workspace of the environment. |
 | <!-- parameter yaml:enableWebApp --><!-- parameter json.dev:enableWebApp -->`enableWebApp` | `ENABLE_WEBAPP`, `ENABLE_WEB_APP` (not in .env template) | O | Y: `"false"`<br>J.dev: `"false"` | Deploy Azure Web App |
 | <!-- parameter yaml:foundryApiManagementResourceId --><!-- parameter json.dev:foundryApiManagementResourceId -->`foundryApiManagementResourceId` | `FOUNDRY_API_MANAGEMENT_RESOURCE_ID` | O | Y: `""`<br>J.dev: `""` | APIM resource ID for Foundry integration otherwise: provide existing API Management resource ID to integrate with Microsoft Foundry. |
 | <!-- parameter yaml:foundryDeploymentType --><!-- parameter json.dev:foundryDeploymentType -->`foundryDeploymentType` | `FOUNDRY_DEPLOYMENT_TYPE` | O | Y: `"2"`<br>J.dev: `"2"` | &lt;deprecated&gt;Retained for configuration compatibility. AI Foundry now always uses the second-option account deployment. |
@@ -615,11 +617,13 @@ Exact YAML keys are under `variables:`; JSON paths are `<section>.<key>`. **Y** 
 | <!-- parameter yaml:projectPrefix --><!-- parameter json.dev:projectPrefix -->`projectPrefix` | `PROJECT_PREFIX` | O | Y: `"esml-"`<br>J.dev: `"esml-"` | Project resource group prefix |
 | <!-- parameter yaml:projectSuffix --><!-- parameter json.dev:projectSuffix -->`projectSuffix` | `PROJECT_SUFFIX` | O | Y: `"-rg"`<br>J.dev: `"-rg"` | Project resource group suffix |
 | <!-- parameter yaml:project_number_000 --><!-- parameter json.dev:project_number_000 -->`project_number_000` | `PROJECT_NUMBER` | M | Y: `"001"`<br>J.dev: `"001"` | Project number mandatory: Project number keep-as-is: For 1st project. otherwise: increment to '002', '003', etc. |
+| <!-- parameter yaml:skipDiagACR --><!-- parameter json.dev:skipDiagACR -->`skipDiagACR` | `SKIP_DIAG_ACR` | O | Y: `false`<br>J.dev: `false` | Skip diag acr. |
 | <!-- parameter yaml:skipDiagAISearch --><!-- parameter json.dev:skipDiagAISearch -->`skipDiagAISearch` | `SKIP_DIAG_AI_SEARCH` | O | Y: `false`<br>J.dev: `false` | Skips creating the AI Search diagnostic setting; by default its logs go to Log Analytics. Set true when an Azure Policy already sends the same logs to the same workspace, which otherwise fails with a 409 conflict. |
 | <!-- parameter yaml:skipDiagAIServices --><!-- parameter json.dev:skipDiagAIServices -->`skipDiagAIServices` | `SKIP_DIAG_AI_SERVICES` | O | Y: `false`<br>J.dev: `false` | Skips creating the AI Services diagnostic setting for a new account when enableAIServices is true. Set true when an Azure Policy already sends the same logs to the same workspace. |
-| <!-- parameter yaml:skipDiagAOAI --><!-- parameter json.dev:skipDiagAOAI -->`skipDiagAOAI` | `SKIP_DIAG_AOAI` | O | Y: `true`<br>J.dev: `true` | Skips the Azure OpenAI diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureOpenAI is true. |
+| <!-- parameter yaml:skipDiagAOAI --><!-- parameter json.dev:skipDiagAOAI -->`skipDiagAOAI` | `SKIP_DIAG_AOAI` | O | Y: `false`<br>J.dev: `false` | Skips the Azure OpenAI diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureOpenAI is true. |
+| <!-- parameter yaml:skipDiagAPIM --><!-- parameter json.dev:skipDiagAPIM -->`skipDiagAPIM` | No verified binding | O | Y: `false`<br>J.dev: `false` | Skip diag apim. |
 | <!-- parameter yaml:skipDiagContentSafety --><!-- parameter json.dev:skipDiagContentSafety -->`skipDiagContentSafety` | `SKIP_DIAG_CONTENT_SAFETY` | O | Y: `true`<br>J.dev: `true` | Skips the Content Safety diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableContentSafety is true. |
-| <!-- parameter yaml:skipDiagDocIntelligence --><!-- parameter json.dev:skipDiagDocIntelligence -->`skipDiagDocIntelligence` | `SKIP_DIAG_DOC_INTELLIGENCE` | O | Y: `true`<br>J.dev: `true` | Skips the Document Intelligence diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAIDocIntelligence is true. |
+| <!-- parameter yaml:skipDiagDocIntelligence --><!-- parameter json.dev:skipDiagDocIntelligence -->`skipDiagDocIntelligence` | `SKIP_DIAG_DOC_INTELLIGENCE` | O | Y: `false`<br>J.dev: `false` | Skips the Document Intelligence diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAIDocIntelligence is true. |
 | <!-- parameter yaml:skipDiagSpeech --><!-- parameter json.dev:skipDiagSpeech -->`skipDiagSpeech` | `SKIP_DIAG_SPEECH` | O | Y: `true`<br>J.dev: `true` | Skips the Speech diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureSpeech is true. |
 | <!-- parameter yaml:skipDiagVision --><!-- parameter json.dev:skipDiagVision -->`skipDiagVision` | `SKIP_DIAG_VISION` | O | Y: `true`<br>J.dev: `true` | Skips the Vision diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureAIVision is true. |
 | <!-- parameter yaml:tag_costcenter --><!-- parameter json.dev:tag_costcenter -->`tag_costcenter` | `CostCenter` (not in .env template), `TAG_COSTCENTER` | O | Y: `"1234"`<br>J.dev: `"1234"` | Project cost center tag keep-as-is: Metadata for per-project cost tracking on resource group level. |
@@ -978,11 +982,13 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:PROJECT_PREFIX -->`PROJECT_PREFIX` | `projectPrefix` | O | `"esml-"` | Project resource name prefix |
 | <!-- parameter env:PROJECT_SUFFIX -->`PROJECT_SUFFIX` | `projectSuffix` | O | `"-rg"` | Project resource name suffix |
 | <!-- parameter env:PROJECT_TYPE -->`PROJECT_TYPE` | `admin_projectType` | O | `"all"` | Project type keep-as-is: Not used anymore. Leave as is. |
+| <!-- parameter env:SKIP_DIAG_ACR -->`SKIP_DIAG_ACR` | `skipDiagACR` | O | `"false"` | Skip diag acr. |
 | <!-- parameter env:SKIP_DIAG_AI_SEARCH -->`SKIP_DIAG_AI_SEARCH` | `skipDiagAISearch` | O | `"false"` | Skip diag ai search. |
 | <!-- parameter env:SKIP_DIAG_AI_SERVICES -->`SKIP_DIAG_AI_SERVICES` | `skipDiagAIServices` | O | `"false"` | Skip diag ai services. |
-| <!-- parameter env:SKIP_DIAG_AOAI -->`SKIP_DIAG_AOAI` | `skipDiagAOAI` | O | `"true"` | Skip diag aoai. |
+| <!-- parameter env:SKIP_DIAG_AOAI -->`SKIP_DIAG_AOAI` | `skipDiagAOAI` | O | `"false"` | Skip diag aoai. |
+| <!-- parameter env:SKIP_DIAG_APIM -->`SKIP_DIAG_APIM` | No verified counterpart | O | `"false"` | Skip diag apim. |
 | <!-- parameter env:SKIP_DIAG_CONTENT_SAFETY -->`SKIP_DIAG_CONTENT_SAFETY` | `skipDiagContentSafety` | O | `"true"` | Skip diag content safety. |
-| <!-- parameter env:SKIP_DIAG_DOC_INTELLIGENCE -->`SKIP_DIAG_DOC_INTELLIGENCE` | `skipDiagDocIntelligence` | O | `"true"` | Skip diag doc intelligence. |
+| <!-- parameter env:SKIP_DIAG_DOC_INTELLIGENCE -->`SKIP_DIAG_DOC_INTELLIGENCE` | `skipDiagDocIntelligence` | O | `"false"` | Skip diag doc intelligence. |
 | <!-- parameter env:SKIP_DIAG_SPEECH -->`SKIP_DIAG_SPEECH` | `skipDiagSpeech` | O | `"true"` | Skip diag speech. |
 | <!-- parameter env:SKIP_DIAG_VISION -->`SKIP_DIAG_VISION` | `skipDiagVision` | O | `"true"` | Skip diag vision. |
 | <!-- parameter env:STAGE_SUBSCRIPTION_ID -->`STAGE_SUBSCRIPTION_ID` | `test_sub_id` | C | `"<todo>"` | STAGE subscription ID recommended: separate subscription from DEV. otherwise: can reuse DEV_SUBSCRIPTION_ID. Required when deploying that environment. |
@@ -1089,6 +1095,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:ENABLE_RETRIES -->`ENABLE_RETRIES` | `enableRetries` | O | `"false"` | Enable automatic job retries otherwise: true, enables retry logic for GenAI services deployment. |
 | <!-- parameter env:ENABLE_SQL_DATABASE -->`ENABLE_SQL_DATABASE` | `enableSQLDatabase` | O | `"false"` | Enable Azure SQL Database |
 | <!-- parameter env:ENABLE_VM_BACKUP -->`ENABLE_VM_BACKUP` | `enableVmBackup` | O | `"false"` | Azure Backup for the admin and project VMs otherwise: true, creates or reuses a Recovery Services vault with a daily Enhanced policy and protects the VM. |
+| <!-- parameter env:ENABLE_VM_MONITORING -->`ENABLE_VM_MONITORING` | `enableVmMonitoring` | O | `"true"` | Azure Monitor Agent on the admin and project VMs otherwise: false. Performance counters and System/Application events go to the Log Analytics workspace of the environment. |
 | <!-- parameter env:ENABLE_WEBAPP -->`ENABLE_WEBAPP` | `enableWebApp` | O | `"false"` | Enable Azure Web App |
 | <!-- parameter env:FOUNDRY_API_MANAGEMENT_RESOURCE_ID -->`FOUNDRY_API_MANAGEMENT_RESOURCE_ID` | `foundryApiManagementResourceId` | O | `""` | Existing APIM resource ID for AI Foundry integration keep-as-is: Leave empty for no APIM integration. otherwise: provide full resourceId of existing API Management instance. |
 | <!-- parameter env:FOUNDRY_DEPLOYMENT_TYPE -->`FOUNDRY_DEPLOYMENT_TYPE` | `foundryDeploymentType` | O | `"2"` | &lt;deprecated&gt;Retained for configuration compatibility. AI Foundry always uses the second-option account deployment. |
@@ -1186,6 +1193,7 @@ Every unique assignment is included, including orchestrator-only and compatibili
 | <!-- parameter env:AKS_PRIVATE_DNS_ZONE -->`AKS_PRIVATE_DNS_ZONE` | `aksPrivateDNSZone` | O | `"system"` | AKS private DNS zone otherwise: none, or full resourceId of an existing private DNS zone. |
 | <!-- parameter env:AKS_SKU_NAME -->`AKS_SKU_NAME` | `aksSkuName` | O | `"Base"` | AKS SKU name otherwise: Standard for production. |
 | <!-- parameter env:AKS_SKU_TIER -->`AKS_SKU_TIER` | `aksSkuTier` | O | `"Standard"` | AKS SKU tier otherwise: Free or Premium. |
+| <!-- parameter env:ENABLE_AKS_CONTAINER_INSIGHTS -->`ENABLE_AKS_CONTAINER_INSIGHTS` | `enableAksContainerInsights` | O | `"false"` | Container Insights on a new AKS cluster otherwise: true, adds the monitoring add-on and a ContainerLogV2 data collection rule to the Log Analytics workspace (ingestion cost). |
 | <!-- parameter env:ENABLE_AKS_FOR_AZURE_ML -->`ENABLE_AKS_FOR_AZURE_ML` | `enableAksForAzureML` | C | `"true"` | Enable AKS for Azure ML inference mandatory: if ENABLE_AZURE_MACHINE_LEARNING:'true' |
 | <!-- parameter env:SKU_AISEARCH_DEV -->`SKU_AISEARCH_DEV` | `skuAISearchDev` | O | `"basic"` | AI Search SKU for Dev. Must be included in SKU_ARRAY_AISEARCH_DEV when retry is enabled. |
 | <!-- parameter env:SKU_AISEARCH_STAGEPROD -->`SKU_AISEARCH_STAGEPROD` | `skuAISearchStageProd` | O | `"standard"` | AI Search SKU for Stage and Prod. Must be included in SKU_ARRAY_AISEARCH_STAGEPROD when retry is enabled. |
