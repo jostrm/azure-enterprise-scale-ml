@@ -308,6 +308,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_unsupported_children_and_azure_tables.py",
         "unit/test_vnet_embedded_subnet_backlinks.py",
         "unit/test_vm_managed_disk_ownership.py",
+        "unit/test_managed_disk_after_its_machine_is_deleted.py",
         "unit/test_vnet_etag_churn.py",
     )),
     Tier(5, "capacity", "Preflight and capacity: capacity preflight, regional and SKU fallback, "

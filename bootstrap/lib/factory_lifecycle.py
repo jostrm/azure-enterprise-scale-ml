@@ -3469,6 +3469,12 @@ def verify_project_inventory(cloud, document, removed=()):
         if item.get("ownership_source") == "tags":
             verify_ownership(bodies[key], item["owner"])
         elif item.get("ownership_source") == "managed-parent":
+            # A child whose reviewed parent this run already removed stays owned through that review: the platform
+            # drops the link with the parent, so it can no longer be derived (aif-223 2026-12-11, worker 474be35c:
+            # the common stage deleted the data science VM, Azure cleared managedBy on its two untagged disks, and
+            # the next complete inventory stopped with known-child-ownership-record-required).
+            if item.get("managed_parent_id") in removed:
+                continue
             require(managed_parent_id(key, bodies, item["owner"]) == item.get("managed_parent_id"),
                     "managed-parent-ownership-changed")
         elif item.get("ownership_source") == "deployment-receipt":
