@@ -17,8 +17,8 @@ variables:
   skipDiagDocIntelligence: false
   skipDiagSpeech: true
   skipDiagVision: true
-  skipDiagACR: false
-  skipDiagAPIM: false
+  skipDiagACR: false # Skip the diagnostic setting of the shared and project container registries. false sends login and repository events to Log Analytics.
+  skipDiagAPIM: false # Skip the AI gateway APIM diagnostic setting, which the reviewed gateway runner adds when the gateway JSON has logAnalyticsWorkspaceId.
   aifactory-dash-01: "" # <optional>Existing Azure Portal AI Factory dashboard URL; never deploys a dashboard.<default>""
   scaling-mode: "shared-subscriptions" # <optional>Wizard network preset: own-subscriptions or shared-subscriptions. Does not provision subscriptions or resize existing networks.<default>shared-subscriptions
   # ============================================================f================  

@@ -222,11 +222,11 @@ The project pipelines read `variables.json`. The separate AI gateway pipeline do
 | `projectPrefix` | `"esml-"` | No | <a id="projectPrefix"></a>Project resource group prefix |
 | `projectSuffix` | `"-rg"` | No | <a id="projectSuffix"></a>Project resource group suffix |
 | `project_number_000` | `"001"` | Yes | <a id="project_number_000"></a>Project number mandatory: Project number keep-as-is: For 1st project. otherwise: increment to '002', '003', etc. |
-| `skipDiagACR` | `false` | No | <a id="skipDiagACR"></a>Skip diag acr. |
+| `skipDiagACR` | `false` | No | <a id="skipDiagACR"></a>Skip the diagnostic setting of the shared and project container registries. false sends login and repository events to Log Analytics. |
 | `skipDiagAISearch` | `false` | No | <a id="skipDiagAISearch"></a>Skips creating the AI Search diagnostic setting; by default its logs go to Log Analytics. Set true when an Azure Policy already sends the same logs to the same workspace, which otherwise fails with a 409 conflict. |
 | `skipDiagAIServices` | `false` | No | <a id="skipDiagAIServices"></a>Skips creating the AI Services diagnostic setting for a new account when enableAIServices is true. Set true when an Azure Policy already sends the same logs to the same workspace. |
 | `skipDiagAOAI` | `false` | No | <a id="skipDiagAOAI"></a>Skips the Azure OpenAI diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureOpenAI is true. |
-| `skipDiagAPIM` | `false` | No | <a id="skipDiagAPIM"></a>Skip diag apim. |
+| `skipDiagAPIM` | `false` | No | <a id="skipDiagAPIM"></a>Skip the AI gateway APIM diagnostic setting, which the reviewed gateway runner adds when the gateway JSON has logAnalyticsWorkspaceId. |
 | `skipDiagContentSafety` | `true` | No | <a id="skipDiagContentSafety"></a>Skips the Content Safety diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableContentSafety is true. |
 | `skipDiagDocIntelligence` | `false` | No | <a id="skipDiagDocIntelligence"></a>Skips the Document Intelligence diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAIDocIntelligence is true. |
 | `skipDiagSpeech` | `true` | No | <a id="skipDiagSpeech"></a>Skips the Speech diagnostic setting, because an Azure Policy usually manages it. Set false to create it from Bicep; applies when enableAzureSpeech is true. |
