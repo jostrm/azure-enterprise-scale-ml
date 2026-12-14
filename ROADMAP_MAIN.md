@@ -90,6 +90,22 @@ The following groups summarize the additional published commit history, not a cl
 
 **Current main guidance:** [Setup][current-setup], [updates][current-update], [ITSM/API prerequisites][current-itsm] and [monitoring][current-dashboards]. These links are pinned to the new snapshot; the cumulative v1.25 links elsewhere remain pinned to their original release evidence.
 
+### Logging: hub workspace, retention and coverage (branch, 14 December 2026)
+
+Source on branch `claude/wizardly-carson-f2ha2z`, for the next release. **Not merged to main and not deployed**:
+what-if and a Spider demo deployment are still pending. Guide: [logging in ESAF](environment_setup/aifactory/bicep/modules/diagnostics/readme.md).
+
+| Change | Setting (default) | Upgrade effect |
+|---|---|---|
+| Log Analytics retention is a setting | `logAnalyticsRetentionDays` (`30`, 7-730) | None at the default: the previous value was also 30 days |
+| One workspace in the hub for Dev, Stage and Prod: the external hub (BYO `hubLogAnalyticsWorkspaceId` or `la-esaf-hub-<loc>`), the Dev common workspace (own hub), or the per-environment workspace plus a warning (standalone) | `enableHubLoggingWorkspace` (`false`) | None while false |
+| Rewrite ESAF's diagnostic settings on existing resources for one run | `updateDiagnosticSettings` (`false`) | None while false |
+| Shared registry, Document Intelligence and existing Azure OpenAI send resource logs | `skipDiagACR`, `skipDiagDocIntelligence`, `skipDiagAOAI` (`false`; the last two were `true`) | The next run adds these settings to existing resources. Set the flag to `true` first where an Azure Policy already owns the setting (409). |
+| Azure Monitor Agent and a data collection rule on the admin and project VMs | `enableVmMonitoring` (`true`) | The next run installs the agent on existing VMs |
+| Logic Apps Consumption sends logs and metrics | none | New workflows only |
+| AKS Container Insights (ContainerLogV2, managed identity) | `enableAksContainerInsights` (`false`) | None while false; new clusters only |
+| AI gateway APIM resource logs, through the reviewed runner | `logAnalyticsWorkspaceId` in the gateway JSON; `skipDiagAPIM` (`false`) | None until the gateway configuration names a workspace |
+
 ## 3. Reconcile the old v1.24 roadmap
 
 | Old roadmap item | Current assessment | Remaining work / decision |
