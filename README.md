@@ -1,9 +1,5 @@
 # Enterprise Scale Azure Factory (ESAF)
 
-[![Use case showcase: Azure Data Factory pipeline graph, Azure Databricks notebook code, Azure Machine Learning pipeline graph, Fabric Data Agent inventory reply and ESAF Agent Chat reply.](documentation/images/usecase-showcase-banner.png)](documentation/images/usecase-showcase-banner.png)
-
-*Explore [use case templates](usecase_code/readme.md) for DataOps, MLOps and GenAI. Captured example UIs, not deployment certification; select the banner to enlarge.*
-
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#blade/Microsoft_Azure_CreateUIDef/CustomDeploymentBlade/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fportal-125%2Fportal%2Fazuredeploy.json/uiFormDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fjostrm%2Fazure-enterprise-scale-ml%2Fportal-125%2Fportal%2Fform.json)
 
 > [!NOTE]
@@ -41,6 +37,10 @@ Governed Microsoft Foundry, Azure Machine Learning and up to <b>+54</b> Azure re
 <a href="usecase_code/readme.md">147 reusable usecase templates</a> via "agent-factory" and "ml-factory", compatible with the automated setup of the landing zones by the Azure factory. See <a href="https://jostrm.github.io/azure-enterprise-scale-ml/code-templates/" target="_blank"><b>Code Template Library</b></a>
 <br>A template way of working &amp; Project way of working - <b>plug and play</b>.
 </p>
+
+[![Use case showcase: Azure Data Factory pipeline graph, Azure Databricks notebook code, Azure Machine Learning pipeline graph, Fabric Data Agent inventory reply and ESAF Agent Chat reply.](documentation/images/usecase-showcase-banner.png)](documentation/images/usecase-showcase-banner.png)
+
+*Explore [use case templates](usecase_code/readme.md) for DataOps, MLOps and GenAI. Captured example UIs, not deployment certification; select the banner to enlarge.*
 
 <table>
 <tr>
