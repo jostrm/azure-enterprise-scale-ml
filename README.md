@@ -17,6 +17,10 @@ Governed Microsoft Foundry, Azure Machine Learning and up to <b>+54</b> Azure re
 <br>A template way of working &amp; Project way of working - <b>plug and play</b>.
 </p>
 
+[![Use case showcase: Azure Data Factory pipeline graph, Azure Databricks notebook code, Azure Machine Learning pipeline graph, Fabric Data Agent inventory reply and ESAF Agent Chat reply.](documentation/images/usecase-showcase-banner.png)](documentation/images/usecase-showcase-banner.png)
+
+*Explore [use case templates](usecase_code/readme.md) for DataOps, MLOps and GenAI. Captured example UIs, not deployment certification; select the banner to enlarge.*
+
 <table>
 <tr>
 <td width="50%" rowspan="2" valign="top">

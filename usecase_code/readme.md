@@ -1,5 +1,9 @@
 # Welcome to the use case code templates
 
+[![Use case showcase: Azure Data Factory pipeline graph, Azure Databricks notebook code, Azure Machine Learning pipeline graph, Fabric Data Agent inventory reply and ESAF Agent Chat reply.](../documentation/images/usecase-showcase-banner.png)](../documentation/images/usecase-showcase-banner.png)
+
+*Captured example UIs for DataOps, MLOps and GenAI, not deployment certification. Select the banner to enlarge.*
+
 Choose from **147 non-legacy implementation templates** for DataOps, MLOps and GenAIOps on the AI Factory infrastructure. Browse agents, machine-learning patterns and full stack examples, then follow the selected template's own prerequisites and setup instructions.<br>
 - <a href="https://jostrm.github.io/azure-enterprise-scale-ml/code-templates/" target="_blank"><b>Code Template Library</b></a> - with <b>search and filter</b> template by type<br>
 - <a href="https://jostrm.github.io/azure-enterprise-scale-ml/resources/" target="_blank"><b>Resources Library</b></a> - to see what Azure Resources you can use plug-and-play, in categories.<br>
