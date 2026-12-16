@@ -1,5 +1,9 @@
 # Welcome to the use case code templates
 
+[![Use case showcase: Azure Data Factory pipeline graph, Azure Databricks notebook code, Azure Machine Learning pipeline graph, Fabric Data Agent inventory reply and ESAF Agent Chat reply.](../documentation/images/usecase-showcase-banner.png)](../documentation/images/usecase-showcase-banner.png)
+
+*Captured example UIs for DataOps, MLOps and GenAI, not deployment certification. Select the banner to enlarge.*
+
 Choose from **147 non-legacy implementation templates** for DataOps, MLOps and GenAIOps on the AI Factory infrastructure. Browse agents, machine-learning patterns and full stack examples, then follow the selected template's own prerequisites and setup instructions.
 
 | Category | Non-legacy templates | What is counted |

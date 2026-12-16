@@ -11,6 +11,12 @@ This `Enterprise Scale AI Factory` repo is a plug and play solution that automat
 
 The deployed features follow [Microsoft's Well-Architected Framework WAF](https://learn.microsoft.com/en-us/azure/well-architected/ai/personas) to establish an isolated infrastructure intended to assist in moving from a Proof of Concept state to a production-ready application. It also includes templates for DataOps, MLOps and GenAIOps, compatible with the secure infra setup.
 
+## Use case templates
+
+[![Use case showcase: Azure Data Factory pipeline graph, Azure Databricks notebook code, Azure Machine Learning pipeline graph, Fabric Data Agent inventory reply and ESAF Agent Chat reply.](documentation/images/usecase-showcase-banner.png)](documentation/images/usecase-showcase-banner.png)
+
+*Explore [use case templates](usecase_code/readme.md) for DataOps, MLOps and GenAI. Captured example UIs, not deployment certification; select the banner to enlarge.*
+
 > [!NOTE]
 > Since *Well-architected Framework* does not recommend using the Azure Developer CLI (`AZD`) for production purposes (or other dev/preview technology such as Azure Verified Module(`AVM`), we removed those, to only use GA `Azure CLI` with orchestrator pipelines in `Github Actions`or `Azure Devops pipelines`.
 > Also both a Managed Identity and Service principal is created for your team, to be able to automate the full **GenAIOps process** (via the GenAIOps template)
