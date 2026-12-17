@@ -100,7 +100,7 @@ public networking and GitHub Actions.
       "coordination_mode": "single-writer",
       "identity_mode": "create",
       "runner_mode": "self-hosted",
-      "team_member_email": "<your sign-in email>",
+      "team_member_email": "<your user principal name in the factory tenant>",
       "team_group_name": "acme-ai-team",
       "access_hub_mode": "integrated",
       "setup_hub_access": false,
@@ -129,7 +129,9 @@ Change these values in `creation_request` before you use the file:
 | `factory_key` | Names the Factory in your folder, for example `acme-ai`. It isn't a secret. |
 | `factory_prefix` | Starts every resource name. Keep it to six characters or fewer. |
 | `dev_vnet_cidr` | Sets the Factory's private address range. It must not overlap your hub or a peered network. |
-| `team_member_email`, `team_group_name` | Create or reuse the Microsoft Entra group that gets access to project 001. |
+| `team_member_email` | Names a member of the team group by their user principal name (UPN) in the factory tenant, the `tenant_id` above. Microsoft Graph looks the user up by this name. For a guest, that's the `#EXT#` UPN, for example `alex_contoso.com#EXT#@fabrikam.onmicrosoft.com`, not the home email that `az account show` reports as `user.name`. To read it, sign in to the factory tenant and run `az ad signed-in-user show --query userPrincipalName --output tsv`. |
+| `team_group_name` | Names the Microsoft Entra group that gets access to project 001. The Factory reuses the group with this name, or creates it with the member above. |
+| `team_group_id` | Optional. The object ID of an existing non-mail security group in the factory tenant. With it, the Factory reuses that group as it is: it doesn't look up the member or add them. Keep `team_member_email` and `team_group_name` in the file; the API still requires them. |
 | `github_repository` | Names the consumer repository that runs the pipelines: `OWNER/REPO` on github.com, or `HOST/OWNER/REPO` on GitHub Enterprise (GHE.com `contoso.ghe.com/OWNER/REPO`, or a GitHub Enterprise Server host). Sign in to that host first with `gh auth login --hostname HOST`. |
 | `access_hub_mode`, `setup_hub_access`, `network_mode` | Set the topology. See [the values for each hub mode](../concepts/hub-and-network-modes.md#settings-behind-the-choices). |
 
@@ -175,7 +177,7 @@ and `vnetNameFull_param`.
       "coordination_mode": "single-writer",
       "identity_mode": "create",
       "runner_mode": "self-hosted",
-      "team_member_email": "<your sign-in email>",
+      "team_member_email": "<your user principal name in the factory tenant>",
       "team_group_name": "acme-ai-team",
       "access_hub_mode": "integrated",
       "setup_hub_access": false,
@@ -232,7 +234,7 @@ refuses a request that has both.
       "coordination_mode": "single-writer",
       "identity_mode": "create",
       "runner_mode": "self-hosted",
-      "team_member_email": "<your sign-in email>",
+      "team_member_email": "<your user principal name in the factory tenant>",
       "team_group_name": "acme-ai-team",
       "access_hub_mode": "integrated",
       "setup_hub_access": false,
@@ -419,6 +421,20 @@ Your folder now holds the Factory under `azurefactory\factories\<factory key>`. 
 | `blocked` | Read `blockers` in the job, fix what they name, and run the scenario again. Finished steps are skipped. |
 | `failed` | Read `problem` in the job. The API already retried the run twice. |
 | `interrupted` | Run the scenario again. The API stopped before the run started. |
+
+### If the team member or group isn't found
+
+| Code | What to do |
+|---|---|
+| `entra-team-member-not-found` | Microsoft Graph has no user with that `team_member_email` in the factory tenant. Use the member's UPN there; for a guest, the `#EXT#` UPN. See the settings table under [Describe your Factory](#describe-your-factory). |
+| `explicit-entra-team-group-not-found` | Microsoft Graph has no group with that `team_group_id` in the factory tenant. Use the group's object ID from that tenant, or leave `team_group_id` out to use `team_group_name`. |
+
+Check the team settings before the first run. Correcting `create-factory.json` and running `init-factory` again
+doesn't change a Factory that a first run already created: the Factory API resumes the saved creation workflow
+with the settings of the first run, and it ignores the new `creation_request` without saying so. The job events
+then show "was already created in this folder by an earlier call: resuming it" and "Resuming creation workflow".
+The `prepare-next`, `start` and `continue` routes send only the folder and the workflow ID, so ESAF has no route
+yet to correct an open workflow's settings.
 
 ## Clean up resources
 

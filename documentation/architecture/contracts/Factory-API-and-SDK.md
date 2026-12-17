@@ -41,6 +41,17 @@ Transport validation permits plaintext HTTP only on loopback, rejects URL creden
 
 ## Modes and observations
 
+- Known gap, observed 2026-12-17 with a real user; the server source is not in this repository: when
+  `POST /api/v1/esaf/init-factory` finds a factory or an open creation workflow from an earlier call in the folder,
+  the Factory API resumes it ("was already created in this folder by an earlier call: resuming it", "Resuming
+  creation workflow <id> (awaiting-review at minimum-foundation)") and drops a new `creation_request` without an
+  event or blocker; the job's `request` echo omitted it. The stored `bootstrap_config` stays in force, and
+  `prepare-next`, `start` and `continue` carry only folder and workflow ID, so ESAF offers no route to correct an
+  open workflow's settings (for example a guest's `team_member_email`). The SDK `esaf.init_factory` only forwards
+  the body and cannot see the stored settings. Required server change: report the differing `bootstrap_config`
+  fields (at least `team_member_email`, `team_group_name`, `team_group_id`) as a blocker or event naming the
+  supported correction route. Until then the quickstart (`documentation/v2/quickstarts/02-create-factory.md`)
+  documents the behavior.
 - Local SDK source, observed 2026-11-11: `esaf.export_allowed_projects(factory, project_numbers, *, session=None)`
   and `Session.export_allowed_projects` reuse the configured API connection/folder and call only
   `POST /api/v1/esaf/export-allowed-projects`, without `approved`, jobs or polling. The API owns source validation,

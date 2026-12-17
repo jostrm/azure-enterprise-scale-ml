@@ -247,6 +247,15 @@ denial for the bootstrap operator/application in the configured tenant before
 a fresh prerequisite review. The planner requires user/group access and, where
 selected workloads need first-party service principals, application access.
 Do not bypass directory checks or substitute an unreviewed identity or group.
+
+A prerequisite preview that reports `entra-team-member-not-found` or
+`explicit-entra-team-group-not-found` reached Microsoft Graph, which answered
+404 for the configured `team_member_email` or `team_group_id` in the configured
+tenant. These codes replace the bare `graph-request-failed-404` of the two team
+lookups. `team_member_email` must be the user principal name in that tenant:
+a guest's is the `#EXT#` UPN, not the home email that `az account show` reports
+as `user.name`. `team_group_id` must be the group's object ID in that tenant.
+Other Graph statuses keep their `graph-request-failed-<status>` code.
 If the deployment target needs correcting, retain the original resources and
 history, and review the replacement scope separately.
 
