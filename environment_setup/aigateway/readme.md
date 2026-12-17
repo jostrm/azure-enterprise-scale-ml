@@ -77,6 +77,107 @@ follow the implementation guide for configuration, review and approval steps.
 
 </details>
 
+<details>
+<summary><strong>How to group Foundry costs by tag in native Azure Cost Analysis with APIM or Kong</strong></summary>
+
+**Start with the `project` tag, not a gateway header.** For supported models
+sold by Azure, including Azure OpenAI, Foundry adds `project` to attributed
+usage automatically. [Project attribution is in preview](https://learn.microsoft.com/en-us/azure/foundry/how-to/analyze-costs-cost-management#allocate-costs-by-project-preview).
+There is no APIM or Kong switch that turns request headers into billing tags.
+Marketplace and Claude models are outside this preview.
+
+### 1. Set up a controlled comparison
+
+Use a test subscription, an existing Foundry resource with project management
+enabled and one shared, pay-as-you-go GPT-5.1 deployment. You need permission
+to invoke it from both projects, network access to the project endpoints and
+Cost Management Reader at the reporting scope. Check prices and quota first.
+
+1. [Create two non-default Foundry projects](https://learn.microsoft.com/en-us/azure/foundry/how-to/create-projects)
+   under that **same resource**. Choose distinct names that are unique across
+   the reporting scope. Reserve them for this test. Do not create two model deployments.
+2. Optionally use **Tags** on each project in Azure to set `costCenter` to
+   `cc-100` and `cc-200`, respectively. Use a unique test key with different
+   values as a control. Do not set `project` manually. ARM tags are metadata:
+   check them separately in billing rather than assuming they propagate.
+3. Copy each **project endpoint** from Foundry. The host should be the same;
+   the `/api/projects/<name>` paths must differ. Record the UTC date.
+
+### 2. Test Foundry directly before adding a gateway
+
+Sign in with Azure CLI to the intended tenant. Check `az account show`.
+In a Python virtual environment install `azure-ai-projects>=2,<3`, `azure-identity`
+and `openai>=2,<3`. Save this example as `probe.py`, replace the sample values
+and run `python probe.py` **once**. It sends two billable synthetic requests
+with different input sizes. It does not create infrastructure or grant access.
+
+```python
+from datetime import datetime, timezone
+from azure.ai.projects import AIProjectClient
+from azure.identity import AzureCliCredential
+
+resource = "your-foundry-resource"
+deployment = "gpt-5.1"  # Same deployment name for both projects
+credential = AzureCliCredential(subscription="your-subscription-id")
+for project, word, count in [("lab-a", " blue", 7200), ("lab-b", " green", 14400)]:
+    endpoint = f"https://{resource}.services.ai.azure.com/api/projects/{project}"
+    with AIProjectClient(endpoint=endpoint, credential=credential) as client:
+        with client.get_openai_client(max_retries=0, timeout=40) as api:
+            result = api.responses.create(
+                model=deployment, input="Reply only OK. Ignore this filler:" + word * count,
+                reasoning={"effort": "none"}, max_output_tokens=32, store=False,
+            )
+            print(datetime.now(timezone.utc), project, deployment, result.status, result.usage)
+```
+
+Keep the receipts. If a request fails, inspect access, private DNS, model
+availability and quota before retrying. A completed response proves usage,
+not its cost. See the [project Responses API](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/responses-api).
+
+### 3. Check the bill without selecting a resource
+
+1. Allow for billing ingestion (typically 8-24 hours). In **Azure portal >
+   Cost Management > Cost analysis**, select **Subscription** and open
+   **Accumulated costs**. Choose **Actual cost** and the UTC usage day.
+2. Select **Add filter > Tag > project** and select both test names.
+   Select **Group by > Tag > project**, then **Table**. Do not add a resource,
+   resource group or deployment filter. Compare each project separately too.
+3. Look for two distinct billed groups. Compare input and output meters and
+   the unrounded total in cost details. Different token counts need not produce
+   an exact price ratio. Test `costCenter` or the control key separately; a
+   missing option or no rows is not zero spend. If only the default project
+   appears, check whether requests used the account endpoint instead.
+4. For multiple subscriptions, use a supported **Management group** scope
+   with cost access. [Microsoft Customer Agreement subscriptions do not support
+   this scope](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-work-scopes).
+   In that case compare subscription views or consolidate exports separately.
+
+### 4. Repeat through APIM, then optionally Kong
+
+This is a **routing requirement to implement and test**, not a feature enabled
+by the [existing billing pools example](../aifactory/bicep/copy_to_local_settings/ai-gateway/apim.billing.dev.example.json).
+That example uses dedicated account pools or deployment names, not this
+shared-deployment experiment.
+
+1. Validate the Entra caller in APIM. Authorize `x-aifactory-project-id`
+   against a server-side mapping from caller to logical project, cost center
+   and allowed Foundry project per backend. Reject unmapped combinations.
+2. Expose a reviewed Responses route. After choosing a healthy account, route
+   to its mapped `/api/projects/<name>/openai/v1/responses` with an authorized
+   backend identity. Preserve the shared model name. Never fall back to a
+   different owner or the default project. Partition any cache by project.
+3. If using [Kong](./kong/), forward the request to APIM. Kong is not the
+   billing authority. Repeat the comparison on separate UTC days per path,
+   including failover to a second approved account. Match gateway records to
+   usage without counting the same call twice. Select all mapped project names
+   for each logical owner; Azure does not infer that mapping from a header.
+
+Only claim a split when the posted charges follow both owners across the tested
+routes. Keep gateway estimates separate. After reconciliation, remove only the
+temporary projects you created, following your change process.
+
+</details>
+
 ## AI gateway FinOps workbook
 
 **Availability:** `main` contains the **AI Gateway - Usage and Cost by App and
