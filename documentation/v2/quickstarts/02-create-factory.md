@@ -429,12 +429,16 @@ Your folder now holds the Factory under `azurefactory\factories\<factory key>`. 
 | `entra-team-member-not-found` | Microsoft Graph has no user with that `team_member_email` in the factory tenant. Use the member's UPN there; for a guest, the `#EXT#` UPN. See the settings table under [Describe your Factory](#describe-your-factory). |
 | `explicit-entra-team-group-not-found` | Microsoft Graph has no group with that `team_group_id` in the factory tenant. Use the group's object ID from that tenant, or leave `team_group_id` out to use `team_group_name`. |
 
-Check the team settings before the first run. Correcting `create-factory.json` and running `init-factory` again
-doesn't change a Factory that a first run already created: the Factory API resumes the saved creation workflow
-with the settings of the first run, and it ignores the new `creation_request` without saying so. The job events
-then show "was already created in this folder by an earlier call: resuming it" and "Resuming creation workflow".
-The `prepare-next`, `start` and `continue` routes send only the folder and the workflow ID, so ESAF has no route
-yet to correct an open workflow's settings.
+To correct the team settings after a first run stopped, fix them in `create-factory.json` and run `init-factory`
+again. The Factory API resumes the saved creation workflow ("was already created in this folder by an earlier
+call: resuming it", "Resuming creation workflow") and takes the new `team_member_email`, `team_group_name` and
+`team_group_id` from the request: an event names the corrected fields, and the next stage gets a fresh review.
+This works only before the prerequisites stage has used the team settings. Other settings that differ from the
+first run are named in an event and not applied; to change them, delete the Factory and create it again.
+
+Factory APIs released before 2026-12-17 (in the ESAF Tutorial Guide and the Configuration wizard) ignore the new
+`creation_request` without saying so, and they refuse a guest's `#EXT#` UPN as `team_member_email`. Update the app
+before you correct the settings.
 
 ## Clean up resources
 
