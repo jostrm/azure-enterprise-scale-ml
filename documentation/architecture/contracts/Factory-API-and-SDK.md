@@ -41,6 +41,16 @@ Transport validation permits plaintext HTTP only on loopback, rejects URL creden
 
 ## Modes and observations
 
+- Observed 2026-12-17 with a real user (a guest in the factory tenant): when `POST /api/v1/esaf/init-factory` found
+  the factory and open creation workflow of an earlier call, the Factory API resumed it ("was already created in
+  this folder by an earlier call: resuming it", "Resuming creation workflow <id> (awaiting-review at
+  minimum-foundation)") and dropped a new `creation_request` without an event; it also refused the guest's `#EXT#`
+  UPN as `team_member_email`. The fix is in the Factory API source (jostrm/azure-aifactory-config, outside this
+  repository): the resumed workflow takes the request's `team_member_email`, `team_group_name` and
+  `team_group_id` while it waits for a review and before its prerequisites stage used them, retires the consumed
+  consent and starts a fresh review; other differing fields are named in an event and not applied. The SDK
+  `esaf.init_factory` is unchanged: it forwards the body. Installed APIs released before the fix keep the old
+  behavior; source and repository HEAD do not establish the installed version.
 - Local SDK source, observed 2026-11-11: `esaf.export_allowed_projects(factory, project_numbers, *, session=None)`
   and `Session.export_allowed_projects` reuse the configured API connection/folder and call only
   `POST /api/v1/esaf/export-allowed-projects`, without `approved`, jobs or polling. The API owns source validation,

@@ -1135,13 +1135,17 @@ class LaggingGraph(Runtime):
     """Graph right after a write, as observed on 2026-10-22: the new group answers 404 by ID, and the group and its
     new member are missing from filter and member-list reads for a while. Writes themselves are never affected."""
 
-    def __init__(self, *, group_exists=False, id_misses=0, member_misses=0, filter_misses=0):
+    def __init__(self, *, group_exists=False, id_misses=0, member_misses=0, filter_misses=0, user_misses=0):
         super().__init__(group_exists=group_exists)
         self.id_misses, self.member_misses, self.filter_misses = id_misses, member_misses, filter_misses
+        self.user_misses = user_misses
         self.written = False
 
     def graph(self, method, path, body=None, allowed=(200,)):
         if method == "GET" and self.written:
+            if path.startswith("users/") and self.user_misses:
+                self.user_misses -= 1
+                raise core.PrerequisiteError("graph-request-failed-404")
             if path.startswith("groups?") and self.filter_misses:
                 self.filter_misses -= 1
                 return {"value": []}
@@ -1265,9 +1269,54 @@ def test_explicit_group_missing_never_falls_back_to_name_creation(workspace, mon
         raise core.PrerequisiteError("graph-request-failed-404")
 
     monkeypatch.setattr(runtime, "graph", missing)
-    with pytest.raises(core.PrerequisiteError, match="graph-request-failed-404"):
+    with pytest.raises(core.PrerequisiteError, match="^explicit-entra-team-group-not-found") as raised:
         core.prepare(**arguments(workspace, team_group_id=GROUP), runtime=runtime)
+    assert raised.value.code == "explicit-entra-team-group-not-found"
+    assert GROUP in str(raised.value) and "object ID" in str(raised.value)
     assert len(reads) == 1 and not runtime.writes
+
+
+# 2026-12-17: a guest's team_member_email was auto-filled with their home address (az account show user.name), and
+# the preflight stopped on a bare graph-request-failed-404. In the factory tenant a guest's UPN is the #EXT# one.
+def test_a_team_member_graph_cannot_find_is_named_with_the_guest_upn_hint(workspace, monkeypatch):
+    runtime = Runtime()
+    reads = []
+
+    def unknown_user(method, path, *args, **kwargs):
+        reads.append((method, path))
+        assert method == "GET" and path.startswith("users/")
+        raise core.PrerequisiteError("graph-request-failed-404")
+
+    monkeypatch.setattr(runtime, "graph", unknown_user)
+    with pytest.raises(core.PrerequisiteError, match="^entra-team-member-not-found") as raised:
+        core.prepare(**arguments(workspace, team_member_email="alex@home.example"), runtime=runtime)
+    assert raised.value.code == "entra-team-member-not-found"
+    message = str(raised.value)
+    assert "alex@home.example" in message and "#EXT#" in message and "user.name" in message
+    assert len(reads) == 1 and not runtime.writes
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_other_team_lookup_failures_keep_their_graph_status_code(workspace, monkeypatch, explicit, status):
+    runtime = Runtime()
+    monkeypatch.setattr(runtime, "graph", lambda *args, **kwargs: (_ for _ in ()).throw(
+        core.PrerequisiteError("graph-request-failed-" + str(status))))
+    config = {"team_group_id": GROUP} if explicit else {}
+    with pytest.raises(core.PrerequisiteError, match="^graph-request-failed-" + str(status) + "$") as raised:
+        core.prepare(**arguments(workspace, **config), runtime=runtime)
+    assert raised.value.code == "graph-request-failed-" + str(status)
+
+
+def test_a_team_member_lookup_graph_misses_after_writes_is_still_read_again(workspace):
+    # The post-write read-back retried graph-request-failed-404; the named code keeps that bounded retry.
+    runtime = LaggingGraph(group_exists=True, user_misses=1)
+    runtime.members[GROUP] = []
+    plan = core.prepare(**arguments(workspace), runtime=runtime)
+    waits = []
+    result = execute_with_waits(plan, workspace, runtime, waits)
+    assert result["status"] == "succeeded", result
+    assert waits
 
 
 def test_explicit_group_reuse_rejects_wrong_token_tenant(graph_transport):
