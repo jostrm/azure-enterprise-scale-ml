@@ -103,6 +103,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_defender_service_defaults.py",
         "unit/test_defender_compute_baseline.py",
         "unit/test_diagnostics_telemetry.py",
+        "unit/test_logging_hub_workspace.py",
         "unit/test_hub_endpoint_foundation.py",
         "unit/test_hub_private_reuse.py",
         "unit/test_hub_private_transition.py",

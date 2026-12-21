@@ -456,3 +456,19 @@ its cross-platform helper on both DNS paths; the zone-group path called the Wind
 Also backported from `main` (`4f7c1b1d`): the Azure DevOps services job's inline seeding Key Vault DNS
 wait (`job-2-genai-services.yaml`, step `02b_az_prepare_seeding_keyvault_private_dns`) resolves through
 `System.Net.Dns` too, so it runs on Linux agents.
+
+## Post-v1.25 backport — 21 December 2026: logging retention, hub workspace and diagnostic coverage
+
+Backported from `main` (`ec6ba038`, logging phases 1-5). `logAnalyticsRetentionDays` (default 30, 7-730) sets the
+retention of the common and hub workspaces. `enableHubLoggingWorkspace` sends every environment's diagnostics to one
+workspace in the hub (external hub: `hubLogAnalyticsWorkspaceId` or ESAF's `la-esaf-hub-<loc>`; own hub: the Dev
+common workspace; standalone keeps the per-environment workspace with a warning), checked by the
+`61-foundation-logging-preflight` step. `updateDiagnosticSettings` re-points settings on resources that already exist.
+New coverage: Azure Monitor Agent on the admin and project VMs (`enableVmMonitoring`, default `true`), AKS Container
+Insights (`enableAksContainerInsights`, default `false`), the shared registry (`skipDiagACR`), Logic Apps Consumption and
+APIM through the governed gateway configuration (`skipDiagAPIM`). `skipDiagAOAI` and `skipDiagDocIntelligence` now
+default to `false`. Guide: `environment_setup/aifactory/bicep/modules/diagnostics/readme.md`.
+
+Upgrade note: with the new defaults the next run adds diagnostic settings to the shared registry, Azure OpenAI and
+Document Intelligence and installs the monitoring agent on existing VMs. Set `skipDiagACR`, `skipDiagAOAI`,
+`skipDiagDocIntelligence` to `"true"` or `enableVmMonitoring` to `"false"` to keep today's state.

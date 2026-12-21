@@ -54,6 +54,8 @@ param postGresAdminEmails string = ''
 param enablePublicAccessWithPerimeter bool = false
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
 param cmk bool = false
 param cmkKeyName string = ''
 param admin_bicep_kv_fw string = ''
@@ -70,6 +72,7 @@ module deploymentContext '../modules/common/CmnServiceDeploymentContext.bicep' =
   name: '04b-context-${standaloneDeploymentSuffix}'
   params: {
     deploymentPrefix: '04b'
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     env: env
     projectNumber: projectNumber
     location: location

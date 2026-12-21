@@ -651,3 +651,11 @@ def test_online_shell_preserves_argv_separates_bootstrap_approval_and_reports_co
         assert f"##vso[task.setvariable variable=apimGatewayManagedConfigured]{configured}" in result.stdout
     else:
         assert output.read_text(encoding="utf-8").splitlines() == [f"configured={configured}"]
+
+
+def test_both_runner_steps_receive_the_apim_diagnostics_switch():
+    # skipDiagAPIM (modules/diagnostics/readme.md) must reach plan and preview/apply alike, or approval goes stale.
+    gha = load_pipeline(GHA_GATEWAY)["jobs"]["deploy"]["env"]
+    assert gha["SKIP_DIAG_APIM"] == "${{ vars.SKIP_DIAG_APIM || 'false' }}"
+    for name in (PLAN, ONLINE):
+        assert step("ado", name)["env"]["SKIP_DIAG_APIM"] == "$(skipDiagAPIM)"

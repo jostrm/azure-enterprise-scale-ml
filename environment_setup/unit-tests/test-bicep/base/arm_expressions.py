@@ -62,14 +62,35 @@ def _index(container, key):
     return container[key]
 
 
+def _output(value, parameters, template, context):
+    """A user-defined function's output: an object or array literal holds one expression per value."""
+    if isinstance(value, dict):
+        return {key: _output(item, parameters, template, context) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_output(item, parameters, template, context) for item in value]
+    return arm_value(value, parameters, template, context)
+
+
 def _format(text, *args):
     return re.sub(r"\{(\d+)\}", lambda match: str(args[int(match[1])]), text)
+
+
+def _merge(objects):
+    """ARM union() of objects: later keys win; nested objects merge."""
+    result = {}
+    for item in objects:
+        for key, value in item.items():
+            result[key] = _merge([result[key], value]) if isinstance(result.get(key), dict) and isinstance(value, dict) \
+                else value
+    return result
 
 
 def _visit(node, parameters, template, context, scope):
     def value(child):
         return _visit(child, parameters, template, context, scope)
 
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
+        return -node.operand.value  # negative integer literal, such as dailyQuotaGb: -1
     if isinstance(node, ast.Constant):
         return node.value
     if isinstance(node, ast.Subscript):
@@ -81,7 +102,7 @@ def _visit(node, parameters, template, context, scope):
         member = next(group for group in template["functions"]
                       if group["namespace"] == node.func.value.id)["members"][node.func.attr]
         args = {key["name"]: value(arg) for key, arg in zip(member["parameters"], node.args)}
-        return arm_value(member["output"]["value"], args, template, context)
+        return _output(member["output"]["value"], args, template, context)
     name = node.func.id
     if name == "LAMBDA":
         names = [value(arg) for arg in node.args[:-1]]
@@ -108,7 +129,9 @@ def _visit(node, parameters, template, context, scope):
         "array": lambda item: item if isinstance(item, list) else [item],
         "createArray": lambda *items: list(items),
         "createObject": lambda *args: dict(zip(args[::2], args[1::2])),
-        "union": lambda *arrays: list(dict.fromkeys(item for array in arrays for item in array)),
+        "union": lambda *items: (
+            _merge(items) if all(isinstance(item, dict) for item in items)
+            else list(dict.fromkeys(item for array in items for item in array))),
         "filter": lambda items, predicate: [item for item in items if predicate(item)],
         "range": lambda start, count: list(range(start, start + count)),
         "substring": lambda text, start, length: text[start:start + length],
