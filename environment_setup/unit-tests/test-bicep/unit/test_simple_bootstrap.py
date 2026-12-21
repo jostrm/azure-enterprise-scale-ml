@@ -305,24 +305,46 @@ def test_simple_mode_requires_an_immutable_published_commit(ref):
 
 
 @pytest.mark.parametrize("matches", [True, False])
-def test_simple_checkout_uses_exact_commit_and_checks_head(tmp_path, matches):
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_simple_checkout_uses_exact_commit_and_checks_head(tmp_path, matches, dry_run):
     sha = "a" * 40
     actual = sha if matches else "b" * 40
     code = f"""AIF_SIMPLE_MODE=true; AIF_SUBMODULE_REF={sha}; AIF_SUBMODULE_BRANCH=release/v1.24
-AIF_SUBMODULE_URL=https://example.invalid/accelerator; AIF_REPO_ROOT=.; AIF_DRY_RUN=true
-AIF_SCALESET_LIB_DIR=unused; AIF_PYTHON=(true)
+AIF_SUBMODULE_URL=https://example.invalid/accelerator; AIF_REPO_ROOT=.; AIF_DRY_RUN={str(dry_run).lower()}
+AIF_SCALESET_LIB_DIR=unused; AIF_PYTHON=(verify_source)
 aif_mutate() {{ printf '%s\\n' "$*"; }}
-git() {{ if [[ "$*" == *"rev-parse HEAD" ]]; then echo {actual}; else return 1; fi; }}
+git() {{
+  if [[ "$*" == "-C azure-enterprise-scale-ml rev-parse HEAD" ]]; then
+    printf '%s\\n' "$*" >> git-reads.log
+    echo {actual}
+  else
+    echo UNEXPECTED_GIT >&2; return 93
+  fi
+}}
+# Stop at source verification, before copying or executing any bootstrap templates.
+verify_source() {{
+  [[ "$*" == "unused/aifactory_scaleset_config.py --verify-simple-mode-source ./azure-enterprise-scale-ml" ]] || exit 94
+  echo SOURCE_VERIFIED
+  exit 0
+}}
 aif_sync_submodule_and_templates
 """
     result = bash(code, "aif_sync_submodule_and_templates", cwd=tmp_path)
     assert f"fetch origin {sha}" in result.stdout
     assert f"checkout --detach {sha}" in result.stdout
     assert "pull --ff-only" not in result.stdout
-    if matches:
+    assert "UNEXPECTED_" not in result.stderr
+    reads = tmp_path / "git-reads.log"
+    assert reads.exists() is not dry_run
+    assert ("SOURCE_VERIFIED" in result.stdout) is (matches and not dry_run)
+    if matches or dry_run:
         assert result.returncode == 0, result.stderr
     else:
         assert result.returncode != 0 and "does not match" in result.stderr
+    if not dry_run:
+        assert reads.read_text(encoding="utf-8").splitlines() == [
+            "-C azure-enterprise-scale-ml rev-parse HEAD",
+        ]
 
 
 def test_manifest_and_source_hashes_are_stable_and_sensitive_to_changes(tmp_path):

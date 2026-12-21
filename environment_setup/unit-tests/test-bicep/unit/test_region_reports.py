@@ -227,7 +227,24 @@ class PipelineTemplateTests(unittest.TestCase):
                     continue
                 with self.subTest(file=name, job=job_name):
                     self.assertNotIn("runner.temp", str(job.get("env", {})))
-                    writer, upload = job["steps"][-2:]
+                    steps = job["steps"]
+                    report_indices = [index for index, step in enumerate(steps)
+                                      if step.get("name") == "Report final pipeline job result (offline)"]
+                    self.assertEqual(len(report_indices), 1)
+                    index = report_indices[0]
+                    writer, upload = steps[index:index + 2]
+                    trailing = steps[index + 2:]
+                    if name in ("infra-project.yml", "infra-project-phase.yml"):
+                        self.assertEqual(len(trailing), 1)
+                        cleanup = trailing[0]
+                        self.assertEqual(cleanup["name"], "Remove run-specific reviewed configuration")
+                        self.assertEqual(cleanup["if"], "${{ always() && inputs.deployment_id != '' }}")
+                        self.assertEqual(
+                            cleanup["run"],
+                            'python3 -c \'from pathlib import Path; Path("aifactory/.reviewed-project-config.json").unlink(missing_ok=True)\'',
+                        )
+                    else:
+                        self.assertFalse(trailing)
                     self.assertEqual(writer["if"], "always()")
                     self.assertTrue(writer["continue-on-error"])
                     self.assertEqual(writer["env"]["AIFACTORY_REPORT_JOB_STATUS"], "${{ job.status }}")
@@ -443,6 +460,13 @@ if command -v cygpath >/dev/null; then export TMPDIR="$(cygpath -u "$PF_TEST_ROO
     def test_pipeline_wrapper_and_ado_artifact_detection_without_cloud_access(self):
         import yaml
 
+        checkout_scripts = (
+            self.work / "azure-enterprise-scale-ml" /
+            "environment_setup/aifactory/bicep/scripts"
+        )
+        checkout_scripts.mkdir(parents=True)
+        for name in ("write-pipeline-region-report.sh", "region_report.py"):
+            shutil.copy2(SCRIPTS / name, checkout_scripts / name)
         env = os.environ.copy()
         env.update({
             "BASH_ENV": str(self.mock), "PF_TEST_ROOT": str(self.work),
@@ -450,7 +474,7 @@ if command -v cygpath >/dev/null; then export TMPDIR="$(cygpath -u "$PF_TEST_ROO
             "AIFACTORY_REPORT_REGION": "eastus2", "AIFACTORY_REPORT_SUBSCRIPTION_ID": SUB,
             "AIFACTORY_REPORT_TENANT_ID": TENANT, "AIFACTORY_REPORT_ENVIRONMENT": "dev",
             "AIFACTORY_REPORT_JOB_STATUS": "Failed", "AIFACTORY_REPORT_DIR": str(self.work / "reports"),
-            "SYSTEM_DEFAULTWORKINGDIRECTORY": str(ROOT.parent),
+            "SYSTEM_DEFAULTWORKINGDIRECTORY": str(self.work),
         })
         template = TEMPLATES / "azure-devops/esml-yaml-pipelines/esml-infra-common/jobs/region-report-steps.yaml"
         script = yaml.safe_load(template.read_text())["steps"][0]["inputs"]["script"]

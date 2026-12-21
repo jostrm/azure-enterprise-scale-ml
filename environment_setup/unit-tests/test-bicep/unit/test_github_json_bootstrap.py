@@ -334,6 +334,9 @@ def test_preflight_substitutes_vnet_and_subnet_templates_offline(bash_executable
         "PYBIN": Path(sys.executable).as_posix(),
         "COMMON_VNET_CIDR": cidr,
         "DEV_CIDR_RANGE": octet,
+        # These fixtures validate one configured environment, including fixed VNets.
+        "TEST_CIDR_RANGE": "",
+        "PROD_CIDR_RANGE": "",
         "COMMON_SUBNET_CIDR": "172.16.XX.0/26",
         "COMMON_SUBNET_SCORING_CIDR": "172.16.XX.64/26",
         "COMMON_PBI_SUBNET_CIDR": "172.16.XX.128/26",
@@ -387,7 +390,7 @@ def run_sync_blocks(tmp_path, bash_executable, answer, *, use_json="y", update=N
     )[0]
     config_choice = text.split('\njson_override_choice=', 1)[1].split("\nfor command in git gh;", 1)[0]
     sync = text.split('aif_section "05 / Synchronize GitHub configuration"', 1)[1].split(
-        "\ngrep -q 'AIFACTORY_CONFIG_JSON'", 1
+        '\nif [[ "$project_only" == "false" ]]; then', 1
     )[0]
     dispatch = text.split('\ngh workflow run "$WORKFLOW_FILE"', 1)[1].split('\nrun_id=""', 1)[0]
     config = tmp_path / "aifactory" / "variables.json"
@@ -401,7 +404,9 @@ def run_sync_blocks(tmp_path, bash_executable, answer, *, use_json="y", update=N
         'source "$AIF_TEST_LIBRARY"\n'
         'readonly CONFIG_FILE="aifactory/variables.json"\n'
         'readonly ENVIRONMENT="dev" WORKFLOW_FILE="infra-project.yml" RUNNER_LABEL="unit-runner"\n'
+        'readonly project_only=false\n'
         'PYTHON=("$AIF_TEST_PYTHON")\n'
+        'git() { printf "Unexpected git command in offline fixture\\n" >&2; return 99; }\n'
         'bash() { printf "BULK:%s\\n" "$*"; cat >/dev/null; return "$AIF_TEST_UPLOADER_EXIT"; }\n'
         'gh() { printf "GH:%s\\n" "$*"; if [[ "$1" == "secret" ]]; then cat >/dev/null; fi; }\n'
         'confirm_update_github_variables() {' + function +

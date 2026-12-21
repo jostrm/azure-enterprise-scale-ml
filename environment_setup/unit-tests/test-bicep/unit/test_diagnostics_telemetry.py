@@ -59,7 +59,12 @@ class TestDiagnosticsTelemetry(unittest.TestCase):
         self.assertIn("category: 'OperationLogs'", self.search_diagnostics)
         self.assertIn("category: 'AllMetrics'", self.search_diagnostics)
         self.assertIn(
-            "if ((enableAISearch || (enableAFoundryCaphost && enableAIFoundry)) && !skipDiagAISearch)",
+            "var needsAISearch = enableAISearch || (enableAFoundryCaphost && enableAIFoundry)",
+            self.cognitive_services,
+        )
+        # Reruns keep the diagnostic setting: no aiSearchExists gate on the module.
+        self.assertIn(
+            "module aiSearchDiagnostics '../modules/diagnostics/aiSearchDiagnostics.bicep' = if (needsAISearch && !skipDiagAISearch)",
             self.cognitive_services,
         )
         self.assertNotIn(

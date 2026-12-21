@@ -18,6 +18,7 @@ param commonResourceName string = 'esml-common'
 param commonResourceGroup_param string = ''
 param projectPrefix string = 'esml-'
 param projectSuffix string = '-rg'
+@description('Internal only: validated exact names of existing project and Container Apps managed identities in the project resource group. Empty values retain computed naming.')
 param resolvedManagedIdentityNames object = {}
 param genaiSubnetId string
 param aksSubnetId string

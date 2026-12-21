@@ -12,6 +12,7 @@ ROUTES = {
     "01-foundation.bicep",
     "02-core-infrastructure.bicep",
     "03-cognitive-services.bicep",
+    "03b-ai-search.bicep",
     "04-databases.bicep",
     "05-compute-services.bicep",
     "06-ai-platform.bicep",

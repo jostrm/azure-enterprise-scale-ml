@@ -21,11 +21,23 @@ def test_project_only_flag_skips_update_and_publish_operations() -> None:
             1,
         )[1].split("\nelse\n", 1)[0]
         assert 'if [[ "$project_only" == "false" ]]; then' in source
-        assert "git submodule update --init --recursive --remote" in source
+        if "AIFACTORY_VERSION_CONTRACT=1" in source:
+            # Versioned updaters check out the selected exact commit, never the remote tip.
+            update = (
+                "git submodule update --init --recursive",
+                'aif_version_checkout "$REPO_ROOT"',
+                'aif_version_save "$REPO_ROOT"',
+            )
+            assert "\n  ".join(update) in source
+            assert "git submodule update --init --recursive --remote" not in source
+        else:
+            # The historical v1.24 GitHub updater keeps tracking its release branch.
+            update = ("git submodule update --init --recursive --remote",)
+            assert update[0] in source
         assert "git pull --ff-only origin" in source
         assert 'aif_info "Skipping submodule pull, template refresh' in source
         for operation in (
-            "git submodule update --init --recursive --remote",
+            *update,
             "git pull --ff-only origin",
             "01-aif-copy-aifactory-templates.sh",
             "03-GH-bootstrap-files-no-env-overwrite.sh",
