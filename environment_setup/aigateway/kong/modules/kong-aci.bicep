@@ -39,6 +39,16 @@ param apimGatewayHost string
 @secure()
 param kongConsumerApiKey string
 
+@description('Collect stdout in an existing workspace. Requires existing public ingestion reachability and local workspace authentication.')
+param logAnalyticsEnabled bool = false
+
+@description('Existing Log Analytics workspace customer ID.')
+param logAnalyticsWorkspaceId string = ''
+
+@secure()
+@description('Existing Log Analytics workspace shared key.')
+param logAnalyticsWorkspaceKey string = ''
+
 @description('User-assigned managed identity resource ID')
 param userAssignedIdentityId string = ''
 
@@ -75,6 +85,13 @@ resource kongContainerGroup 'Microsoft.ContainerInstance/containerGroups@2023-05
     osType: 'Linux'
     restartPolicy: 'Always'
     sku: 'Standard'
+    diagnostics: logAnalyticsEnabled ? {
+      logAnalytics: {
+        workspaceId: logAnalyticsWorkspaceId
+        workspaceKey: logAnalyticsWorkspaceKey
+        logType: 'ContainerInstanceLogs'
+      }
+    } : null
     subnetIds: [
       {
         id: kongSubnetId

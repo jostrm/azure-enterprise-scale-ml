@@ -196,9 +196,10 @@ def test_defaults_match_all_three_templates_and_upload_allowlist(key, default):
 @pytest.mark.parametrize("key", [key for key in DEFAULTS if key.startswith("skipDiag")])
 def test_diagnostic_flags_reach_bicep_in_both_providers(key):
     if key == "skipDiagAPIM":
-        # APIM is deployed by the governed gateway runner (apim_gateway_config.load_config), not by a project phase.
+        # APIM is deployed by the AI gateway job, not by a project phase: the two governed runner steps
+        # (apim_gateway_config.load_config) and the classic pool step all read the flag.
         gateway = (ADO / "esml-infra-common/jobs/job-2-ai-gateway.yaml").read_text(encoding="utf-8")
-        assert gateway.count("SKIP_DIAG_APIM: $(skipDiagAPIM)") == 2
+        assert gateway.count("SKIP_DIAG_APIM: $(skipDiagAPIM)") == 3
         assert "SKIP_DIAG_APIM: ${{ vars.SKIP_DIAG_APIM || 'false' }}" in (GHA / "infra-ai-gateway.yml").read_text()
         return
     ado = (ADO / "esml-infra-project/jobs/job-2-genai-services.yaml").read_text(encoding="utf-8")

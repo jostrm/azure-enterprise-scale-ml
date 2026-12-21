@@ -472,3 +472,16 @@ default to `false`. Guide: `environment_setup/aifactory/bicep/modules/diagnostic
 Upgrade note: with the new defaults the next run adds diagnostic settings to the shared registry, Azure OpenAI and
 Document Intelligence and installs the monitoring agent on existing VMs. Set `skipDiagACR`, `skipDiagAOAI`,
 `skipDiagDocIntelligence` to `"true"` or `enableVmMonitoring` to `"false"` to keep today's state.
+
+## Post-v1.25 backport — 21 December 2026: AKS load balancer, existing AKS clusters, classic APIM step, Kong ACI
+
+Backported from `main` (`741654a6`, `10fc892f`, and the Kong Log Analytics part of `4963401d`). The `kubernetes`
+Standard Load Balancer that AKS creates in its node resource group (outbound type `loadBalancer`) sends health events
+and metrics (`enableLoadBalancerDiagnostics`, Bicep, default `true`). With `updateDiagnosticSettings`, an existing AKS
+cluster gets its control-plane and load balancer settings without being deployed again. The classic APIM step
+(`apimGatewayManagedProvisioning: "false"`) adds `aifactory-apim-diagnostics` with the workspace the common pipeline
+resolved, unless `skipDiagAPIM` is `"true"`. Kong on ACI can send its stdout to an existing workspace
+(`kongGatewayLogAnalyticsEnabled`, default `false`; the workspace key is a secret variable).
+
+Upgrade note: new AKS clusters and the next AI gateway run with the classic step add these settings. Set
+`skipDiagAPIM: "true"` to keep the APIM unchanged.
