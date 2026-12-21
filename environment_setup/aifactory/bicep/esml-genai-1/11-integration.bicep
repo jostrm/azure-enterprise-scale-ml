@@ -40,6 +40,10 @@ param eventHubSkuCapacity int = 1
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 // ============== PARAMETERS ==============
 @allowed(['Consumption','Standard'])
@@ -377,8 +381,8 @@ module getAppInsightsInfo '../modules/get-appinsights-info.bicep' = {
 // Fetch Log analytics from Common Resource Group
 var laName = 'la-${cmnName_Static}-${locationSuffix}-${env}-${uniqueInAIFenv_Static}${commonResourceSuffix}'
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2020-08-01' existing = {
-  name: laName
-  scope: commonResourceGroupRef
+  name: laTargetSet ? laTargetParts[8] : laName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroupRef.name)
 }
 
 // Event Hub Namespace deployment using Azure verified modules (AVM)
@@ -669,6 +673,26 @@ module logicAppConsumption 'br/public:avm/res/logic/workflow:0.5.3' = if(logiApp
       userAssignedResourceIds: miPrjName != '' ? [resourceId(subscriptionIdDevTestProd, targetResourceGroup, 'Microsoft.ManagedIdentity/userAssignedIdentities', miPrjName)] : []
     }
     
+    // Diagnostic settings: workflow runtime logs and metrics to the Log Analytics workspace of the environment
+    diagnosticSettings: [
+      {
+        name: 'logicAppDiagnostics'
+        workspaceResourceId: logAnalyticsWorkspace.id
+        logCategoriesAndGroups: [
+          {
+            categoryGroup: 'allLogs'
+            enabled: true
+          }
+        ]
+        metricCategories: [
+          {
+            category: 'AllMetrics'
+            enabled: true
+          }
+        ]
+      }
+    ]
+
     // Workflow parameters for integration with other services
     workflowParameters: {
       KeyVaultName: {

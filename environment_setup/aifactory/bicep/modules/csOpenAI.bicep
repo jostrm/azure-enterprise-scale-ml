@@ -31,14 +31,18 @@ param laWorkspaceName string
 param keyvaultName string
 param vnetResourceGroupName string
 param commonResourceGroupName string
+@description('Full resource ID of the Log Analytics workspace (modules/common/logging.bicep). Wins over the name and resource group when set.')
+param logAnalyticsWorkspaceResourceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceResourceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceResourceId}/////////', '/')
 param aiSearchPrincipalId string
 param enablePublicAccessWithPerimeter bool = false
 
 var nameCleaned = toLower(replace(cognitiveName, '-', ''))
 
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName
-  scope: resourceGroup(commonResourceGroupName)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscription().subscriptionId, laTargetSet ? laTargetParts[4] : commonResourceGroupName)
 }
 
 //var subnetRef = '${vnetId}/subnets/${subnetName}'

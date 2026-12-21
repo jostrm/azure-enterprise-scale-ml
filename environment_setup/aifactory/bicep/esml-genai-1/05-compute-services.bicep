@@ -117,6 +117,12 @@ param skuTierAksStageProd string = ''
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Logging: true for one run rewrites ESAF\'s diagnostic settings, by the same names, on resources that already exist, for example after enableHubLoggingWorkspace changed. Default false: a setting is created with its resource.')
+param updateDiagnosticSettings bool = false
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 @description('Enable Customer Managed Keys (CMK) encryption')
 param cmk bool = false
@@ -178,6 +184,8 @@ param enableWebApp bool = false
 
 @description('Enable standalone AKS deployment')
 param enableAKS bool = false
+@description('Container Insights on a new AKS cluster: the monitoring add-on and a data collection rule (ContainerLogV2) to the Log Analytics workspace of the environment. Default false: it adds ingestion cost.')
+param enableAksContainerInsights bool = false
 
 param enableAzureOpenAI bool = false
 param enableAISearch bool = false
@@ -690,8 +698,8 @@ resource commonResourceGroupRef 'Microsoft.Resources/resourceGroups@2024-07-01' 
 var cmnName_Static = 'cmn'
 var laWorkspaceName_Static = 'la-${cmnName_Static}-${locationSuffix}-${env}-${uniqueInAIFenv_Static}${commonResourceSuffix}'
 resource logAnalyticsWorkspaceOpInsight 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName_Static
-  scope:commonResourceGroupRef
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName_Static
+  scope:resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroupRef.name)
 }
 
 resource existingTargetRG 'Microsoft.Resources/resourceGroups@2025-04-01' existing = {
@@ -713,8 +721,8 @@ var privateLinksDnsZones = CmnZones.outputs.privateLinksDnsZones
 
 // Log Analytics workspace reference for diagnostics
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName
-  scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroup)
 }
 
 // Assumes the principals exists.
@@ -977,6 +985,7 @@ module containerAppsEnv '../modules/containerapps.bicep' = if(!containerAppsEnvE
   name: take('05-aca-env-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
     name: containerAppsEnvName
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
     location: location
     tags: tagsProject
     logAnalyticsWorkspaceName: laWorkspaceName
@@ -1231,6 +1240,8 @@ module aksDev '../modules/aksCluster.bicep' = if(env == 'dev' && !aksExists && !
     enablePrivateCluster: aksEnablePrivateCluster
     managedOutboundIPs: aksManagedOutboundIPs
     loadBalancerSku: aksLoadBalancerSku
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id
+    enableContainerInsights: enableAksContainerInsights
   }
   dependsOn: [
     existingTargetRG
@@ -1279,6 +1290,8 @@ module aksTestProd '../modules/aksCluster.bicep' = if((env == 'test' || env == '
     enablePrivateCluster: aksEnablePrivateCluster
     managedOutboundIPs: aksManagedOutboundIPs
     loadBalancerSku: aksLoadBalancerSku
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id
+    enableContainerInsights: enableAksContainerInsights
   }
   dependsOn: [
     existingTargetRG
@@ -1289,7 +1302,7 @@ module aksTestProd '../modules/aksCluster.bicep' = if((env == 'test' || env == '
 // ============== DIAGNOSTIC SETTINGS ==============
 
 // Web App Diagnostic Settings
-module webAppDiagnostics '../modules/diagnostics/webAppsDiagnostics.bicep' = if (!webAppExists && enableWebApp) {
+module webAppDiagnostics '../modules/diagnostics/webAppsDiagnostics.bicep' = if ((!webAppExists || updateDiagnosticSettings) && enableWebApp) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('05-diagWebApp-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -1303,7 +1316,7 @@ module webAppDiagnostics '../modules/diagnostics/webAppsDiagnostics.bicep' = if 
 }
 
 // Function App Diagnostic Settings
-module functionAppDiagnostics '../modules/diagnostics/functionAppsDiagnostics.bicep' = if (!functionAppExists && enableFunction) {
+module functionAppDiagnostics '../modules/diagnostics/functionAppsDiagnostics.bicep' = if ((!functionAppExists || updateDiagnosticSettings) && enableFunction) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('05-diagFunctionApp-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -1317,7 +1330,7 @@ module functionAppDiagnostics '../modules/diagnostics/functionAppsDiagnostics.bi
 }
 
 // Container Apps API Diagnostic Settings
-module containerAppApiDiagnostics '../modules/diagnostics/containerAppsDiagnostics.bicep' = if (!containerAppAExists && enableContainerApps) {
+module containerAppApiDiagnostics '../modules/diagnostics/containerAppsDiagnostics.bicep' = if ((!containerAppAExists || updateDiagnosticSettings) && enableContainerApps) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('05-diagContainerAppAPI-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -1331,7 +1344,7 @@ module containerAppApiDiagnostics '../modules/diagnostics/containerAppsDiagnosti
 }
 
 // Container Apps Web Diagnostic Settings
-module containerAppWebDiagnostics '../modules/diagnostics/containerAppsDiagnostics.bicep' = if (!containerAppWExists && enableContainerApps) {
+module containerAppWebDiagnostics '../modules/diagnostics/containerAppsDiagnostics.bicep' = if ((!containerAppWExists || updateDiagnosticSettings) && enableContainerApps) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('05-diagContainerAppWeb-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {

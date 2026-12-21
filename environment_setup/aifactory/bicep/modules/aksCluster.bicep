@@ -87,6 +87,15 @@ param diskEncryptionSetID string = ''
 @description('User-assigned managed identities to assign to the AKS cluster')
 param userAssignedIdentities object = {}
 
+@description('Log Analytics workspace for Container Insights. Empty: Container Insights is not configured.')
+param logAnalyticsWorkspaceResourceId string = ''
+
+@description('Container Insights: the monitoring add-on with managed identity authentication and a data collection rule (ContainerLogV2, Kube events and inventory) to logAnalyticsWorkspaceResourceId. Off by default: it adds ingestion cost. Applies to new clusters only.')
+param enableContainerInsights bool = false
+
+var containerInsights = enableContainerInsights && !empty(logAnalyticsWorkspaceResourceId)
+var workspaceParts = split('${logAnalyticsWorkspaceResourceId}/////////', '/')
+
 resource aksCluster 'Microsoft.ContainerService/managedClusters@2025-05-01' = if(!aksExists) {
   name: name
   tags: tags
@@ -109,6 +118,15 @@ resource aksCluster 'Microsoft.ContainerService/managedClusters@2025-05-01' = if
     agentPoolProfiles: agentPoolProfiles
     nodeResourceGroup: nodeResourceGroup
     diskEncryptionSetID: cmk && !empty(diskEncryptionSetID) ? diskEncryptionSetID : null
+    addonProfiles: containerInsights ? {
+      omsagent: {
+        enabled: true
+        config: {
+          logAnalyticsWorkspaceResourceID: logAnalyticsWorkspaceResourceId
+          useAADAuth: 'true'
+        }
+      }
+    } : null
     networkProfile: {
       networkPlugin: networkPlugin
       outboundType: outboundType // 'userDefinedRouting' for fully private AKS without public IP
@@ -128,6 +146,22 @@ resource aksCluster 'Microsoft.ContainerService/managedClusters@2025-05-01' = if
     }
   }
   
+}
+
+// Container Insights: the data collection rule must be in the region of the workspace, which is read here.
+resource containerInsightsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (!aksExists && containerInsights) {
+  name: workspaceParts[8]
+  scope: resourceGroup(workspaceParts[2], workspaceParts[4])
+}
+
+module containerInsightsRule 'monitoring/aksContainerInsights.bicep' = if (!aksExists && containerInsights) {
+  name: take('aksCI-${name}', 64)
+  params: {
+    name: aksCluster.name
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceResourceId
+    workspaceLocation: containerInsightsWorkspace!.location
+    tags: tags
+  }
 }
 
 output aksId string = aksCluster.id

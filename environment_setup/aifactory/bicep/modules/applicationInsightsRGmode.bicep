@@ -9,10 +9,14 @@ param location string
 
 param logWorkspaceName string
 param logWorkspaceNameRG string
+@description('Full resource ID of the Log Analytics workspace (modules/common/logging.bicep). Wins over the name and resource group when set.')
+param logAnalyticsWorkspaceResourceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceResourceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceResourceId}/////////', '/')
 param enablePublicAccessWithPerimeter bool = false
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2022-10-01' existing = {
-  name: logWorkspaceName
-  scope:resourceGroup(logWorkspaceNameRG)
+  name: laTargetSet ? laTargetParts[8] : logWorkspaceName
+  scope:resourceGroup(laTargetSet ? laTargetParts[2] : subscription().subscriptionId, laTargetSet ? laTargetParts[4] : logWorkspaceNameRG)
 }
 
 resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {

@@ -40,6 +40,22 @@ param adminPassword string
 param adminUsername string
 @description('Log analytics can only add search queries in BICEP once, otherwise will give error 2nd time, entry key already exists')
 param enableLogAnalyticsQueries bool = true
+@minValue(7)
+@maxValue(730)
+@description('Interactive retention, in days, of every Log Analytics workspace ESAF creates. Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB.')
+param logAnalyticsRetentionDays int = 30
+@description('Send the logs of every environment to one workspace in the hub. See modules/diagnostics/readme.md. False: the common workspace of each environment.')
+param enableHubLoggingWorkspace bool = false
+@description('Optional: full resource ID of an existing workspace that receives every log when enableHubLoggingWorkspace is true. ESAF never changes it.')
+param hubLogAnalyticsWorkspaceId string = ''
+@description('Own AI Factory hub intent (variables enableAIFactoryHub). With enableHubLoggingWorkspace, Stage and Prod send their logs to the Dev common workspace.')
+param enableAIFactoryHub bool = false
+@description('Dev subscription ID (dev_sub_id): where the own hub, and so the Dev common workspace, lives. Empty: this subscription.')
+param devSubscriptionId string = ''
+@description('Skip the diagnostic setting of the shared container registry (acrCommon). Default false: registry login and repository events to Log Analytics.')
+param skipDiagACR bool = false
+@description('Azure Monitor Agent and a data collection rule on the admin VM, to the Log Analytics workspace of the environment. Default true.')
+param enableVmMonitoring bool = true
 param enableDatafactoryCommon bool = false
 param deployOnlyAIGatewayNetworking bool = false
 param vmSKUSelectedArrayIndex int = 0
@@ -555,7 +571,13 @@ module privateDnsContainerRegistryCommon '../../modules/privateDns.bicep' = if(!
 }
 
 
-// Log analytics WORKSPACE (dev,test,prod - 3 in the AI Factory, one per landingzone/environment)
+// Own hub logging (modules/common/logging.bicep, mode ownHub): the Dev common workspace is the hub workspace, and the
+// core team reads all of it. The same rule as ownHub() and hubLoggingMode() there; unit/test_logging_hub_workspace.py
+// checks the two agree. Written out because 13-rgLevel.bicep stays classic ARM (no imported functions).
+var ownHubLoggingWorkspace = enableHubLoggingWorkspace && empty(trim(hubLogAnalyticsWorkspaceId)) && !centralDnsZoneByPolicyInHub && enableAIFactoryHub && env == 'dev'
+
+// Log analytics WORKSPACE (dev,test,prod - 3 in the AI Factory, one per landingzone/environment).
+// Always deployed, also with hub logging on: saved queries, dashboards and Key Vault secrets depend on it.
 var laName = 'la-${cmnName}-${locationSuffix}-${env}-${uniqueInAIFenv}${commonResourceSuffix}'
 module logAnalyticsWorkspaceOpInsight '../../modules/logAnalyticsWorkspace.bicep' = if(!deployOnlyAIGatewayNetworking){
   scope: esmlCommonResourceGroup
@@ -566,6 +588,9 @@ module logAnalyticsWorkspaceOpInsight '../../modules/logAnalyticsWorkspace.bicep
     location: location
     keyvaultName: kvNameCommon
     enableAMPLS: enableAMPLS
+    logAnalyticsWkspRentationDays: logAnalyticsRetentionDays
+    resourcePermissionsOnly: ownHubLoggingWorkspace
+    readerObjectIds: ownHubLoggingWorkspace ? technicalAdminsObjectID_array_safe : []
   }
 
   dependsOn: [
@@ -585,7 +610,48 @@ module wsQueries '../../modules/logAnalyticsQueries.bicep' = if(enableLogAnalyti
   ]
 }
 
+// Where this environment's logs go, and the external hub workspace (modules/monitoring/logAnalyticsTarget.bicep).
+// Deploys nothing with enableHubLoggingWorkspace false.
+module logAnalyticsTarget '../../modules/monitoring/logAnalyticsTarget.bicep' = {
+  scope: esmlCommonResourceGroup
+  name: take('LogAnTarget4${uniqueInAIFenv}${env}', 64)
+  params: {
+    input: {
+      enableHubLoggingWorkspace: enableHubLoggingWorkspace
+      hubLogAnalyticsWorkspaceId: hubLogAnalyticsWorkspaceId
+      centralDnsZoneByPolicyInHub: centralDnsZoneByPolicyInHub
+      enableAIFactoryHub: enableAIFactoryHub
+      accessHubMode: '' // v1.24 has no access_hub_mode
+      setupHubAccess: false // v1.24 has no setup_hub_access
+      privDnsSubscription: privDnsSubscription_param
+      privDnsResourceGroup: privDnsResourceGroup_param
+      networkEnv: network_env
+      subscriptionId: subscriptionIdDevTestProd
+      commonResourceGroupName: commonResourceGroupName
+      devSubscriptionId: devSubscriptionId
+      devCommonResourceGroupName: commonResourceGroup_param != '' ? commonResourceGroup_param : '${commonRGNamePrefix}${commonResourceName}-${locationSuffix}-dev${aifactorySuffixRG}'
+      env: env
+      locationSuffix: locationSuffix
+      commonResourceSuffix: commonResourceSuffix
+      cmnName: cmnName
+    }
+    deployHubWorkspace: !deployOnlyAIGatewayNetworking
+    location: location
+    tags: tags
+    retentionInDays: logAnalyticsRetentionDays
+    enableAMPLS: enableAMPLS
+    readerObjectIds: technicalAdminsObjectID_array_safe
+    enableLogAnalyticsQueries: enableLogAnalyticsQueries
+    deploymentSuffix: '${uniqueInAIFenv}${env}'
+  }
+  dependsOn: [
+    esmlCommonResourceGroup
+  ]
+}
+
 // AMPLS integration (hub/spoke). Uses foundation AMPLS module to attach the workspace privately.
+// With an external hub, the ESAF hub workspace too. Never a workspace given through hubLogAnalyticsWorkspaceId: its owner
+// links it.
 module logAnalyticsAmpls '../../modules/monitoring/amplsIntegration.bicep' = if(enableAMPLS && !deployOnlyAIGatewayNetworking) {
   name: 'amplsCmn-${uniqueInAIFenv}'
   scope: esmlCommonResourceGroup
@@ -600,7 +666,7 @@ module logAnalyticsAmpls '../../modules/monitoring/amplsIntegration.bicep' = if(
     hubVnetName: vnetNameFull
     hubVnetResourceGroup: vnetResourceGroupName
     monitoringSubnetName: hubMonitoringSubnetName
-    existingLogAnalyticsWorkspaceIds: union(existingAmplsLogAnalyticsWorkspaceIds, [logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId])
+    existingLogAnalyticsWorkspaceIds: union(existingAmplsLogAnalyticsWorkspaceIds, [logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId], logAnalyticsTarget.outputs.amplsWorkspaceIds)
     existingApplicationInsightsIds: existingAmplsApplicationInsightsIds
   }
 
@@ -736,6 +802,19 @@ var secretGetList = {
 var secretAll = {
   secrets: [ 
     'all'
+  ]
+}
+
+// Resource logs of the shared container registry, to the resolved Log Analytics workspace.
+module acrCmnDiagnostics '../../modules/diagnostics/containerRegistryDiagnostics.bicep' = if(!deployOnlyAIGatewayNetworking && !skipDiagACR) {
+  scope: esmlCommonResourceGroup
+  name: take('${acrCommonName}-diag-${uniqueInAIFenv}', 64)
+  params: {
+    containerRegistryName: acrCommonName
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
+  }
+  dependsOn: [
+    acrCommon
   ]
 }
 
@@ -970,6 +1049,8 @@ module vmPrivate '../../modules/virtualMachinePrivate.bicep' = if(enableAdminVM 
     tags: tags
     #disable-next-line BCP318
     keyvaultName: kvAdmin.outputs.keyvaultName
+    enableVmMonitoring: enableVmMonitoring
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
   }
 
   dependsOn: [
@@ -1039,3 +1120,6 @@ output adminVmResourceId string = enableAdminVM && !deployOnlyAIGatewayNetworkin
 
 @description('Admin VM name and recommended self-hosted Azure DevOps agent name. Empty when the admin VM is disabled.')
 output adminVmName string = enableAdminVM && !deployOnlyAIGatewayNetworking ? vmPrivate!.outputs.vmName : ''
+
+@description('The Log Analytics workspace this environment sends its logs to (modules/common/logging.bicep).')
+output logAnalyticsTarget object = logAnalyticsTarget.outputs.target

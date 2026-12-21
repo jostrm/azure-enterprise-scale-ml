@@ -9,6 +9,7 @@ targetScope = 'subscription'
 
 // Import types
 import { aifactoryNamingType } from '../modules/types/aifactoryNaming.bicep'
+import { resolveLogAnalyticsTarget, commonResourceGroupName as commonResourceGroupNameFor } from '../modules/common/logging.bicep'
 
 // ============================================================================
 // PARAMETERS - Core Configuration
@@ -62,6 +63,15 @@ param zoneMongoExists bool = false
 param zoneRedisExists bool = false
 param zoneServicesAiExists bool = false
 param zoneAPIMExists bool = false
+
+@description('Logging: send every environment to one Log Analytics workspace in the hub. See modules/diagnostics/readme.md.')
+param enableHubLoggingWorkspace bool = false
+@description('Logging: full resource ID of an existing workspace (bring your own). ESAF never changes it.')
+param hubLogAnalyticsWorkspaceId string = ''
+@description('ESAF\'s own hub. With enableHubLoggingWorkspace, logs go to the Dev common workspace.')
+param enableAIFactoryHub bool = false
+@description('Dev subscription ID (dev_sub_id): where the Dev common workspace lives in own hub mode. Empty means this subscription.')
+param devSubscriptionId string = ''
 
 var resourceExists = {
   miACA: miACAExists
@@ -426,6 +436,28 @@ resource projectResourceGroup 'Microsoft.Resources/resourceGroups@2024-07-01' = 
 }
 
 var projectSalt = substring(uniqueString(commonResourceGroupRef.id), 0, 5)
+
+// The Log Analytics workspace of this environment. One resolver for every phase: ../modules/common/logging.bicep
+var logAnalyticsInput = {
+  enableHubLoggingWorkspace: enableHubLoggingWorkspace
+  hubLogAnalyticsWorkspaceId: hubLogAnalyticsWorkspaceId
+  centralDnsZoneByPolicyInHub: centralDnsZoneByPolicyInHub
+  enableAIFactoryHub: enableAIFactoryHub
+  accessHubMode: '' // v1.24 has no access_hub_mode
+  setupHubAccess: false // v1.24 has no setup_hub_access
+  privDnsSubscription: privDnsSubscription_param
+  privDnsResourceGroup: privDnsResourceGroup_param
+  networkEnv: network_env
+  subscriptionId: subscriptionIdDevTestProd
+  commonResourceGroupName: commonResourceGroup
+  devSubscriptionId: devSubscriptionId
+  devCommonResourceGroupName: commonResourceGroupNameFor(commonResourceGroup_param, commonRGNamePrefix, commonResourceName, locationSuffix, 'dev', aifactorySuffixRG)
+  env: env
+  locationSuffix: locationSuffix
+  commonResourceSuffix: commonResourceSuffix
+  cmnName: 'cmn'
+}
+var logAnalyticsTarget = resolveLogAnalyticsTarget(logAnalyticsInput)
 var deploymentProjSpecificUniqueSuffix = '${projectName}${projectSalt}'
 
 // ============================================================================
@@ -454,6 +486,7 @@ module namingConvention '../modules/common/CmnAIfactoryNaming.bicep' = {
     genaiSubnetId:genaiSubnetId
     aca2SubnetId: aca2SubnetId
     aks2SubnetId: aks2SubnetId
+    logAnalyticsInput: logAnalyticsInput
   }
   dependsOn: [
     projectResourceGroup
@@ -843,6 +876,9 @@ output foundationOutputs object = {
   randomSalt: randomSalt
   deploymentSuffix: deploymentProjSpecificUniqueSuffix
 }
+
+@description('The Log Analytics workspace of this environment. The pipeline checks that it exists before the services deploy.')
+output logAnalyticsTarget object = logAnalyticsTarget
 
 @description('Ready for next deployment layer')
 output foundationComplete bool = true

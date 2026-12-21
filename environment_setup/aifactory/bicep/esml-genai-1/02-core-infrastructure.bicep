@@ -25,6 +25,12 @@ param updateKeyvaultRbac bool = true
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Logging: true for one run rewrites ESAF\'s diagnostic settings, by the same names, on resources that already exist, for example after enableHubLoggingWorkspace changed. Default false: a setting is created with its resource.')
+param updateDiagnosticSettings bool = false
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 // CMK Parameters
 param cmk bool = false
@@ -68,6 +74,10 @@ param miPrjExists bool = false
 
 @description('Enable private VM deployment')
 param enableProjectVM bool = false
+@description('Azure Monitor Agent and a data collection rule on a new project VM, to the Log Analytics workspace of the environment. Default true.')
+param enableVmMonitoring bool = true
+@description('Skip the diagnostic setting of the project container registry. Default false.')
+param skipDiagACR bool = false
 @description('Common resource abbreviation for short names. Default is "cmn"')
 param commonResourceShortName string = 'cmn'
 
@@ -351,8 +361,8 @@ resource existingTargetRG 'Microsoft.Resources/resourceGroups@2025-04-01' existi
 
 // Log Analytics workspace reference for diagnostics
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName
-  scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroup)
 }
 
 // ============== DNS CONFIGURATIONS ==============
@@ -367,6 +377,7 @@ module applicationInsights '../modules/applicationInsightsRGmode.bicep' = if (en
     name: applicationInsightName
     logWorkspaceName: laWorkspaceName
     logWorkspaceNameRG: commonResourceGroup
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
     tags: tagsProject
     location: location
     enablePublicAccessWithPerimeter: enablePublicAccessWithPerimeter
@@ -731,6 +742,8 @@ module vmPrivate '../modules/virtualMachinePrivate.bicep' = if(!vmExists && enab
     vnetId: vnet.id
     tags: tagsProject
     keyvaultName: keyvaultName
+    enableVmMonitoring: enableVmMonitoring
+    logAnalyticsWorkspaceId: logAnalyticsWorkspace.id
   }
   dependsOn: [
     existingTargetRG
@@ -884,7 +897,7 @@ module privateDnsContainerRegistry '../modules/privateDns.bicep' = if(!acrProjec
 // ============== DIAGNOSTIC SETTINGS ==============
 
 // Storage Account 1001 Diagnostic Settings
-module storageAccount1001Diagnostics '../modules/diagnostics/storageAccountDiagnostics.bicep' = if (!storageAccount1001Exists) {
+module storageAccount1001Diagnostics '../modules/diagnostics/storageAccountDiagnostics.bicep' = if ((!storageAccount1001Exists || updateDiagnosticSettings)) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('02-diagStorage1001-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -898,7 +911,7 @@ module storageAccount1001Diagnostics '../modules/diagnostics/storageAccountDiagn
 }
 
 // Key Vault Diagnostic Settings
-module keyVaultDiagnostics '../modules/diagnostics/keyVaultDiagnostics.bicep' = if (!keyvaultExists) {
+module keyVaultDiagnostics '../modules/diagnostics/keyVaultDiagnostics.bicep' = if ((!keyvaultExists || updateDiagnosticSettings)) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('02-diagKeyVault-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -912,7 +925,7 @@ module keyVaultDiagnostics '../modules/diagnostics/keyVaultDiagnostics.bicep' = 
 }
 
 // Container Registry Diagnostic Settings
-module containerRegistryDiagnostics '../modules/diagnostics/containerRegistryDiagnostics.bicep' = if (!acrProjectExists && !useCommonACR) {
+module containerRegistryDiagnostics '../modules/diagnostics/containerRegistryDiagnostics.bicep' = if ((!acrProjectExists || updateDiagnosticSettings) && !useCommonACR && !skipDiagACR) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('02-diagACR-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {

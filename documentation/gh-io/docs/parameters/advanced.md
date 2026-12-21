@@ -205,6 +205,14 @@ explicitly selected.
 | `ADD_BASTION_HOST` | `false` | O | keep-as-is | Deploy Azure Bastion host in the common VNet |
 | `ENABLE_ADMIN_VM` | `false` | O | keep-as-is | Deploy admin jump-box VM |
 | `DIAGNOSTIC_SETTING_LEVEL` | `gold` | O | keep-as-is. **otherwise** `silver` or `bronze` to reduce Log Analytics ingestion cost | Diagnostics verbosity level |
+| `LOG_ANALYTICS_RETENTION_DAYS` | `30` | O | keep-as-is. **otherwise** up to `365` for one year (7–730) | Retention of the common and hub Log Analytics workspaces ([logging guide](https://github.com/jostrm/azure-enterprise-scale-ml/blob/release/v1.24/environment_setup/aifactory/bicep/modules/diagnostics/readme.md)) |
+| `ENABLE_HUB_LOGGING_WORKSPACE` | `false` | O | keep-as-is. **otherwise** `true` sends every environment to one hub workspace | One Log Analytics workspace for Dev, Stage and Prod |
+| `HUB_LOG_ANALYTICS_WORKSPACE_ID` | `""` | O | keep-as-is. **otherwise** full resource ID of an existing workspace | Bring your own hub workspace; ESAF never changes it |
+| `UPDATE_DIAGNOSTIC_SETTINGS` | `false` | O | keep-as-is. **otherwise** `true` for one run after the workspace changed | Rewrites ESAF's diagnostic settings on existing resources |
+| `SKIP_DIAG_ACR` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | Container registry diagnostic settings |
+| `SKIP_DIAG_AOAI` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | Existing Azure OpenAI diagnostic setting |
+| `SKIP_DIAG_DOC_INTELLIGENCE` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | Document Intelligence diagnostic setting |
+| `ENABLE_VM_MONITORING` | `true` | O | keep-as-is. **otherwise** `false` | Azure Monitor Agent on the admin VM and new project VMs |
 
 ---
 
@@ -404,6 +412,7 @@ normal service deployment and RBAC enable/disable settings remain unchanged.
 | `AKS_OUTBOUND_TYPE` | `loadBalancer` | O | keep-as-is. **otherwise** `userDefinedRouting` if routing through Azure Firewall | AKS outbound connectivity type |
 | `AKS_PRIVATE_DNS_ZONE` | `system` | O | keep-as-is | AKS private DNS zone. `system` = AKS-managed, or supply a custom DNS zone resource ID |
 | `AKS_AZURE_FIREWALL_PRIVATE_IP` | `""` | O | **ensure** mandatory if `AKS_OUTBOUND_TYPE=userDefinedRouting` | Private IP of Azure Firewall for UDR routing |
+| `ENABLE_AKS_CONTAINER_INSIGHTS` | `false` | O | keep-as-is. **otherwise** `true` (adds ingestion cost) | Container Insights on a new AKS cluster (ContainerLogV2) |
 
 ---
 

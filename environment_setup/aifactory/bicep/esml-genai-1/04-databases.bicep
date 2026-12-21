@@ -38,6 +38,12 @@ var sqlServerTier_DTU = env == 'dev' ? skuTierSQLDatabaseDev : skuTierSQLDatabas
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Logging: true for one run rewrites ESAF\'s diagnostic settings, by the same names, on resources that already exist, for example after enableHubLoggingWorkspace changed. Default false: a setting is created with its resource.')
+param updateDiagnosticSettings bool = false
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 // CMK Parameters
 param cmk bool = false
@@ -321,8 +327,8 @@ var privateLinksDnsZones = CmnZones.outputs.privateLinksDnsZones
 
 // Log Analytics workspace reference for diagnostics
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName
-  scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroup)
 }
 
 // Assumes the principals exists.
@@ -712,7 +718,7 @@ module privateDnsSql '../modules/privateDns.bicep' = if(!sqlServerExists && !cen
 // ============== DIAGNOSTIC SETTINGS ==============
 
 // Elasticsearch Diagnostic Settings
-module elasticDiagnostics '../modules/diagnostics/elasticDiagnostics.bicep' = if (!elasticExists && enableElasticsearch && elasticType == 'ElasticCloud') {
+module elasticDiagnostics '../modules/diagnostics/elasticDiagnostics.bicep' = if ((!elasticExists || updateDiagnosticSettings) && enableElasticsearch && elasticType == 'ElasticCloud') {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('04-diagElastic-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -726,7 +732,7 @@ module elasticDiagnostics '../modules/diagnostics/elasticDiagnostics.bicep' = if
 }
 
 // Cosmos DB Diagnostic Settings
-module cosmosDbDiagnostics '../modules/diagnostics/cosmosDbDiagnostics.bicep' = if (!cosmosDBExists && needsCosmosDB) {
+module cosmosDbDiagnostics '../modules/diagnostics/cosmosDbDiagnostics.bicep' = if ((!cosmosDBExists || updateDiagnosticSettings) && needsCosmosDB) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('04-diagCosmosDB-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -740,7 +746,7 @@ module cosmosDbDiagnostics '../modules/diagnostics/cosmosDbDiagnostics.bicep' = 
 }
 
 // PostgreSQL Diagnostic Settings
-module postgresqlDiagnostics '../modules/diagnostics/postgresqlDiagnostics.bicep' = if (!postgreSQLExists && enablePostgreSQL) {
+module postgresqlDiagnostics '../modules/diagnostics/postgresqlDiagnostics.bicep' = if ((!postgreSQLExists || updateDiagnosticSettings) && enablePostgreSQL) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('04-diagPostgreSQL-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -754,7 +760,7 @@ module postgresqlDiagnostics '../modules/diagnostics/postgresqlDiagnostics.bicep
 }
 
 // Redis Cache Diagnostic Settings
-module redisCacheDiagnostics '../modules/diagnostics/redisCacheDiagnostics.bicep' = if (!redisExists && enableRedisCache) {
+module redisCacheDiagnostics '../modules/diagnostics/redisCacheDiagnostics.bicep' = if ((!redisExists || updateDiagnosticSettings) && enableRedisCache) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('04-diagRedis-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -768,7 +774,7 @@ module redisCacheDiagnostics '../modules/diagnostics/redisCacheDiagnostics.bicep
 }
 
 // SQL Database Diagnostic Settings
-module sqlDatabaseDiagnostics '../modules/diagnostics/sqlDatabaseDiagnostics.bicep' = if (!sqlServerExists && enableSQLDatabase) {
+module sqlDatabaseDiagnostics '../modules/diagnostics/sqlDatabaseDiagnostics.bicep' = if ((!sqlServerExists || updateDiagnosticSettings) && enableSQLDatabase) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('04-diagSQLDB-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {

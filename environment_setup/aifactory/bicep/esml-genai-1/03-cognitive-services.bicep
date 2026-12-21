@@ -66,6 +66,12 @@ var activeVersion = 122
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Logging: true for one run rewrites ESAF\'s diagnostic settings, by the same names, on resources that already exist, for example after enableHubLoggingWorkspace changed. Default false: a setting is created with its resource.')
+param updateDiagnosticSettings bool = false
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 // Skip diagnostic-setting modules per-resource. Set true (typically by the
 // pipeline pre-detect step) when a diagnostic setting already exists on that
@@ -76,8 +82,8 @@ param diagnosticSettingLevel string = 'silver'
 // category + sink, returning:
 //   "Data sink '<workspaceId>' is already used in diagnostic setting 'default'
 //    for category 'Audit'."
-@description('Skip creating the AOAI diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one; bicep-created setting would 409 on sink+category reuse).')
-param skipDiagAOAI bool = true
+@description('Skip the diagnostic setting of an existing Azure OpenAI account. Default false: resource logs to Log Analytics. Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
+param skipDiagAOAI bool = false
 @description('Skip creating the AI Search diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
 param skipDiagAISearch bool = true
 @description('Skip creating the AI Services diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
@@ -88,8 +94,8 @@ param skipDiagContentSafety bool = true
 param skipDiagVision bool = true
 @description('Skip creating the Speech diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
 param skipDiagSpeech bool = true
-@description('Skip creating the Document Intelligence diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
-param skipDiagDocIntelligence bool = true
+@description('Skip creating the Document Intelligence diagnostic setting. Default false: resource logs to Log Analytics. Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
+param skipDiagDocIntelligence bool = false
 
 // CMK Parameters
 param cmk bool = false
@@ -407,8 +413,8 @@ resource existingKeyvault 'Microsoft.KeyVault/vaults@2024-11-01' existing = if (
 
 // Log Analytics workspace reference for diagnostics
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName
-  scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroup)
 }
 
 // ============== DNS CONFIGURATIONS ==============
@@ -837,6 +843,7 @@ module csAzureOpenAI '../modules/csOpenAI.bicep' = if(!openaiExists && enableAzu
     cognitiveName: aoaiName
     tags: tagsProject
     laWorkspaceName: laWorkspaceName
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
     restore: restore
     location: location
     vnetResourceGroupName: vnetResourceGroupName
@@ -970,7 +977,7 @@ module privateDnsStorageGenAI '../modules/privateDns.bicep' = if(!storageAccount
 // ============== DIAGNOSTIC SETTINGS ==============
 
 // AI Services Diagnostic Settings
-module aiServicesDiagnostics '../modules/diagnostics/cognitiveServicesDiagnostics.bicep' = if (!aiServicesExists && enableAIServices && !skipDiagAIServices) {
+module aiServicesDiagnostics '../modules/diagnostics/cognitiveServicesDiagnostics.bicep' = if ((!aiServicesExists || updateDiagnosticSettings) && enableAIServices && !skipDiagAIServices) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('03-diagAIServices-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -1067,7 +1074,7 @@ module aiSearchDiagnostics '../modules/diagnostics/aiSearchDiagnostics.bicep' = 
 }
 
 // Storage Account Diagnostic Settings (for AI Search storage)
-module storageAccountDiagnostics '../modules/diagnostics/storageAccountDiagnostics.bicep' = if (!storageAccount2001Exists) {
+module storageAccountDiagnostics '../modules/diagnostics/storageAccountDiagnostics.bicep' = if ((!storageAccount2001Exists || updateDiagnosticSettings)) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('03-diagStorage-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {

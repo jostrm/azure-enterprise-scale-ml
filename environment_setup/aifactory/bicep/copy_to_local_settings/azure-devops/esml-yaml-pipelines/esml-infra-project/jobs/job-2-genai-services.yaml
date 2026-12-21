@@ -33,6 +33,7 @@ steps:
     scriptPath: '$(System.DefaultWorkingDirectory)/azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-json-config-overrides.py'
     arguments: '--file "$(configOverrideFile)" --environment "$(dev_test_prod)" --format azure-devops'
     workingDirectory: '$(System.DefaultWorkingDirectory)'
+- template: ../../variables/logging-settings-steps.yaml
 # ---------------------------------------------------------------------------
 # PREFLIGHT (early, fail-fast): validate AI Search/model quota, Elasticsearch
 # policy/RP blocks, resource-provider registration and region support for THIS
@@ -2638,6 +2639,10 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/01-foundation.bicep" \
+     --parameters enableHubLoggingWorkspace="$(enableHubLoggingWorkspace)" \
+     --parameters hubLogAnalyticsWorkspaceId="$(hubLogAnalyticsWorkspaceId)" \
+     --parameters enableAIFactoryHub="$(enableAIFactoryHub)" \
+     --parameters devSubscriptionId="$(dev_sub_id)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters useAdGroups="$(use_ad_groups)" \
      --parameters env="$(dev_test_prod)" \
@@ -2754,6 +2759,23 @@ steps:
      --parameters tagsProject='$(tagsProject)'
     workingDirectory: '$(System.DefaultWorkingDirectory)/azure-enterprise-scale-ml/environment_setup/aifactory/bicep'
 - task: AzureCLI@2
+  displayName: '61-foundation-logging-preflight'
+  # The Log Analytics workspace 01-foundation resolved: checked to exist (hub logging), then handed to every
+  # later phase as logAnalyticsWorkspaceId. Empty with hub logging off: each phase keeps its common workspace.
+  condition: and(ne(variables['deleteAllServicesForProject'], 'true'), succeeded())
+  inputs:
+    azureSubscription: ${{ parameters.serviceConnection }}
+    scriptType: bash
+    scriptLocation: inlineScript
+    inlineScript: |
+     python3 scripts/logging-preflight.py \
+     --subscription "$(dev_test_prod_sub_id)" \
+     --deployment-name "esml-p$(project_number_000)-$(dev_test_prod)-$(admin_locationSuffix)-$(admin_prjResourceSuffix)$(admin_commonResourceSuffix)$PrjDepl-61-foundation" \
+     --format azure-devops
+    workingDirectory: '$(System.DefaultWorkingDirectory)/azure-enterprise-scale-ml/environment_setup/aifactory/bicep'
+  env:
+    enableHubLoggingWorkspace: $(enableHubLoggingWorkspace)
+- task: AzureCLI@2
   displayName: '62-core-infrastructure'
   condition: and(eq('${{ parameters.phase }}', 'infra'), ne(variables['deleteAllServicesForProject'], 'true'), ne(variables['debug_disable_62_core_infrastructure'], 'true'), succeeded())
   retryCountOnTaskFailure: 2
@@ -2798,6 +2820,10 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/02-core-infrastructure.bicep" \
+     --parameters skipDiagACR="$(skipDiagACR)" \
+     --parameters enableVmMonitoring="$(enableVmMonitoring)" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters adminPassword="$ADMIN_PASSWORD" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
@@ -3009,6 +3035,10 @@ steps:
      --location "$(admin_location)" \
      --template-file "esml-genai-1/03-cognitive-services.bicep" \
      --parameters aiSearchLocation="$(AIF_AISEARCH_PROVISIONED_LOCATION)" aiSearchProvisioned="$(aiSearchProvisioned)" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
+     --parameters skipDiagAOAI="$(skipDiagAOAI)" \
+     --parameters skipDiagDocIntelligence="$(skipDiagDocIntelligence)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters projectNumber="$(project_number_000)" \
@@ -3130,6 +3160,8 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/04-databases.bicep" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters skuPostgreSQLDev="$(skuPostgreSQLDev)" \
@@ -3223,6 +3255,9 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/05-compute-services.bicep" \
+     --parameters enableAksContainerInsights="$(enableAksContainerInsights)" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters skuWebAppDev="$(skuWebAppDev)" \
@@ -3327,6 +3362,7 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/06-ai-platform.bicep" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters projectNumber="$(project_number_000)" \
@@ -3407,6 +3443,8 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/07-ml-data-platform.bicep" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters skuAzureMLDev="$(skuAzureMLDev)" \
@@ -3537,6 +3575,7 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/11-integration.bicep" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters skuLogicAppsDev="$(skuLogicAppsDev)" \
@@ -4386,6 +4425,8 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/09-ai-foundry-2025-v4.bicep" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters projectNumber="$(project_number_000)" \
@@ -4919,6 +4960,8 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-genai-1/09-ai-foundry-2025-v4.bicep" \
+     --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters projectNumber="$(project_number_000)" \

@@ -2,6 +2,36 @@
 **Release Tag:** [release_124](https://github.com/jostrm/azure-enterprise-scale-ml/releases/tag/release_124)  
 **Release Date:** January 2026
 
+## Logging: retention, hub logging workspace and more diagnostic coverage
+
+Backported from main. The full guide is
+`environment_setup/aifactory/bicep/modules/diagnostics/readme.md`.
+
+- **Retention** is a setting: `logAnalyticsRetentionDays`, default 30 days (7–730).
+  The next common run applies it to the existing common workspaces.
+- **Hub logging workspace** (opt-in): `enableHubLoggingWorkspace: "true"` sends Dev,
+  Stage and Prod to one workspace. With an external hub, ESAF creates
+  `la-esaf-hub-<loc>` in the hub DNS subscription and resource group, or uses
+  `hubLogAnalyticsWorkspaceId`, which it never changes. With `enableAIFactoryHub`,
+  the workspace is the Dev common workspace. The new project step
+  `61-foundation-logging-preflight` checks the workspace and hands its ID to the
+  phases that follow.
+- **`updateDiagnosticSettings: "true"`** for one run rewrites ESAF's diagnostic
+  settings on existing resources, for example after the workspace changed.
+- **More coverage:** the Azure Monitor Agent on the admin VM and on new project VMs
+  (`enableVmMonitoring`, default `true`); the shared container registry
+  (`skipDiagACR`, default `false`); Logic Apps Consumption; and Container Insights
+  on a new AKS cluster (`enableAksContainerInsights`, default `false`).
+- **Defaults changed:** `skipDiagAOAI` and `skipDiagDocIntelligence` are now
+  `false`. With `skipDiagACR`, they are now pipeline settings.
+
+The next run therefore adds diagnostic settings to the shared registry, Document
+Intelligence and an existing Azure OpenAI account, and the agent to the admin VM.
+If an Azure Policy already sends the same categories to the same workspace, set
+the matching skip flag to `"true"` first (for the VM agent: `enableVmMonitoring:
+"false"`). With hub logging off, every log stays in the common workspace of its
+environment, as before.
+
 ## Cosmos DB reachable for Foundry agents in perimeter mode
 
 With `enablePublicAccessWithPerimeter=true` the project Cosmos DB switched its

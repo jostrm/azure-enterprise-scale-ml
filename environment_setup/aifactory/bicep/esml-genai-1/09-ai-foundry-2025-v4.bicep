@@ -48,6 +48,12 @@ param addAIFoundry bool = false
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Logging: true for one run rewrites ESAF\'s diagnostic settings, by the same names, on resources that already exist, for example after enableHubLoggingWorkspace changed. Default false: a setting is created with its resource.')
+param updateDiagnosticSettings bool = false
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 @description('Contributor role ID for RBAC assignments. Default is the built-in Contributor role.')
 param contributorRoleId string = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
@@ -281,8 +287,8 @@ var cmnName_Static = 'cmn'
 var uniqueInAIFenv_Static = substring(uniqueString(commonResourceGroupRef.id), 0, 5)
 var laWorkspaceName_Static = 'la-${cmnName_Static}-${locationSuffix}-${env}-${uniqueInAIFenv_Static}${commonResourceSuffix}'
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName_Static
-  scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName_Static
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroup)
 }
 
 // ============================================================================
@@ -1020,7 +1026,7 @@ module aiFoundryPrivateEndpoints '../modules/csFoundry/aiFoundry2025pend.bicep' 
 // ============================================================================
 // AI FOUNDRY ACCOUNT DIAGNOSTIC SETTINGS
 // ============================================================================
-module aiFoundryAccountDiagnostics '../modules/diagnostics/cognitiveServicesDiagnostics.bicep' = if(enableAIFoundry && (!aiFoundryV2Exists || updateAIFoundry)) {
+module aiFoundryAccountDiagnostics '../modules/diagnostics/cognitiveServicesDiagnostics.bicep' = if(enableAIFoundry && (!aiFoundryV2Exists || updateAIFoundry || updateDiagnosticSettings)) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('09-AifV2-Diagnostics_${deploymentProjSpecificUniqueSuffix}', 64)
   params: {

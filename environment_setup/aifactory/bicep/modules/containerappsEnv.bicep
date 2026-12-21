@@ -12,6 +12,10 @@ param daprEnabled bool = false
 @description('Name of the Log Analytics workspace')
 param logAnalyticsWorkspaceName string
 param logAnalyticsWorkspaceRG string
+@description('Full resource ID of the Log Analytics workspace (modules/common/logging.bicep). Wins over the name and resource group when set.')
+param logAnalyticsWorkspaceResourceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceResourceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceResourceId}/////////', '/')
 param vnetName string
 param vnetResourceGroupName string
 param subnetNamePend string = ''
@@ -105,8 +109,8 @@ resource containerAppsEnvironment 'Microsoft.App/managedEnvironments@2025-01-01'
 }
 
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2022-10-01' existing = {
-  name: logAnalyticsWorkspaceName
-  scope: resourceGroup(logAnalyticsWorkspaceRG)
+  name: laTargetSet ? laTargetParts[8] : logAnalyticsWorkspaceName
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscription().subscriptionId, laTargetSet ? laTargetParts[4] : logAnalyticsWorkspaceRG)
 }
 
 resource applicationInsights 'Microsoft.Insights/components@2020-02-02' existing = if (daprEnabled && !empty(applicationInsightsName)) {

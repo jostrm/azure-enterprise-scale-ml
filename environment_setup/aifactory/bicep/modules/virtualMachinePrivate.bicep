@@ -45,6 +45,19 @@ param extraDiskType string = 'StandardSSD_LRS' // 'Standard_LRS' = HDD , Standar
 @description('default is 128GB, change to bigger, 1024, GB if much local data')
 param extraDiskSizeGB int = 128 // 1024
 
+@description('Azure Monitor Agent and a data collection rule (performance counters, System and Application events) to logAnalyticsWorkspaceId.')
+param enableVmMonitoring bool = false
+
+@description('Log Analytics workspace that receives the VM monitoring data. Empty: no VM monitoring.')
+param logAnalyticsWorkspaceId string = ''
+
+var monitoringWorkspaceParts = split('${logAnalyticsWorkspaceId}/////////', '/')
+
+resource monitoringWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (enableVmMonitoring && !empty(logAnalyticsWorkspaceId)) {
+  name: monitoringWorkspaceParts[8]
+  scope: resourceGroup(monitoringWorkspaceParts[2], monitoringWorkspaceParts[4])
+}
+
 resource nInter 'Microsoft.Network/networkInterfaces@2020-06-01' = {
   name: nicName
   location: location
@@ -141,6 +154,22 @@ resource extAADLogin 'Microsoft.Compute/virtualMachines/extensions@2020-12-01' =
     type:'AADLoginForWindows'
     autoUpgradeMinorVersion:true
   }
+}
+
+module monitoring 'monitoring/vmMonitoring.bicep' = if (enableVmMonitoring && !empty(logAnalyticsWorkspaceId)) {
+  name: take('vmMonitoring-${vmName}', 64)
+  params: {
+    vmName: vmName
+    location: location
+    osType: 'Windows'
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    workspaceLocation: monitoringWorkspace!.location
+    tags: tags
+  }
+  dependsOn: [
+    virtualMachine
+    extAADLogin
+  ]
 }
 
 resource automaticShutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {

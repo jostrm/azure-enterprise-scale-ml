@@ -44,6 +44,10 @@ param addAISearch bool = false
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 @description('Enable Customer Managed Keys (CMK) encryption')
 param cmk bool = false
@@ -324,8 +328,8 @@ resource existingTargetRG 'Microsoft.Resources/resourceGroups@2025-04-01' existi
 var cmnName_Static = 'cmn'
 var laWorkspaceName_Static = 'la-${cmnName_Static}-${locationSuffix}-${env}-${uniqueInAIFenv_Static}${commonResourceSuffix}'
 resource logAnalyticsWorkspaceOpInsight 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName_Static
-  scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName_Static
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroup)
 }
 
 // ALTERNATIVE WAY - NO WARNING of BCP318
@@ -463,6 +467,7 @@ module aiHub '../modules/machineLearningAIHub.bicep' = if(!aiHubExists && enable
     aiServicesName: aiServicesName
     logWorkspaceName: logAnalyticsWorkspaceOpInsight.name
     logWorkspaceResoureGroupName: commonResourceGroup
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
     locationSuffix: locationSuffix
     resourceSuffix: resourceSuffix
     aifactorySalt: namingConvention.outputs.uniqueInAIFenv

@@ -151,6 +151,10 @@ param enableDefenderforAIResourceLevel bool = false
 @description('Diagnostic setting level for AI Foundry resources - determines metrics and logs collected')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 // CMK Parameters
 param cmk bool = false
@@ -253,8 +257,8 @@ var cmnName_Static = 'cmn'
 var laWorkspaceName_Static = 'la-${cmnName_Static}-${locationSuffix}-${env}-${uniqueInAIFenv_Static}${commonResourceSuffix}'
 
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName_Static
-  scope: resourceGroup(resolvedSubscriptionId, resolvedCommonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName_Static
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : resolvedSubscriptionId, laTargetSet ? laTargetParts[4] : resolvedCommonResourceGroup)
 } 
 
 var cleanRandomValue2 = take(namingConvention.outputs.randomSalt,2)
