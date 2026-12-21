@@ -356,8 +356,12 @@ def test_configuration_entrypoint_remains_existing_only_with_read_free_actual_id
         "apimApiId", "apimApiPath", "backendPoolResourceId", "policyFeatures", "mcpGatewayUrls",
         "requiredRoleDefinitionId", "apimResourceId",
     }
-    configuration, mcp_servers, assignments = template["resources"]
+    configuration, diagnostics, mcp_servers, assignments = template["resources"]
     assert "apim-aoai-pool-" in configuration["name"]
+    # Resource logs only when the gateway configuration names a workspace (modules/diagnostics/readme.md).
+    assert "apim-diag-" in diagnostics["name"]
+    assert diagnostics["condition"] == "[not(empty(parameters('logAnalyticsWorkspaceId')))]"
+    assert template["parameters"]["logAnalyticsWorkspaceId"]["defaultValue"] == ""
     assert mcp_servers["copy"]["count"] == "[length(parameters('mcpServers'))]"
     assert "parameters('assignOpenAIUserRole')" in assignments["condition"]
     children = configuration["properties"]["template"]["resources"]
@@ -412,7 +416,7 @@ def test_no_billing_preserves_compiled_policy_bytes(compiled, gateway):
 
 def test_billing_pool_partitions_and_role_assignments(compiled, gateway):
     template, params = gateway
-    configuration, _, assignments = compiled["main"]["resources"]
+    configuration, _, _, assignments = compiled["main"]["resources"]
     assert configuration["properties"]["parameters"]["billingPools"]["value"] == "[parameters('billingPools')]"
     assert assignments["copy"]["count"] == "[length(parameters('azureOpenAIBackends'))]"
     resources = template["resources"]

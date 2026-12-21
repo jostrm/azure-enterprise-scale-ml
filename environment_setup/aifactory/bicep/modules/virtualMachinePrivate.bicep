@@ -71,6 +71,19 @@ param enableVmBackup bool = false
 @description('Recovery Services vault used when enableVmBackup is true: created when absent, reused when it exists.')
 param backupVaultName string = 'rsv-${vmName}'
 
+@description('Azure Monitor Agent and a data collection rule (performance counters, System and Application events) to logAnalyticsWorkspaceId. Also for an existing VM.')
+param enableVmMonitoring bool = false
+
+@description('Log Analytics workspace that receives the VM monitoring data. Empty: no VM monitoring.')
+param logAnalyticsWorkspaceId string = ''
+
+var monitoringWorkspaceParts = split('${logAnalyticsWorkspaceId}/////////', '/')
+
+resource monitoringWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (enableVmMonitoring && !empty(logAnalyticsWorkspaceId)) {
+  name: monitoringWorkspaceParts[8]
+  scope: resourceGroup(monitoringWorkspaceParts[2], monitoringWorkspaceParts[4])
+}
+
 resource nInter 'Microsoft.Network/networkInterfaces@2020-06-01' = if (!vmExists) {
   name: nicName
   location: location
@@ -187,6 +200,23 @@ module backup 'vmBackup.bicep' = if (enableVmBackup) {
   dependsOn: [
     virtualMachine
     securityExtensions
+  ]
+}
+
+module monitoring 'monitoring/vmMonitoring.bicep' = if (enableVmMonitoring && !empty(logAnalyticsWorkspaceId)) {
+  name: take('vmMonitoring-${vmName}', 64)
+  params: {
+    vmName: vmName
+    location: location
+    osType: 'Windows'
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    workspaceLocation: monitoringWorkspace!.location
+    tags: tags
+  }
+  dependsOn: [
+    virtualMachine
+    securityExtensions
+    backup
   ]
 }
 

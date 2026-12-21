@@ -19,6 +19,10 @@ var activeVersion = 122
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 // ============================================================================
 // PARAMETERS - Environment & Location
@@ -251,7 +255,7 @@ module projectDashboard '../modules/projectDash01.bicep' = {
 
     enableMyProjectDashboard: enableMyProjectDashboard
     myProjectApplicationInsightsResourceId: myProjectApplicationInsightsResourceId
-    myProjectLogAnalyticsResourceId: myProjectLogAnalyticsResourceId
+    myProjectLogAnalyticsResourceId: !empty(myProjectLogAnalyticsResourceId) ? myProjectLogAnalyticsResourceId : (laTargetSet ? logAnalyticsWorkspaceId : '')
     myProjectFactoryId: myProjectFactoryId
     myProjectScaleSetId: myProjectScaleSetId
     myProjectTelemetryEnvironment: myProjectTelemetryEnvironment

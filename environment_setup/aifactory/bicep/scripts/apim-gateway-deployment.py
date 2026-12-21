@@ -24,6 +24,8 @@ SCRIPT_ROOT = Path(__file__).resolve().parent
 BICEP_ROOT = SCRIPT_ROOT.parent
 MODULE_ROOT = BICEP_ROOT / "esml-common" / "ai-gateway" / "apim"
 OWNER_TAG = "aifactory-gateway-owner"
+# The one diagnostic setting the configuration phase may create on the service (apim-diagnostics.bicep).
+APIM_DIAGNOSTIC_SETTING = "aifactory-apim-diagnostics"
 VERSIONS = {"apim": "2024-05-01", "network": "2024-05-01",
             "group": "2022-09-01", "backend": "2024-10-01", "zone": "2020-06-01"}
 PHASE_TEMPLATES = {
@@ -586,10 +588,11 @@ class Deployment:
             return common | {key: c[key] for key in ("location", "tags", "ownershipId")} | {
                 key: n.get(key, "") for key in ("privateEndpointSubnetId", "privateEndpointName", "privateDnsMode", "privateDnsZoneId")}
         a = c["api"]
+        diagnostics = {"logAnalyticsWorkspaceId": c["logAnalyticsWorkspaceId"]} if c.get("logAnalyticsWorkspaceId") else {}
         return common | {key: a[key] for key in ("apiId", "apiPath", "backendPoolName", "aggregateTokensPerMinute",
                                                "callerTokensPerMinute", "retryCount", "assignOpenAIUserRole", "azureOpenAIBackends")} | {
             "apimManagedIdentityPrincipalId": self.identity(self.service),
-            **({"billingPools": a["billingPools"]} if "billingPools" in a else {})}
+            **({"billingPools": a["billingPools"]} if "billingPools" in a else {})} | diagnostics
 
     def preview_value(self, value, depth=0):
         require(depth <= 64, "preview-unsafe", "ARM preview structure is too deep to inspect safely.")
@@ -666,6 +669,8 @@ class Deployment:
             allowed.update(service + "/backends/" + name.lower()
                            for name in [a["backendPoolName"], *[b["name"] for b in a["azureOpenAIBackends"]]])
             allowed.update(service + "/backends/" + pool["name"].lower() for pool in a.get("billingPools", []))
+            if c.get("logAnalyticsWorkspaceId"):
+                allowed.add(service + "/providers/microsoft.insights/diagnosticsettings/" + APIM_DIAGNOSTIC_SETTING)
             if a["assignOpenAIUserRole"]:
                 for backend in a["azureOpenAIBackends"]:
                     base = backend["resourceId"].lower()

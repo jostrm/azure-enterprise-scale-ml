@@ -144,6 +144,10 @@ param hybridBenefit bool
 @description('Datalake GEN 2 storage account prefix. Max 8 chars.Example: If prefix is "marvel", then "marvelesml001[random5]dev",marvelesml001[random5]test,marvelesml001[random5]prod')
 param commonLakeNamePrefixMax8chars string
 var subscriptionIdDevTestProd = subscription().subscriptionId
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 
 //Override RG, vnet, datalakename, kvNameFromCOMMON
 param commonResourceGroup_param string = ''
@@ -624,8 +628,8 @@ module vmAdminLoginPermissions '../modules/vmAdminLoginRbac.bicep' = {
 
 var laName = 'la-${cmnName}-${locationSuffix}-${env}-${uniqueInAIFenv}${commonResourceSuffix}'
 resource logAnalyticsWorkspaceOpInsight 'Microsoft.OperationalInsights/workspaces@2020-08-01' existing = {
-  name: laName
-  scope:commonResourceGroupRef
+  name: laTargetSet ? laTargetParts[8] : laName
+  scope:resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroupRef.name)
 }
 
 module applicationInsightSWC '../modules/applicationInsightsRGmode.bicep'= {
@@ -635,6 +639,7 @@ module applicationInsightSWC '../modules/applicationInsightsRGmode.bicep'= {
     name: 'ain-${projectName}-${locationSuffix}-${env}-${uniqueInAIFenv}${resourceSuffix}'
     logWorkspaceName: laName
     logWorkspaceNameRG: commonResourceGroup
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
     tags: projecttags
     location: location
   }

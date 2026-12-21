@@ -1374,3 +1374,70 @@ def test_main_does_not_swallow_programmer_errors(local_area, modules, monkeypatc
     with pytest.raises(TypeError, match="programmer error"):
         gw.main(["--environment", "dev", "--config", str(path), "--output-dir", str(local_area / "artifacts")],
                 cli=Mock(), environ={}, module_root=modules)
+
+
+# --- APIM diagnostic setting (modules/diagnostics/readme.md) -----------------------------------------------
+
+WORKSPACE = ("/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-hub-logs/providers/"
+             "Microsoft.OperationalInsights/workspaces/la-esaf-hub-weu")
+APIM_ROOT = ROOT / "environment_setup/aifactory/bicep/esml-common/ai-gateway/apim"
+
+
+def with_workspace(workspace=WORKSPACE):
+    raw = copy.deepcopy(config())
+    raw["logAnalyticsWorkspaceId"] = workspace
+    return validate_config(raw, "dev")
+
+
+def diagnostic_preview(c, name=None):
+    rid = gw.service_id(c) + "/providers/Microsoft.Insights/diagnosticSettings/" + (name or gw.APIM_DIAGNOSTIC_SETTING)
+    return {"status": "Succeeded", "changes": [{"changeType": "Create", "resourceId": rid, "after": {
+        "properties": {"workspaceId": WORKSPACE, "logAnalyticsDestinationType": "Dedicated"}}}]}
+
+
+def test_configuration_accepts_only_a_log_analytics_workspace_for_diagnostics():
+    assert with_workspace()["logAnalyticsWorkspaceId"] == WORKSPACE
+    for wrong in (BACKEND, WORKSPACE + "/tables/x", "https://portal.azure.com" + WORKSPACE, ""):
+        with pytest.raises(GatewayError, match="workspace"):
+            with_workspace(wrong)
+
+
+@pytest.mark.parametrize("skip,kept", [("true", False), ("TRUE", False), ("false", True), ("", True),
+                                       ("$(skipDiagAPIM)", True)])
+def test_skip_diag_apim_keeps_the_diagnostic_setting_out_of_the_plan(local_area, skip, kept):
+    path = local_area / "gateway.json"
+    path.write_text(json.dumps(with_workspace()), encoding="utf-8")
+    c = load_config(str(path), "dev", {"SKIP_DIAG_APIM": skip})
+    assert ("logAnalyticsWorkspaceId" in c) is kept
+
+
+def test_configuration_phase_may_create_exactly_the_apim_diagnostic_setting(local_area, modules):
+    runner, fake = deployment(local_area, modules, with_workspace())
+    fake.preview_result = diagnostic_preview(runner.c)
+    apply(runner)
+    assert fake.write_phases == ["configuration"]
+    params = json.loads((local_area / "output" / "configuration.parameters.json").read_text())["parameters"]
+    assert params["logAnalyticsWorkspaceId"]["value"] == WORKSPACE
+
+
+@pytest.mark.parametrize("c,name", [(None, None), ("workspace", "another-setting")])
+def test_any_other_diagnostic_setting_change_is_refused(local_area, modules, c, name):
+    c = with_workspace() if c else config()
+    runner, fake = deployment(local_area, modules, c)
+    fake.preview_result = diagnostic_preview(c, name)
+    with pytest.raises(GatewayError, match="outside this phase"):
+        runner.execute("what-if")
+    assert not fake.writes
+    if name is None:
+        assert "logAnalyticsWorkspaceId" not in runner.parameters("configuration")
+
+
+def test_apim_diagnostic_bicep_matches_the_runner():
+    source = (APIM_ROOT / "apim-diagnostics.bicep").read_text(encoding="utf-8")
+    assert f"name: '{gw.APIM_DIAGNOSTIC_SETTING}'" in source
+    assert "logAnalyticsDestinationType: 'Dedicated'" in source
+    assert "categoryGroup: 'allLogs'" in source and "category: 'AllMetrics'" in source
+    main = (APIM_ROOT / "main.bicep").read_text(encoding="utf-8")
+    assert "param logAnalyticsWorkspaceId string = ''" in main
+    assert "module apimDiagnostics 'apim-diagnostics.bicep' = if (!empty(logAnalyticsWorkspaceId)) {" in main
+    assert "service-main.bicep" not in source

@@ -110,7 +110,7 @@ Use the same commit for plan, what-if and apply; any change to the configuration
 | `service-bootstrap` | StandardV2 with public access `Enabled`, system identity, no APIs. Public access stays until the lockdown run, so run the next phases promptly. |
 | `private-endpoint` | The gateway private endpoint (and, in `existingZone` mode, the zone group). The connection must be `Approved`; the runner never approves it. |
 | `service-lockdown` | Public access `Disabled`. An existing managed service is never re-enabled. |
-| `configuration` | API, backends, policy and optional backend role assignments, only after the private endpoint, `Disabled` access and the identity are verified. |
+| `configuration` | API, backends, policy and optional backend role assignments, only after the private endpoint, `Disabled` access and the identity are verified. With `logAnalyticsWorkspaceId` in the configuration, also the diagnostic setting `aifactory-apim-diagnostics` (all logs and metrics, resource-specific tables). |
 
 An apply that reaches `configuration` reports `gatewayConfigured: true`. Only then do the pipelines run "Expose the AI Factory MCP on APIM" (`addAIFactoryMCP2APIM`) and Kong in that run. Both read the `apimGateway*` variables, so the runner refuses a configuration file that names a different APIM than non-empty `apimGatewaySubscriptionId`, `apimGatewayResourceGroup` or `apimGatewayServiceName`.
 
@@ -120,6 +120,7 @@ An apply that reaches `configuration` reports `gatewayConfigured: true`. Only th
 - The integration subnet is dedicated IPv4 /27 or larger, delegated only to `Microsoft.Web/serverFarms`, with the declared NSG and optional route table. The private endpoint subnet is an existing, undelegated subnet in the same VNet. No VNet, NSG, route table, DNS zone or resource group is created.
 - `privateDnsMode: policy` (default) leaves DNS to Azure Policy; `existingZone` associates the declared `privatelink.azure-api.net` zone only.
 - The runner passes the same `main.bicep` parameters as the classic step, so the policy package and `mcpServers` keep their defaults.
+- Resource logs: the optional top-level `logAnalyticsWorkspaceId` is the full resource ID of a Log Analytics workspace, the one the logging preflight prints for the environment (see `modules/diagnostics/readme.md`). It may be in another subscription, such as the hub. The configuration phase may then create exactly one more resource, the diagnostic setting `aifactory-apim-diagnostics` on the service. `skipDiagAPIM: true` (`SKIP_DIAG_APIM`) leaves it out of plan and preview. The classic step does not set it.
 - No automatic cleanup, deletion or write retry. Turning the switch off only skips future runs; it is not a rollback. Inspect `receipt.json` (`failedPhase`, `publicBootstrapMayBeActive`) before the next plan.
 - Plans and receipts hold resource metadata, not secrets; keep pipeline artifacts access-restricted.
 

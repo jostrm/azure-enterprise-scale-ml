@@ -56,6 +56,8 @@ param skipDiagAISearch bool = false
 param aiSearchDisableLocalAuth bool = true
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'gold'
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
 param cmk bool = false
 param cmkDisableForAISearch bool = false
 param cmkKeyName string = ''
@@ -69,6 +71,7 @@ module deploymentContext '../modules/common/CmnServiceDeploymentContext.bicep' =
   name: '03b-context-${standaloneDeploymentSuffix}'
   params: {
     deploymentPrefix: '03b'
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     env: env
     projectNumber: projectNumber
     location: location

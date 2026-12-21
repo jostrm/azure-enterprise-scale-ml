@@ -65,6 +65,8 @@ param enableBingSearch bool = false
 param openAiApiVersion string = '2024-06-01'
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'gold'
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
 
 var standaloneDeploymentSuffix = uniqueString(subscriptionIdDevTestProd, commonRGNamePrefix, aifactorySuffixRG, projectNumber, env, locationSuffix, resourceSuffix)
 
@@ -72,6 +74,7 @@ module deploymentContext '../modules/common/CmnServiceDeploymentContext.bicep' =
   name: '05b-context-${standaloneDeploymentSuffix}'
   params: {
     deploymentPrefix: '05b'
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     env: env
     projectNumber: projectNumber
     location: location

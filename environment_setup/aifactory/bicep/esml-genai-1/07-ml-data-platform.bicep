@@ -40,6 +40,12 @@ param aksManagedOutboundIPs int = 1
 @description('Diagnostic setting level for monitoring and logging')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'gold'
+@description('Logging: true for one run rewrites ESAF\'s diagnostic settings, by the same names, on resources that already exist, for example after enableHubLoggingWorkspace changed. Default false: a setting is created with its resource.')
+param updateDiagnosticSettings bool = false
+@description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
+param logAnalyticsWorkspaceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 // ============== SKUs ==============
 // ============== PARAMETERS ==============
 @description('Environment: dev, test, prod')
@@ -386,8 +392,8 @@ resource existingTargetRG 'Microsoft.Resources/resourceGroups@2025-04-01' existi
 var cmnName_Static = 'cmn'
 var laWorkspaceName_Static = 'la-${cmnName_Static}-${locationSuffix}-${env}-${uniqueInAIFenv_Static}${commonResourceSuffix}'
 resource logAnalyticsWorkspaceOpInsight 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: laWorkspaceName_Static
-  scope: resourceGroup(subscriptionIdDevTestProd, commonResourceGroup)
+  name: laTargetSet ? laTargetParts[8] : laWorkspaceName_Static
+  scope: resourceGroup(laTargetSet ? laTargetParts[2] : subscriptionIdDevTestProd, laTargetSet ? laTargetParts[4] : commonResourceGroup)
 }
 
 // ===== SPECIAL: Managed Identity principal & SP+MI array (copied from 06) =====
@@ -677,7 +683,7 @@ module rbacAmlv2SPsAndADF '../modules/machinelearningRBAC.bicep' = if(!amlExists
 // ============== DIAGNOSTIC SETTINGS ==============
 
 // Azure Machine Learning Diagnostic Settings
-module amlDiagnostics '../modules/diagnostics/azureMachineLearningDiagnostics.bicep' = if (!amlExists && enableAzureMachineLearning) {
+module amlDiagnostics '../modules/diagnostics/azureMachineLearningDiagnostics.bicep' = if ((!amlExists || updateDiagnosticSettings) && enableAzureMachineLearning) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('07-diagAML-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
@@ -691,7 +697,7 @@ module amlDiagnostics '../modules/diagnostics/azureMachineLearningDiagnostics.bi
 }
 
 // Data Factory Diagnostic Settings
-module dataFactoryDiagnostics '../modules/diagnostics/dataFactoryDiagnostics.bicep' = if (!dataFactoryExists && enableDatafactory) {
+module dataFactoryDiagnostics '../modules/diagnostics/dataFactoryDiagnostics.bicep' = if ((!dataFactoryExists || updateDiagnosticSettings) && enableDatafactory) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('07-diagDataFactory-${deploymentProjSpecificUniqueSuffix}', 64)
   params: {
