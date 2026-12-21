@@ -125,9 +125,12 @@ digest = enrollment.digest
 
 
 class PrerequisiteError(ValueError):
-    def __init__(self, code):
+    """code is the stable machine-readable reason; an optional hint is appended to the message for people."""
+
+    def __init__(self, code, hint=None):
         self.code = code
-        super().__init__(code)
+        self.hint = hint
+        super().__init__(code + ": " + hint if hint else code)
 
 
 def require(condition, code):
@@ -656,15 +659,38 @@ def dns_policy_exemptions(builder, config, target, context, owned, *, create=Fal
     return reviews
 
 
+# Graph answers 404 for a user or group it cannot find in the token's tenant. These named codes replace the bare
+# graph-request-failed-404 of the team lookups (2026-12-17: a guest's home address stopped the preflight unexplained).
+TEAM_LOOKUP_NOT_FOUND = ("entra-team-member-not-found", "explicit-entra-team-group-not-found")
+
+
+def _graph_or_not_found(builder, path, code, hint):
+    try:
+        return builder.graph(path)
+    except PrerequisiteError as exc:
+        if exc.code != "graph-request-failed-404":
+            raise
+        raise PrerequisiteError(code, hint) from None
+
+
 def _group(builder, config, target):
     explicit_group = bool(config.get("team_group_id"))
     if explicit_group:
         group_id = _guid(config["team_group_id"])
-        group = builder.graph("groups/" + group_id + "?$select=id,displayName,securityEnabled,mailEnabled,isAssignableToRole,groupTypes")
+        group = _graph_or_not_found(
+            builder, "groups/" + group_id + "?$select=id,displayName,securityEnabled,mailEnabled,isAssignableToRole,groupTypes",
+            "explicit-entra-team-group-not-found",
+            "team_group_id " + group_id + " is not a group in tenant " + target["tenant_id"] + ". Use the group's "
+            "object ID in the factory tenant, or leave team_group_id out to use team_group_name.")
         require(isinstance(group, dict) and group.get("id") == group_id,
                 "explicit-entra-team-group-id-mismatch")
     else:
-        member = builder.graph("users/" + quote(config["team_member_email"], safe="") + "?$select=id")
+        email = config["team_member_email"]
+        member = _graph_or_not_found(
+            builder, "users/" + quote(email, safe="") + "?$select=id", "entra-team-member-not-found",
+            "team_member_email " + str(email) + " is not a user principal name in tenant " + target["tenant_id"]
+            + ". Use the member's UPN in the factory tenant: for a guest that is the #EXT# UPN "
+            "(name_domain#EXT#@tenant.onmicrosoft.com), not the home email that az account show reports as user.name.")
         member_id = _guid(member.get("id"))
         name = config["team_group_name"]
         rows = builder.graph("groups?$filter=" + quote("displayName eq '" + name.replace("'", "''") + "'", safe="")
@@ -2087,7 +2113,7 @@ def execute(plan, *, expected_plan_hash, state_dir, runtime=None,
                                    expected_revision=plan["expected_revision"], context=plan["context"],
                                    runtime=runtime)
             except PrerequisiteError as exc:
-                if exc.code != "graph-request-failed-404" or delay is None:
+                if exc.code not in ("graph-request-failed-404", *TEAM_LOOKUP_NOT_FOUND) or delay is None:
                     raise
                 sleep(delay)
                 continue
