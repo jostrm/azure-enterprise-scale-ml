@@ -24,6 +24,8 @@ steps:
     serviceConnection: ${{ parameters.serviceConnection }}
     scope: common
 
+- template: ../../variables/logging-settings-steps.yaml
+
 # ---------------------------------------------------------------------------
 # PREFLIGHT (early, fail-fast): validate region support, resource-provider
 # registration and policy assignments for the common subscription BEFORE any
@@ -223,6 +225,8 @@ steps:
      --subscription "$(dev_test_prod_sub_id)" \
      --location "$(admin_location)" \
      --template-file "esml-common/main/13-rgLevel.bicep" \
+     --parameters skipDiagACR="$(skipDiagACR)" \
+     --parameters enableVmMonitoring="$(enableVmMonitoring)" \
      --parameters adminPassword="$(date +%s | sha256sum | base64 | head -c 32 ; echo)" \
      --parameters aifactorySuffixRG="$(admin_aifactorySuffixRG)" \
      --parameters commonRGNamePrefix="$(admin_aifactoryPrefixRG)" \
@@ -239,6 +243,11 @@ steps:
      --parameters lakeContainerName="$(lakeContainerName)" \
      --parameters adminUsername="$(adminUsername)" \
      --parameters IPwhiteList="$(project_IP_whitelist)" \
+     --parameters logAnalyticsRetentionDays="$(logAnalyticsRetentionDays)" \
+     --parameters enableHubLoggingWorkspace="$(enableHubLoggingWorkspace)" \
+     --parameters hubLogAnalyticsWorkspaceId="$(hubLogAnalyticsWorkspaceId)" \
+     --parameters enableAIFactoryHub="$(enableAIFactoryHub)" \
+     --parameters devSubscriptionId="$(dev_sub_id)" \
      --parameters centralDnsZoneByPolicyInHub="$(centralDnsZoneByPolicyInHub)" \
      --parameters privDnsSubscription_param="$(privDnsSubscription_param)" \
      --parameters privDnsResourceGroup_param="$(privDnsResourceGroup_param)" \

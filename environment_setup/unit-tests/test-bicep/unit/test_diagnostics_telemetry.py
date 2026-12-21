@@ -178,7 +178,7 @@ class TestDiagnosticsTelemetry(unittest.TestCase):
         )
         self.assertIsNotNone(module)
         self.assertEqual(
-            "logiAppType=='Standard'&&!logicAppsExists&&enableLogicApps",
+            "logiAppType=='Standard'&&(!logicAppsExists||updateDiagnosticSettings)&&enableLogicApps",
             re.sub(r"\s+", "", module.group(1)),
         )
         for binding in (
@@ -191,23 +191,25 @@ class TestDiagnosticsTelemetry(unittest.TestCase):
         self.assertRegex(module.group(2), r"dependsOn:\s*\[\s*logicAppStandard\s*\]")
 
     def test_existing_resource_and_policy_skip_guards_are_preserved(self) -> None:
+        # A rerun leaves a reused resource alone unless updateDiagnosticSettings asks for it (modules/diagnostics).
         guarded_modules = {
             "07-ml-data-platform.bicep": {
-                "amlDiagnostics": "!amlExists&&enableAzureMachineLearning",
-                "dataFactoryDiagnostics": "!dataFactoryExists&&enableDatafactory",
+                "amlDiagnostics": "(!amlExists||updateDiagnosticSettings)&&enableAzureMachineLearning",
+                "dataFactoryDiagnostics": "(!dataFactoryExists||updateDiagnosticSettings)&&enableDatafactory",
             },
             "05-compute-services.bicep": {
-                "functionAppDiagnostics": "!functionAppExists&&enableFunction",
+                "functionAppDiagnostics": "(!functionAppExists||updateDiagnosticSettings)&&enableFunction",
             },
         }
         for name, modules in guarded_modules.items():
             source = (BICEP / "esml-genai-1" / name).read_text(encoding="utf-8")
             for module, expected in modules.items():
                 with self.subTest(module=module):
-                    condition = re.search(rf"module {module} '[^']+' = if \((.*?)\)", source)
+                    condition = re.search(rf"module {module} '[^']+' = if \((.*)\) \{{", source)
                     self.assertIsNotNone(condition)
                     self.assertEqual(expected, re.sub(r"\s+", "", condition.group(1)))
-        self.assertIn("param skipDiagAOAI bool = true", self.cognitive_services)
+        # Azure OpenAI and Document Intelligence send resource logs by default (modules/diagnostics/readme.md).
+        self.assertIn("param skipDiagAOAI bool = false", self.cognitive_services)
         # AI Services sends resource logs by default (Defender for Cloud); the operator switch remains.
         self.assertIn("param skipDiagAIServices bool = false", self.cognitive_services)
 

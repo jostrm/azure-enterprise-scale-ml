@@ -29,14 +29,26 @@ DEFAULTS = {
     # AI Search and AI Services send resource logs by default (Defender for Cloud); the others stay opt-in.
     "skipDiagAISearch": False,
     "skipDiagAIServices": False,
+    # Azure OpenAI, Document Intelligence, registries and APIM too (modules/diagnostics/readme.md).
+    "skipDiagAOAI": False,
+    "skipDiagDocIntelligence": False,
+    "skipDiagACR": False,
+    "skipDiagAPIM": False,
     # Defender for Cloud compute baseline: encryption at host is on by default, Azure Backup is opt-in.
     "enableEncryptionAtHost": True,
     "enableVmBackup": False,
     **{key: True for key in (
-        "skipDiagAOAI", "skipDiagContentSafety", "skipDiagDocIntelligence", "skipDiagSpeech", "skipDiagVision",
+        "skipDiagContentSafety", "skipDiagSpeech", "skipDiagVision",
     )},
     # AI Search accepts only Entra ID unless an operator re-enables keys (Defender for Cloud).
     "aiSearchDisableLocalAuth": True,
+    # Logging (modules/diagnostics/readme.md): 30 days unless an operator keeps logs longer.
+    "logAnalyticsRetentionDays": "30",
+    "enableHubLoggingWorkspace": "false",
+    "hubLogAnalyticsWorkspaceId": "",
+    "updateDiagnosticSettings": "false",
+    "enableVmMonitoring": "true",
+    "enableAksContainerInsights": "false",
 }
 ENV_NAMES = {
     "enablePersonas": "ENABLE_PERSONAS", "aksSkuTier": "AKS_SKU_TIER",
@@ -48,6 +60,13 @@ ENV_NAMES = {
     "skipDiagDocIntelligence": "SKIP_DIAG_DOC_INTELLIGENCE",
     "skipDiagSpeech": "SKIP_DIAG_SPEECH", "skipDiagVision": "SKIP_DIAG_VISION",
     "aiSearchDisableLocalAuth": "AI_SEARCH_DISABLE_LOCAL_AUTH",
+    "logAnalyticsRetentionDays": "LOG_ANALYTICS_RETENTION_DAYS",
+    "enableHubLoggingWorkspace": "ENABLE_HUB_LOGGING_WORKSPACE",
+    "hubLogAnalyticsWorkspaceId": "HUB_LOG_ANALYTICS_WORKSPACE_ID",
+    "updateDiagnosticSettings": "UPDATE_DIAGNOSTIC_SETTINGS",
+    "enableVmMonitoring": "ENABLE_VM_MONITORING",
+    "enableAksContainerInsights": "ENABLE_AKS_CONTAINER_INSIGHTS",
+    "skipDiagACR": "SKIP_DIAG_ACR", "skipDiagAPIM": "SKIP_DIAG_APIM",
 }
 UPLOAD_SCRIPT = GHA / "03a-GH-create-or-update-github-variables.sh"
 # Names 03a reads from .env although .env.template leaves them out on purpose: name -> reason.
@@ -176,6 +195,12 @@ def test_defaults_match_all_three_templates_and_upload_allowlist(key, default):
 
 @pytest.mark.parametrize("key", [key for key in DEFAULTS if key.startswith("skipDiag")])
 def test_diagnostic_flags_reach_bicep_in_both_providers(key):
+    if key == "skipDiagAPIM":
+        # APIM is deployed by the governed gateway runner (apim_gateway_config.load_config), not by a project phase.
+        gateway = (ADO / "esml-infra-common/jobs/job-2-ai-gateway.yaml").read_text(encoding="utf-8")
+        assert gateway.count("SKIP_DIAG_APIM: $(skipDiagAPIM)") == 2
+        assert "SKIP_DIAG_APIM: ${{ vars.SKIP_DIAG_APIM || 'false' }}" in (GHA / "infra-ai-gateway.yml").read_text()
+        return
     ado = (ADO / "esml-infra-project/jobs/job-2-genai-services.yaml").read_text(encoding="utf-8")
     gha = (GHA / "infra-project-phase.yml").read_text(encoding="utf-8")
     assert f'--parameters {key}="$({key})"' in ado

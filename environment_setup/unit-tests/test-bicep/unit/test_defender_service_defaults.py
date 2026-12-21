@@ -38,8 +38,9 @@ def test_common_and_admin_vaults_send_audit_events_to_log_analytics(symbol, vaul
     assert "/diagnostics/keyVaultDiagnostics.bicep'" in header
     assert "if(!deployOnlyAIGatewayNetworking)" in header.replace(" ", "")
     assert re.search(rf"^\s+keyVaultName: {vault}$", body, re.M)
-    assert re.search(r"^\s+logAnalyticsWorkspaceId: logAnalyticsWorkspaceOpInsight!?\.outputs\.logAnalyticsWkspId$",
-                     body, re.M)
+    # Hub logging moves them to the resolved workspace (modules/common/logging.bicep); off, the common workspace.
+    assert re.search(r"^\s+logAnalyticsWorkspaceId: enableHubLoggingWorkspace \? logAnalyticsTarget\.outputs\.target\.id : "
+                     r"logAnalyticsWorkspaceOpInsight!?\.outputs\.logAnalyticsWkspId$", body, re.M)
     assert re.search(rf"^\s+{after}$", body, re.M)
 
 

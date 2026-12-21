@@ -4,18 +4,21 @@ variables:
   persona_access_manifest: "" # Repository-relative reviewed manifest for this environment/project.
   persona_preflight_ready: "false"
   aksSkuTier: "Standard"
+  enableAksContainerInsights: "false" # <optional>Container Insights on a new AKS cluster<default>false <otherwise> true, adds the monitoring add-on and a ContainerLogV2 data collection rule to the Log Analytics workspace (ingestion cost).
   enableProjectVM: false
   updateRbac: false
-  # Match Bicep defaults: AI Search and AI Services send resource logs to Log Analytics by default
-  # (Defender for Cloud); the other services remain opt-in.
+  # Match Bicep defaults: AI Search, AI Services, Azure OpenAI, Document Intelligence, container registries and
+  # APIM send resource logs to Log Analytics by default; Content Safety, Speech and Vision remain opt-in.
   skipDiagAISearch: false
   skipDiagAIServices: false
   aiSearchDisableLocalAuth: true # Entra ID only on AI Search (no API keys). false re-enables keys for a key-based client.
-  skipDiagAOAI: true
+  skipDiagAOAI: false
   skipDiagContentSafety: true
-  skipDiagDocIntelligence: true
+  skipDiagDocIntelligence: false
   skipDiagSpeech: true
   skipDiagVision: true
+  skipDiagACR: false # Skip the diagnostic setting of the shared and project container registries. false sends login and repository events to Log Analytics.
+  skipDiagAPIM: false # Skip the AI gateway APIM diagnostic setting, which the reviewed gateway runner adds when the gateway JSON has logAnalyticsWorkspaceId.
   aifactory-dash-01: "" # <optional>Existing Azure Portal AI Factory dashboard URL; never deploys a dashboard.<default>""
   scaling-mode: "shared-subscriptions" # <optional>Wizard network preset: own-subscriptions or shared-subscriptions. Does not provision subscriptions or resize existing networks.<default>shared-subscriptions
   # ============================================================f================  
@@ -80,7 +83,7 @@ variables:
   adminUsername: "esmladmin" # <optional>VM admin username<default>esmladmin<keep-as-is>
   # Standalone AI Factory, or centralized private DNS zones by Azure Policy in Hub.
   centralDnsZoneByPolicyInHub: "false" # <optional>Centralized DNS via Hub policy<default>false<keep-as-is> <otherwise> true, uses central private DNS zones in HUB resource group managed by Azure Policy.
-  enableAIFactoryHub: "false" # <optional>Own AI Factory Hub intent<default>false Both flags false: standalone; central DNS true: external Hub takes precedence. Configuration only, no deployment.
+  enableAIFactoryHub: "false" # <optional>Own AI Factory Hub intent<default>false Both flags false: standalone; central DNS true: external Hub takes precedence. No deployment of its own; with enableHubLoggingWorkspace, logs go to the Dev common workspace.
   privDnsSubscription_param: "<todo>_SubscriptionID" # <optional>Hub DNS subscription ID<default><todo>_SubscriptionID<mandatory> if centralDnsZoneByPolicyInHub:'true' <ensure> Hub connectivity subscription ID where central private DNS zones are deployed.
   privDnsResourceGroup_param: "<todo>_ResourceGroup_name" # <optional>Hub DNS resource group<default><todo>_ResourceGroup_name<mandatory> if centralDnsZoneByPolicyInHub:'true' <ensure> Hub connectivity resource group where central private DNS zones are deployed.
   own_hub_vnet_id: "" # <optional>Own access hub: ARM id of the factory own-hub VNet<default>(empty)<keep-as-is> Set by the config wizard only for an added (non-bootstrap) scale set of a factory with its own access hub; peers this scale set with the hub.
@@ -137,6 +140,7 @@ variables:
   enableAdminVM: "false" # <optional>Enable Admin VM in common RG<default>false<keep-as-is>
   adminVMSize: "Standard_D2s_v5" # <optional>Admin VM size<default>Standard_D2s_v5<keep-as-is> Override when the regional SKU is unavailable.
   enableEncryptionAtHost: "true" # <optional>Defender for Cloud encryption at host on new VMs and AKS node pools<default>true<keep-as-is> Needs the subscription feature Microsoft.Compute/EncryptionAtHost (the bootstrap registers it). Existing VMs are never changed; false opts out.
+  enableVmMonitoring: "true" # <optional>Azure Monitor Agent on the admin and project VMs<default>true <otherwise> false. Performance counters and System/Application events go to the Log Analytics workspace of the environment.
   enableVmBackup: "false" # <optional>Azure Backup for the admin and project VMs<default>false <otherwise> true, creates or reuses a Recovery Services vault with a daily Enhanced policy and protects the VM.
   useSelfHostedBuildAgent: "false" # <optional>Use a self-hosted build agent/runner<default>false<keep-as-is> ADO uses adminVMBuildAgentPool/adminVMBuildAgentName; GHA uses selfHostedRunnerLabel.
   selfHostedRunnerLabel: "aifactory-admin-vm" # <optional>GitHub self-hosted runner label<default>aifactory-admin-vm<keep-as-is>
@@ -146,6 +150,10 @@ variables:
   # MANDATORY(CHANGE RARELY):Diagnostics - on all resources.
   # ============================================================================
   diagnosticSettingLevel: "gold" # <optional>Diagnostics level<default>gold<keep-as-is> <otherwise> silver or bronze for less verbose (lower cost) logging.
+  logAnalyticsRetentionDays: "30" # <optional>Log Analytics retention in days<default>30<keep-as-is> Default 30. Up to 365 for one year (Azure allows 7-730). Days past the free period are billed per GB.
+  enableHubLoggingWorkspace: "false" # <optional>One Log Analytics workspace for every environment<default>false<keep-as-is> <otherwise> true: external hub (centralDnsZoneByPolicyInHub) sends Dev, Stage and Prod to la-esaf-hub-<locationSuffix> in the hub DNS subscription and resource group; own hub (enableAIFactoryHub) to the Dev common workspace; no hub: warning, no change. See bicep/modules/diagnostics/readme.md.
+  updateDiagnosticSettings: "false" # <optional>Rewrite diagnostic settings on existing resources<default>false<keep-as-is> <otherwise> true for one run rewrites ESAF's diagnostic settings, by the same names, on resources that already exist, for example after the logging workspace changed. Set it back to false afterwards.
+  hubLogAnalyticsWorkspaceId: "" # <optional>Bring your own Log Analytics workspace<default>""<keep-as-is> <otherwise> full resource ID of an existing workspace, used when enableHubLoggingWorkspace is true. ESAF never changes it; grant the pipeline service principals Log Analytics Contributor on it.
   # ============================================================================
   # MANDATORY(CHANGE RARELY): AI Factory scale set.
   # WHAT: 

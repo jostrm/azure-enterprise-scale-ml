@@ -82,6 +82,7 @@ steps:
     GATEWAY_DEPLOYMENT_TARGET: ${{ parameters.deploymentTarget }}
     GATEWAY_ACTION: ${{ parameters.action }}
     GATEWAY_CONFIG_FILE: $(apimGatewayConfigFile)
+    SKIP_DIAG_APIM: $(skipDiagAPIM)
     AZURE_TENANT_ID: $(tenantId)
     AZURE_SUBSCRIPTION_ID: $(dev_test_prod_sub_id)
     AZURE_LOCATION: $(admin_location)
@@ -137,6 +138,7 @@ steps:
     GATEWAY_DEPLOYMENT_TARGET: ${{ parameters.deploymentTarget }}
     GATEWAY_ACTION: ${{ parameters.action }}
     GATEWAY_CONFIG_FILE: $(apimGatewayConfigFile)
+    SKIP_DIAG_APIM: $(skipDiagAPIM)
     GATEWAY_APPROVED_PLAN: ${{ parameters.approvedPlan }}
     GATEWAY_APPROVED_PREVIEW: ${{ parameters.approvedPreview }}
     GATEWAY_APPROVE_INITIAL_PUBLIC_BOOTSTRAP: ${{ parameters.approveInitialPublicBootstrap }}

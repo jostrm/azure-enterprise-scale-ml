@@ -8,6 +8,8 @@ param subnetNamePend string
 param subnetAcaDedicatedName string
 param logAnalyticsWorkspaceName string
 param logAnalyticsWorkspaceRG string
+@description('Full resource ID of the Log Analytics workspace (modules/common/logging.bicep). Wins over the name and resource group when set.')
+param logAnalyticsWorkspaceResourceId string = ''
 param enablePublicGenAIAccess bool = false
 param enablePublicAccessWithPerimeter bool = false
 param containerRegistryAdminUserEnabled bool = false
@@ -31,6 +33,7 @@ module containerAppsEnvironment 'containerappsEnv.bicep' = {
     tags: tags
     logAnalyticsWorkspaceName: logAnalyticsWorkspaceName
     logAnalyticsWorkspaceRG: logAnalyticsWorkspaceRG
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceResourceId
     applicationInsightsName: applicationInsightsName
     enablePublicGenAIAccess: enablePublicGenAIAccess
     enablePublicAccessWithPerimeter: enablePublicAccessWithPerimeter

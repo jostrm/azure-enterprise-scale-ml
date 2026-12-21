@@ -6,7 +6,8 @@ v1.26 is v1.25 made small. It has the same features as `main` on 14 November 202
 with what nothing uses removed, with fixed waits in the pipelines replaced by checks of the real
 condition, and with deployment steps that try again after a transient Azure error. It adds one thing:
 Terraform templates for the factory foundation (see [Terraform](#terraform-the-factory-foundation)).
-No deployed Bicep template, no variable and no API version was changed.
+No deployed Bicep template, no variable and no API version was changed. Later backports that do change
+them are listed under [Backported after the release](#backported-after-the-release).
 
 ESML v1, the first-generation SDK with its notebook templates, is not part of this branch. It lives on
 `main` and on `release/v1.24`. ESML v2 and the ML Model Factory are here.
@@ -436,6 +437,30 @@ compact-repo apply   . --plan <dir>/plan.json --target release/v1.26 --update --
 ```
 
 To restore a file: `git checkout origin/main -- <path>`.
+
+## Backported after the release
+
+### Logging: retention, hub workspace and full diagnostic coverage (21 December 2026)
+
+Backported from `main` (merge `ec6ba038`). The operator guide is
+[`modules/diagnostics/readme.md`](environment_setup/aifactory/bicep/modules/diagnostics/readme.md).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `logAnalyticsRetentionDays` | `30` | Retention, 7 to 730 days, of every Log Analytics workspace ESAF creates or manages |
+| `enableHubLoggingWorkspace` | `false` | Send the logs of Dev, Stage and Prod to one workspace in the hub instead of one per environment |
+| `hubLogAnalyticsWorkspaceId` | empty | An existing workspace to use as the hub workspace; ESAF never changes it |
+| `updateDiagnosticSettings` | `false` | For one run, rewrite ESAF's diagnostic settings on resources that already exist |
+| `enableVmMonitoring` | `true` | Azure Monitor Agent and a data collection rule on the project VM |
+| `enableAksContainerInsights` | `false` | Container Insights on AKS clusters ESAF creates |
+| `skipDiagACR`, `skipDiagAPIM` | `false` | Diagnostic settings for the container registries and the governed APIM gateway |
+| `skipDiagAOAI`, `skipDiagDocIntelligence` | now `false` | Azure OpenAI and Document Intelligence get diagnostic settings by default |
+
+Retention stays at 30 days unless you set it. The new defaults do change existing resources on the next
+run: the VM gets the Azure Monitor Agent, and the registries, Azure OpenAI and Document Intelligence get
+diagnostic settings. Set the flags
+explicitly to keep a run free of changes. Not run against Azure; checked with Bicep builds and the unit
+tests. `09-ai-foundry-2025-v4.bicep` is unchanged, as on `main`.
 
 ## Appendix: 46 Bicep files outside the reach of the 25 main entry points
 

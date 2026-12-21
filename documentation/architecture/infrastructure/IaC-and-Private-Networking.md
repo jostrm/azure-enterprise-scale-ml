@@ -401,7 +401,12 @@ Defender scan of a deployed factory):
   `skipDiagAISearch`/`skipDiagAIServices` default false in Bicep and the three variable templates.
   Foundry accounts already had diagnostics. A tenant whose Azure Policy deployIfNotExists already sends
   the same categories to the same workspace gets a 409 on a second setting; set the skip flag there.
-  Databricks workspaces (`07`, AVM `diagnosticSettings`) send allLogs.
+  Databricks workspaces (`07`, AVM `diagnosticSettings`) send allLogs. Since the logging change below,
+  `skipDiagAOAI` and `skipDiagDocIntelligence` also default false (existing Azure OpenAI accounts and
+  Document Intelligence log by default), and the shared registry (`skipDiagACR`), Logic Apps Consumption, the
+  admin and project VMs (Azure Monitor Agent, `enableVmMonitoring` true) and, when its gateway configuration
+  names a workspace, the AI gateway APIM (`skipDiagAPIM`) send logs too. Content Safety, Speech and Vision
+  stay opt-in; AKS Container Insights is opt-in (`enableAksContainerInsights` false).
 - AI Search key access: `aiSearch.bicep` sets `disableLocalAuth: true` and drops `authOptions` (ARM
   rejects them together) unless `aiSearchDisableLocalAuth` (`AI_SEARCH_DISABLE_LOCAL_AUTH`) is false. No
   consumer in the repository uses a Search key: the agent knowledge index, Foundry, hub and project
@@ -431,6 +436,24 @@ Defender scan of a deployed factory):
   member, so the Defender check, which reads `credentials`, cannot see it; a static header would be
   weaker. The APIM identity gets Cognitive Services OpenAI User only when `assignOpenAIUserRole`
   (default false) is set; the MCP backend sends a token only when `mcpEntraAppId` is set.
+
+Logging workspace and retention (source on branch `claude/wizardly-carson-f2ha2z`, 2026-12-14; offline evidence
+only, not a deployed factory): `logAnalyticsRetentionDays` (default 30, 7-730; the previous hard-coded value was
+also 30) sets the retention of every workspace ESAF creates. `enableHubLoggingWorkspace` (default false) sends
+the logs of Dev, Stage and Prod to one workspace, decided by one function, `resolveLogAnalyticsTarget` in
+`modules/common/logging.bicep`: external hub, `hubLogAnalyticsWorkspaceId` (never changed by ESAF) or
+`la-esaf-hub-<loc>` in `privDnsSubscription_param`/`privDnsResourceGroup_param`, created by `13-rgLevel.bicep`
+through `modules/monitoring/logAnalyticsTarget.bicep`; own hub, the Dev common workspace; standalone, the
+workspace of each environment plus a warning. Hub workspaces use resource-context access, and only the ESAF
+hub workspace joins AMPLS. `01-foundation.bicep` outputs the target; the project pipeline step
+`61-foundation-logging-preflight` checks it exists and hands `logAnalyticsWorkspaceId` to phases 02-11, where
+empty keeps the common workspace exactly as before. `updateDiagnosticSettings` (default false) re-applies the
+standalone diagnostic modules of existing resources for one run; it does not reach settings built into a
+resource's create module (AI Search, PostgreSQL, Container Apps, AKS, new Azure OpenAI, Logic Apps
+Consumption). The 13-rgLevel template stays classic ARM (`test_classic_templates_stay_classic_arm`), so it calls
+the resolver through the wrapper module instead of importing it. Operator guide:
+`environment_setup/aifactory/bicep/modules/diagnostics/readme.md`; contract tests:
+`test_logging_hub_workspace.py`.
 
 ## Intended constraints
 

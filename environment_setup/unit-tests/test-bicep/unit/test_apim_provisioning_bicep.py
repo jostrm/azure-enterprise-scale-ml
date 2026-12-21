@@ -300,8 +300,12 @@ def test_configuration_entrypoint_remains_existing_only_with_read_free_actual_id
         "apimApiId", "apimApiPath", "backendPoolResourceId", "policyFeatures", "mcpGatewayUrls",
         "requiredRoleDefinitionId", "apimResourceId",
     }
-    configuration, mcp_servers, assignments = template["resources"]
+    configuration, diagnostics, mcp_servers, assignments = template["resources"]
     assert "apim-aoai-pool-" in configuration["name"]
+    # Resource logs only when the gateway configuration names a workspace (modules/diagnostics/readme.md).
+    assert "apim-diag-" in diagnostics["name"]
+    assert diagnostics["condition"] == "[not(empty(parameters('logAnalyticsWorkspaceId')))]"
+    assert template["parameters"]["logAnalyticsWorkspaceId"]["defaultValue"] == ""
     assert mcp_servers["copy"]["count"] == "[length(parameters('mcpServers'))]"
     assert "parameters('assignOpenAIUserRole')" in assignments["condition"]
     children = configuration["properties"]["template"]["resources"]

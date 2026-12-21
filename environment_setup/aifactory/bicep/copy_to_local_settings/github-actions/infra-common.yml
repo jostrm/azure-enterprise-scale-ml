@@ -122,6 +122,8 @@ jobs:
       adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
       enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
       enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
+      enableVmMonitoring: "${{ vars.ENABLE_VM_MONITORING || 'true' }}"
+      skipDiagACR: "${{ vars.SKIP_DIAG_ACR || 'false' }}"
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
@@ -141,6 +143,12 @@ jobs:
       enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
       admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
+      # Logging (bicep/modules/diagnostics/readme.md)
+      logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
+      enableHubLoggingWorkspace: "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}"
+      hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
+      enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
+      dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -313,6 +321,10 @@ jobs:
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
 
+      - name: Logging settings
+        shell: bash
+        run: python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py" --format github
+
       - name: Initialize derived variables
         shell: pwsh
         run: |
@@ -442,6 +454,8 @@ jobs:
             --subscription "${{ env.dev_test_prod_sub_id }}" \
             --location "${{ env.admin_location }}" \
             --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
+            --parameters skipDiagACR="${{ env.skipDiagACR }}" \
+            --parameters enableVmMonitoring="${{ env.enableVmMonitoring }}" \
             --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
             --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
             --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
@@ -458,6 +472,11 @@ jobs:
             --parameters lakeContainerName="${{ env.lakeContainerName }}" \
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
+            --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
+            --parameters enableHubLoggingWorkspace="${{ env.enableHubLoggingWorkspace }}" \
+            --parameters hubLogAnalyticsWorkspaceId="${{ env.hubLogAnalyticsWorkspaceId }}" \
+            --parameters enableAIFactoryHub="${{ env.enableAIFactoryHub }}" \
+            --parameters devSubscriptionId="${{ env.dev_sub_id }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
@@ -613,6 +632,8 @@ jobs:
       adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
       enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
       enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
+      enableVmMonitoring: "${{ vars.ENABLE_VM_MONITORING || 'true' }}"
+      skipDiagACR: "${{ vars.SKIP_DIAG_ACR || 'false' }}"
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
@@ -632,6 +653,12 @@ jobs:
       enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
       admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
+      # Logging (bicep/modules/diagnostics/readme.md)
+      logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
+      enableHubLoggingWorkspace: "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}"
+      hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
+      enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
+      dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -804,6 +831,10 @@ jobs:
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
 
+      - name: Logging settings
+        shell: bash
+        run: python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py" --format github
+
       - name: Initialize derived variables
         shell: pwsh
         run: |
@@ -930,6 +961,8 @@ jobs:
             --subscription "${{ env.dev_test_prod_sub_id }}" \
             --location "${{ env.admin_location }}" \
             --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
+            --parameters skipDiagACR="${{ env.skipDiagACR }}" \
+            --parameters enableVmMonitoring="${{ env.enableVmMonitoring }}" \
             --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
             --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
             --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
@@ -946,6 +979,11 @@ jobs:
             --parameters lakeContainerName="${{ env.lakeContainerName }}" \
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
+            --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
+            --parameters enableHubLoggingWorkspace="${{ env.enableHubLoggingWorkspace }}" \
+            --parameters hubLogAnalyticsWorkspaceId="${{ env.hubLogAnalyticsWorkspaceId }}" \
+            --parameters enableAIFactoryHub="${{ env.enableAIFactoryHub }}" \
+            --parameters devSubscriptionId="${{ env.dev_sub_id }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \
@@ -1103,6 +1141,8 @@ jobs:
       adminVMSize: "${{ vars.ADMIN_VM_SIZE || 'Standard_D2s_v5' }}"
       enableEncryptionAtHost: "${{ vars.ENABLE_ENCRYPTION_AT_HOST || 'true' }}"
       enableVmBackup: "${{ vars.ENABLE_VM_BACKUP || 'false' }}"
+      enableVmMonitoring: "${{ vars.ENABLE_VM_MONITORING || 'true' }}"
+      skipDiagACR: "${{ vars.SKIP_DIAG_ACR || 'false' }}"
       centralDnsZoneByPolicyInHub: "${{ vars.CENTRAL_DNS_ZONE_BY_POLICY_IN_HUB }}"
       privDnsSubscription_param: "${{ vars.PRIV_DNS_SUBSCRIPTION_PARAM }}"
       privDnsResourceGroup_param: "${{ vars.PRIV_DNS_RESOURCE_GROUP_PARAM }}"
@@ -1122,6 +1162,12 @@ jobs:
       enablePublicAccessWithPerimeter: "${{ vars.ENABLE_PUBLIC_ACCESS_WITH_PERIMETER }}"
       admin_hybridBenefit: "${{ vars.ADMIN_HYBRID_BENEFIT }}"
       commonLakeNamePrefixMax8chars: "${{ vars.COMMON_LAKE_NAME_PREFIX_MAX8CHARS }}"
+      # Logging (bicep/modules/diagnostics/readme.md)
+      logAnalyticsRetentionDays: "${{ vars.LOG_ANALYTICS_RETENTION_DAYS || '30' }}"
+      enableHubLoggingWorkspace: "${{ vars.ENABLE_HUB_LOGGING_WORKSPACE || 'false' }}"
+      hubLogAnalyticsWorkspaceId: "${{ vars.HUB_LOG_ANALYTICS_WORKSPACE_ID || '' }}"
+      enableAIFactoryHub: "${{ vars.ENABLE_AI_FACTORY_HUB || 'false' }}"
+      dev_sub_id: "${{ vars.DEV_SUBSCRIPTION_ID || '' }}"
       lakeContainerName: "${{ vars.LAKE_CONTAINER_NAME }}"
       adminUsername: "${{ vars.ADMIN_USERNAME }}"
     steps:
@@ -1294,6 +1340,10 @@ jobs:
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
 
+      - name: Logging settings
+        shell: bash
+        run: python3 "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/logging-settings.py" --format github
+
       - name: Initialize derived variables
         shell: pwsh
         run: |
@@ -1420,6 +1470,8 @@ jobs:
             --subscription "${{ env.dev_test_prod_sub_id }}" \
             --location "${{ env.admin_location }}" \
             --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-common/main/13-rgLevel.bicep" \
+            --parameters skipDiagACR="${{ env.skipDiagACR }}" \
+            --parameters enableVmMonitoring="${{ env.enableVmMonitoring }}" \
             --parameters adminPassword="$( date +%s | sha256sum | base64 | head -c 32 ; echo )" \
             --parameters aifactorySuffixRG="${{ env.admin_aifactorySuffixRG }}" \
             --parameters commonRGNamePrefix="${{ env.admin_aifactoryPrefixRG }}" \
@@ -1436,6 +1488,11 @@ jobs:
             --parameters lakeContainerName="${{ env.lakeContainerName }}" \
             --parameters adminUsername="${{ env.adminUsername }}" \
             --parameters IPwhiteList="${{ env.technical_admins_bastion_IP_whitelist }}" \
+            --parameters logAnalyticsRetentionDays="${{ env.logAnalyticsRetentionDays }}" \
+            --parameters enableHubLoggingWorkspace="${{ env.enableHubLoggingWorkspace }}" \
+            --parameters hubLogAnalyticsWorkspaceId="${{ env.hubLogAnalyticsWorkspaceId }}" \
+            --parameters enableAIFactoryHub="${{ env.enableAIFactoryHub }}" \
+            --parameters devSubscriptionId="${{ env.dev_sub_id }}" \
             --parameters centralDnsZoneByPolicyInHub="${{ env.centralDnsZoneByPolicyInHub }}" \
             --parameters access_hub_mode="${{ env.access_hub_mode }}" \
             --parameters setup_hub_access="${{ env.setup_hub_access || 'false' }}" \

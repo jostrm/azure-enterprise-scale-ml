@@ -43,6 +43,10 @@ param ipRules array = []
 param aiServicesName string
 param logWorkspaceName string
 param logWorkspaceResoureGroupName string
+@description('Full resource ID of the Log Analytics workspace (modules/common/logging.bicep). Wins over the name and resource group when set.')
+param logAnalyticsWorkspaceResourceId string = ''
+var laTargetSet = startsWith(logAnalyticsWorkspaceResourceId, '/subscriptions/')
+var laTargetParts = split('${logAnalyticsWorkspaceResourceId}/////////', '/')
 param locationSuffix string
 param resourceSuffix string
 param applicationInsightsName string
@@ -82,8 +86,8 @@ resource aiServices 'Microsoft.CognitiveServices/accounts@2024-10-01' existing =
   name: aiServicesName
 }
 resource logWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
-  name: logWorkspaceName
-  scope:resourceGroup(logWorkspaceResoureGroupName)
+  name: laTargetSet ? laTargetParts[8] : logWorkspaceName
+  scope:resourceGroup(laTargetSet ? laTargetParts[2] : subscription().subscriptionId, laTargetSet ? laTargetParts[4] : logWorkspaceResoureGroupName)
 }
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: keyVaultName

@@ -88,6 +88,9 @@ param semanticCacheConnectionString string = ''
 @description('Existing MCP servers to expose through this APIM. Each object requires mcpServerName, displayName and mcpServerBaseUrl; the other apim-mcp-server.bicep parameters are optional.')
 param mcpServers array = []
 
+@description('Log Analytics workspace for the APIM resource logs and metrics (Dedicated tables). Empty: no diagnostic setting. Set by the gateway configuration (logAnalyticsWorkspaceId) unless skipDiagAPIM is true.')
+param logAnalyticsWorkspaceId string = ''
+
 module apimConfiguration 'apim-configuration.bicep' = {
   name: 'apim-aoai-pool-${uniqueString(apimSubscriptionId, apimResourceGroupName, apimServiceName)}'
   scope: resourceGroup(apimSubscriptionId, apimResourceGroupName)
@@ -113,6 +116,15 @@ module apimConfiguration 'apim-configuration.bicep' = {
     semanticCacheDurationSeconds: semanticCacheDurationSeconds
     embeddingsBackendUrl: embeddingsBackendUrl
     semanticCacheConnectionString: semanticCacheConnectionString
+  }
+}
+
+module apimDiagnostics 'apim-diagnostics.bicep' = if (!empty(logAnalyticsWorkspaceId)) {
+  name: 'apim-diag-${uniqueString(apimSubscriptionId, apimResourceGroupName, apimServiceName)}'
+  scope: resourceGroup(apimSubscriptionId, apimResourceGroupName)
+  params: {
+    apimServiceName: apimServiceName
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
   }
 }
 

@@ -1,6 +1,10 @@
 targetScope = 'subscription'
 
 param context object
+
+// Log Analytics workspace (modules/common/logging.bicep): the ID resolved by 01-foundation when the phase got one,
+// else the common workspace of this environment, as before.
+var laTargetId = startsWith(context.names.logAnalyticsWorkspaceId, '/subscriptions/') ? context.names.logAnalyticsWorkspaceId : resourceId(context.subscriptionId, context.commonResourceGroup, 'Microsoft.OperationalInsights/workspaces', context.names.laWorkspaceName)
 param deploymentSuffix string
 param aiSearchName string
 param location string
@@ -111,7 +115,7 @@ module diagnostics '../diagnostics/aiSearchDiagnostics.bicep' = if (!skipDiagAIS
   scope: resourceGroup(context.subscriptionId, context.targetResourceGroup)
   params: {
     searchServiceName: aiSearchName
-    logAnalyticsWorkspaceId: resourceId(context.subscriptionId, context.commonResourceGroup, 'Microsoft.OperationalInsights/workspaces', context.names.laWorkspaceName)
+    logAnalyticsWorkspaceId: laTargetId
     diagnosticSettingLevel: diagnosticSettingLevel
   }
   dependsOn: [
