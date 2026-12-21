@@ -462,6 +462,20 @@ diagnostic settings. Set the flags
 explicitly to keep a run free of changes. Not run against Azure; checked with Bicep builds and the unit
 tests. `09-ai-foundry-2025-v4.bicep` is unchanged, as on `main`.
 
+### Logging gaps: AKS load balancer, existing AKS clusters, classic APIM step, Kong (21 December 2026)
+
+Backported from `main` (`741654a6`, `10fc892f`) and the Log Analytics part of `4963401d`.
+
+| Resource | Setting (default) | What it does |
+|---|---|---|
+| AKS load balancer | `enableLoadBalancerDiagnostics` (Bicep, `true`) | Health events and metrics of the `kubernetes` Standard Load Balancer in the node resource group, for outbound type `loadBalancer`; new clusters, or an existing one with `updateDiagnosticSettings` |
+| AKS, existing cluster | `updateDiagnosticSettings` | Control-plane and load balancer settings without deploying the cluster again |
+| API Management, classic step | `skipDiagAPIM` (`false`) | The classic AI gateway step adds `aifactory-apim-diagnostics` with the workspace the common pipeline resolved; it warns and skips when the common deployment has not run yet |
+| Container Instances (Kong) | `kongGatewayLogAnalyticsEnabled` (`false`), `kongGatewayLogAnalyticsWorkspaceId`, secret `kongGatewayLogAnalyticsWorkspaceKey` | Opt in: Kong's container stdout (access and error logs) to an existing workspace. ACI needs the workspace's shared key, kept only as a secret. |
+
+The next AI gateway run adds the APIM diagnostic setting to an existing APIM unless `skipDiagAPIM` is `true`.
+Kong's log levels and the finops plugin of `main` are not part of this backport.
+
 ## Appendix: 46 Bicep files outside the reach of the 25 main entry points
 
 The 25 entry points are the ones the Bicep compile matrix builds: `esml-common/main`, `esml-genai-1`

@@ -686,6 +686,46 @@ def test_aks_container_insights_is_optional_and_uses_managed_identity_and_contai
         assert "enableContainerInsights: enableAksContainerInsights\n" in body, symbol
 
 
+LOAD_BALANCER_DIAGNOSTICS = BICEP / "modules/diagnostics/loadBalancerDiagnostics.bicep"
+AKS_DIAGNOSTICS = BICEP / "modules/diagnostics/aksDiagnostics.bicep"
+
+
+def test_aks_managed_load_balancer_sends_health_events_and_metrics():
+    rule = text(LOAD_BALANCER_DIAGNOSTICS)
+    assert "resource loadBalancer 'Microsoft.Network/loadBalancers@" in rule and "existing = {" in rule
+    # A Standard Load Balancer has exactly these two categories (Basic has none).
+    assert "category: 'LoadBalancerHealthEvent'" in rule and "category: 'AllMetrics'" in rule
+    assert "logAnalyticsDestinationType: 'Dedicated'" in rule and "scope: loadBalancer\n" in rule
+    source = text(AKS)
+    assert "param enableLoadBalancerDiagnostics bool = true\n" in source
+    # AKS creates the 'kubernetes' Standard Load Balancer in the node resource group for outbound type loadBalancer.
+    assert ("var loadBalancerLogs = sendToLogAnalytics && enableLoadBalancerDiagnostics && "
+            "outboundType == 'loadBalancer' && toLower(loadBalancerSku) == 'standard'\n") in source
+    assert condition(source, "loadBalancerDiagnostics") == "(!aksExists&&loadBalancerLogs)"
+    header, body = module_body(source, "loadBalancerDiagnostics")
+    assert "'diagnostics/loadBalancerDiagnostics.bicep'" in header
+    assert "scope: resourceGroup(nodeResourceGroup)\n" in body and "loadBalancerName: 'kubernetes'\n" in body
+    assert "aksCluster\n" in body.split("dependsOn", 1)[1]
+
+
+def test_an_existing_aks_cluster_gets_its_settings_with_update_diagnostic_settings():
+    wrapper = text(AKS_DIAGNOSTICS)
+    assert "resource aksCluster 'Microsoft.ContainerService/managedClusters@" in wrapper and "existing = {" in wrapper
+    # The same setting name as aksCluster.bicep, so a rerun updates it instead of adding a second one.
+    assert "name: 'aks-control-plane-to-log-analytics'" in wrapper and "scope: aksCluster\n" in wrapper
+    assert "'kube-audit-admin'" in wrapper and "'kube-apiserver'" not in wrapper
+    assert condition(wrapper, "loadBalancerDiagnostics") == "(loadBalancerLogs)"
+    assert "managedClusters@2025-05-01' = " not in wrapper  # the cluster itself is never deployed here
+    compute = text(GENAI / "05-compute-services.bicep")
+    assert condition(compute, "aksDiagnosticsExisting") == (
+        "(aksExists&&updateDiagnosticSettings&&!empty(aksSubnetIdResolved)&&enableAKS)")
+    header, body = module_body(compute, "aksDiagnosticsExisting")
+    assert "'../modules/diagnostics/aksDiagnostics.bicep'" in header
+    for line in ("name: aksClusterName", "nodeResourceGroup: aksNodeResourceGroupName", "outboundType: aksOutboundType",
+                 "loadBalancerSku: aksLoadBalancerSku", "logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id"):
+        assert line + "\n" in body, line
+
+
 def test_logic_apps_consumption_sends_logs_and_metrics_to_the_workspace():
     _, body = module_body(text(GENAI / "11-integration.bicep"), "logicAppConsumption")
     settings = body[body.index("diagnosticSettings: ["):]
