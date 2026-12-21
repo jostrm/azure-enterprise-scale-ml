@@ -93,6 +93,20 @@ param logAnalyticsWorkspaceResourceId string = ''
 @description('Container Insights: the monitoring add-on with managed identity authentication and a data collection rule (ContainerLogV2, Kube events and inventory) to logAnalyticsWorkspaceResourceId. Off by default: it adds ingestion cost. Applies to new clusters only.')
 param enableContainerInsights bool = false
 
+@description('Control-plane log categories sent to Log Analytics. kube-apiserver and kube-audit are left out on purpose (volume and cost); kube-audit-admin keeps every write.')
+param diagnosticLogCategories array = [
+  'kube-audit-admin'
+  'kube-controller-manager'
+  'kube-scheduler'
+  'cluster-autoscaler'
+  'guard'
+]
+
+@description('Health events and metrics of the kubernetes load balancer that AKS creates in the node resource group (outbound type loadBalancer, Standard SKU).')
+param enableLoadBalancerDiagnostics bool = true
+
+var sendToLogAnalytics = !empty(logAnalyticsWorkspaceResourceId)
+var loadBalancerLogs = sendToLogAnalytics && enableLoadBalancerDiagnostics && outboundType == 'loadBalancer' && toLower(loadBalancerSku) == 'standard'
 var containerInsights = enableContainerInsights && !empty(logAnalyticsWorkspaceResourceId)
 var workspaceParts = split('${logAnalyticsWorkspaceResourceId}/////////', '/')
 
@@ -146,6 +160,32 @@ resource aksCluster 'Microsoft.ContainerService/managedClusters@2025-05-01' = if
     }
   }
   
+}
+
+resource aksDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!aksExists && sendToLogAnalytics) {
+  name: 'aks-control-plane-to-log-analytics'
+  scope: aksCluster
+  properties: {
+    workspaceId: logAnalyticsWorkspaceResourceId
+    logAnalyticsDestinationType: 'Dedicated'
+    logs: map(diagnosticLogCategories, category => {
+      category: category
+      enabled: true
+    })
+  }
+}
+
+// The managed load balancer exists once the cluster does; it lives in the node resource group.
+module loadBalancerDiagnostics 'diagnostics/loadBalancerDiagnostics.bicep' = if (!aksExists && loadBalancerLogs) {
+  name: take('aksLbDiag-${name}', 64)
+  scope: resourceGroup(nodeResourceGroup)
+  params: {
+    loadBalancerName: 'kubernetes'
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceResourceId
+  }
+  dependsOn: [
+    aksCluster
+  ]
 }
 
 // Container Insights: the data collection rule must be in the region of the workspace, which is read here.

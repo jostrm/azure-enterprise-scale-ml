@@ -27,6 +27,8 @@ jobs:
       ADMIN_COMMON_RESOURCE_SUFFIX: ${{ vars.ADMIN_COMMON_RESOURCE_SUFFIX || '-001' }}
       TAGS: ${{ vars.TAGS || '{}' }}
       ENABLE_APIM: ${{ vars.ENABLE_APIM || 'false' }}
+      # APIM resource logs (modules/diagnostics/readme.md): true deploys the APIM without its diagnostic setting.
+      SKIP_DIAG_APIM: ${{ vars.SKIP_DIAG_APIM || 'false' }}
       APIM_GATEWAY_SUBSCRIPTION_ID: ${{ vars.APIM_GATEWAY_SUBSCRIPTION_ID || '' }}
       APIM_GATEWAY_RESOURCE_GROUP: ${{ vars.APIM_GATEWAY_RESOURCE_GROUP || '' }}
       APIM_GATEWAY_SERVICE_NAME: ${{ vars.APIM_GATEWAY_SERVICE_NAME || '' }}
@@ -51,6 +53,9 @@ jobs:
       KONG_GATEWAY_CPU: ${{ vars.KONG_GATEWAY_CPU || '2' }}
       KONG_GATEWAY_MEMORY_GB: ${{ vars.KONG_GATEWAY_MEMORY_GB || '4' }}
       KONG_CONSUMER_API_KEY: ${{ secrets.KONG_CONSUMER_API_KEY }}
+      KONG_GATEWAY_LOG_ANALYTICS_ENABLED: ${{ vars.KONG_GATEWAY_LOG_ANALYTICS_ENABLED || 'false' }}
+      KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID: ${{ vars.KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID || '' }}
+      KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY: ${{ secrets.KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY }}
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -109,6 +114,14 @@ jobs:
             exit 1
           fi
         fi
+        # APIM resource logs go to the workspace the common workflow resolved (modules/diagnostics/readme.md).
+        common_environment="${{ inputs.environment }}"
+        if [[ "$common_environment" == "stage" ]]; then common_environment="test"; fi
+        log_analytics_workspace_id=""
+        if [[ "${SKIP_DIAG_APIM:-false}" != "true" ]]; then
+          log_analytics_workspace_id="$(bash "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/common-logging-target.sh" \
+            "$AZURE_SUBSCRIPTION_ID" "esml-cmn-${common_environment}${AIFACTORY_LOCATION_SHORT}${AIFACTORY_SUFFIX}${ADMIN_COMMON_RESOURCE_SUFFIX}-DeplRes")"
+        fi
         az deployment sub create \
           --name "aigw-apim-${{ inputs.environment }}-${{ github.run_id }}" \
           --subscription "$apim_subscription_id" \
@@ -125,7 +138,8 @@ jobs:
           --parameters retryCount="$APIM_GATEWAY_RETRY_COUNT" \
           --parameters assignOpenAIUserRole="$APIM_GATEWAY_ASSIGN_OPENAI_USER_ROLE" \
           --parameters apimManagedIdentityPrincipalId="$APIM_GATEWAY_MANAGED_IDENTITY_PRINCIPAL_ID" \
-          --parameters azureOpenAIBackends="$APIM_GATEWAY_BACKENDS_JSON"
+          --parameters azureOpenAIBackends="$APIM_GATEWAY_BACKENDS_JSON" \
+          --parameters logAnalyticsWorkspaceId="$log_analytics_workspace_id"
 
     - name: Deploy Kong edge gateway
       if: env.ENABLE_KONG == 'true'
@@ -142,6 +156,10 @@ jobs:
         environment_name="${{ inputs.environment }}"
         if [[ "$environment_name" == "stage" ]]; then environment_name="test"; fi
         deployment_name="aigw-kong-${environment_name}-${{ github.run_id }}"
+        # Opt-in ACI stdout collection (modules/diagnostics/readme.md): the workspace key stays in a 0600 file.
+        collection_parameters="$PWD/.kong-collection-$(python3 -c 'import uuid; print(uuid.uuid4().hex)').json"
+        trap 'rm -f "$collection_parameters"' EXIT
+        python3 "azure-enterprise-scale-ml/environment_setup/aigateway/kong/scripts/write-collection-parameters.py" "$collection_parameters"
         kong_resource_group="$(az deployment sub create \
           --name "$deployment_name" \
           --subscription "$AZURE_SUBSCRIPTION_ID" \
@@ -159,6 +177,7 @@ jobs:
           --parameters kongSubnetName="$KONG_GATEWAY_SUBNET_NAME" \
           --parameters apimGatewayHost="$KONG_GATEWAY_APIM_HOST" \
           --parameters kongConsumerApiKey="$KONG_CONSUMER_API_KEY" \
+          --parameters "@$collection_parameters" \
           --parameters kongImage="$KONG_GATEWAY_IMAGE" \
           --parameters kongCpu="$KONG_GATEWAY_CPU" \
           --parameters kongMemoryGb="$KONG_GATEWAY_MEMORY_GB" \

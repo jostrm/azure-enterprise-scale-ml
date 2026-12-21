@@ -1302,6 +1302,20 @@ module aksTestProd '../modules/aksCluster.bicep' = if((env == 'test' || env == '
 // ============== DIAGNOSTIC SETTINGS ==============
 
 // Web App Diagnostic Settings
+// An existing AKS cluster is not deployed again; updateDiagnosticSettings rewrites its control-plane setting and
+// the setting of its managed load balancer.
+module aksDiagnosticsExisting '../modules/diagnostics/aksDiagnostics.bicep' = if(aksExists && updateDiagnosticSettings && !empty(aksSubnetIdResolved) && enableAKS) {
+  scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
+  name: take('05-AKS-Diag-${deploymentProjSpecificUniqueSuffix}', 64)
+  params: {
+    name: aksClusterName
+    nodeResourceGroup: aksNodeResourceGroupName
+    outboundType: aksOutboundType
+    loadBalancerSku: aksLoadBalancerSku
+    logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id
+  }
+}
+
 module webAppDiagnostics '../modules/diagnostics/webAppsDiagnostics.bicep' = if ((!webAppExists || updateDiagnosticSettings) && enableWebApp) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('05-diagWebApp-${deploymentProjSpecificUniqueSuffix}', 64)

@@ -787,6 +787,19 @@ module kvCmn '../../modules/keyVault.bicep' = if(!deployOnlyAIGatewayNetworking)
   ]
 }
 
+// Common Key Vault resource logs (AuditEvent) to the resolved workspace (modules/diagnostics/readme.md).
+module kvCmnDiagnostics '../../modules/diagnostics/keyVaultDiagnostics.bicep' = if(!deployOnlyAIGatewayNetworking) {
+  scope: esmlCommonResourceGroup
+  name: '${kvNameCommonNoDash}-diag-${uniqueInAIFenv}'
+  params: {
+    keyVaultName: kvNameCommon
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
+  }
+  dependsOn: [
+    kvCmn
+  ]
+}
+
 var secretGet = {
   secrets: [ 
     'get'
@@ -944,6 +957,19 @@ module kvAdmin '../../modules/keyVault.bicep' = if(!deployOnlyAIGatewayNetworkin
   dependsOn: [
     esmlCommonResourceGroup
     subnetCommonDefaultResource
+  ]
+}
+
+// Admin Key Vault resource logs (AuditEvent) to the resolved workspace.
+module kvAdminDiagnostics '../../modules/diagnostics/keyVaultDiagnostics.bicep' = if(!deployOnlyAIGatewayNetworking) {
+  scope: esmlCommonResourceGroup
+  name: '${kvAdminNoDash}diag${uniqueInAIFenv}'
+  params: {
+    keyVaultName: kvNameCommonAdmin
+    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId
+  }
+  dependsOn: [
+    kvAdmin
   ]
 }
 module kvAdminAccessPolicyTechnicalContactAll '../../modules/kvCmnAccessPolicys.bicep' = if(!deployOnlyAIGatewayNetworking){

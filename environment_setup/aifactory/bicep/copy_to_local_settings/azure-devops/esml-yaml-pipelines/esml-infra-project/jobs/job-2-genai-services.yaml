@@ -3578,6 +3578,7 @@ steps:
      --location "$(admin_location)" \
      --template-file "esml-genai-1/11-integration.bicep" \
      --parameters logAnalyticsWorkspaceId="$(logAnalyticsWorkspaceId)" \
+     --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters skuLogicAppsDev="$(skuLogicAppsDev)" \

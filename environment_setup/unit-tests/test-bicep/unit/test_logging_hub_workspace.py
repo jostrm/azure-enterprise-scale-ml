@@ -451,11 +451,11 @@ GENAI = BICEP / "esml-genai-1"
 TARGET_PHASES = ["02-core-infrastructure", "03-cognitive-services", "04-databases", "05-compute-services",
                  "06-ai-platform", "07-ml-data-platform", "09-ai-foundry-2025-v2", "09-ai-foundry-2025-v3",
                  "09-ai-foundry-2025-v4", "11-integration"]
-# v1.24: 10-aifactory-dashboards reads no workspace, 11-integration has no diagnostic on an existing resource.
+# v1.24: 10-aifactory-dashboards reads no workspace.
 PIPELINE_PHASES = ["02-core-infrastructure", "03-cognitive-services", "04-databases", "05-compute-services",
                    "06-ai-platform", "07-ml-data-platform", "09-ai-foundry-2025-v4", "11-integration"]
 UPDATE_PHASES = ["02-core-infrastructure", "03-cognitive-services", "04-databases", "05-compute-services",
-                 "07-ml-data-platform", "09-ai-foundry-2025-v3", "09-ai-foundry-2025-v4"]
+                 "07-ml-data-platform", "09-ai-foundry-2025-v3", "09-ai-foundry-2025-v4", "11-integration"]
 TARGET_VARS = ("param logAnalyticsWorkspaceId string = ''\n"
                "var laTargetSet = startsWith(logAnalyticsWorkspaceId, '/subscriptions/')\n"
                "var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')\n")
@@ -510,13 +510,10 @@ def test_modules_receive_the_resolved_workspace_from_their_phase():
 
 def test_phases_without_a_use_for_the_workspace_do_not_declare_it():
     assert "logAnalyticsWorkspaceId" not in text(GENAI / "10-aifactory-dashboards.bicep")
-    assert "updateDiagnosticSettings" not in text(GENAI / "11-integration.bicep")
     for path in (ADO_SERVICES, GHA_PHASE):
         for item in deployments(load_pipeline(path)):
             if item.module == "10-aifactory-dashboards.bicep":
                 assert "logAnalyticsWorkspaceId" not in item.parameters, item.name
-            if item.module == "11-integration.bicep":
-                assert "updateDiagnosticSettings" not in item.parameters, item.name
 
 
 DIAGNOSTIC_MODULE = re.compile(r"^module \w+ '[^']*diagnostics/[^']*' = if ?\((.*)\) ?\{$", re.M)
@@ -580,9 +577,9 @@ def test_common_registry_and_admin_vm_follow_the_target_only_with_hub_logging():
     source = text(RG_LEVEL)
     expected = ("    logAnalyticsWorkspaceId: enableHubLoggingWorkspace ? logAnalyticsTarget.outputs.target.id : "
                 "logAnalyticsWorkspaceOpInsight!.outputs.logAnalyticsWkspId\n")
-    # v1.24's common vaults have no diagnostic setting; the shared registry and the admin VM follow the target.
-    assert source.count(expected) == 2
-    for symbol in ("acrCmnDiagnostics", "vmPrivate"):
+    # The common and admin vaults, the shared registry and the admin VM follow the target.
+    assert source.count(expected) == 4
+    for symbol in ("kvCmnDiagnostics", "kvAdminDiagnostics", "acrCmnDiagnostics", "vmPrivate"):
         assert expected in module_body(source, symbol)[1] + "\n", symbol
 
 
@@ -768,7 +765,7 @@ def test_the_settings_script_defaults_match_the_templates():
     settings = logging_settings().SETTINGS
     for name in TEMPLATE_DEFAULTS:
         assert settings[name] == (TEMPLATE_DEFAULTS[name], "bool"), name
-    # v1.24 has no governed APIM runner, so no APIM diagnostic setting and no skipDiagAPIM.
+    # skipDiagAPIM belongs to the AI gateway job, which reads it itself; the project settings script doesn't carry it.
     assert "skipDiagAPIM" not in settings
 
 
@@ -786,3 +783,246 @@ def test_settings_templates_carry_the_coverage_defaults():
         assert all(section[name] == TEMPLATE_DEFAULTS[name] for section in sections if name in section), name
         assert any(name in section for section in sections), name
         assert re.search(rf'^{variable}="{TEMPLATE_DEFAULTS[name]}"', environment, re.M), variable
+
+
+# --- Gaps closed after the backport: AKS, load balancer, Key Vaults, Logic Apps Standard, APIM, Kong ----------
+
+LOAD_BALANCER_DIAGNOSTICS = BICEP / "modules/diagnostics/loadBalancerDiagnostics.bicep"
+AKS_DIAGNOSTICS = BICEP / "modules/diagnostics/aksDiagnostics.bicep"
+AKS_LOG_CATEGORIES = ("'kube-audit-admin'", "'kube-controller-manager'", "'kube-scheduler'",
+                      "'cluster-autoscaler'", "'guard'")
+ADO_GATEWAY = CLS / "azure-devops/esml-yaml-pipelines/esml-infra-common/jobs/job-2-ai-gateway.yaml"
+GHA_GATEWAY = CLS / "github-actions/infra-ai-gateway.yml"
+COMMON_TARGET = BICEP / "scripts/common-logging-target.sh"
+KONG = ROOT / "environment_setup/aigateway/kong"
+CLASSIC_APIM = "Deploy APIM Azure OpenAI pool"
+KONG_STEP = "Deploy Kong edge gateway"
+
+
+def test_aks_control_plane_logs_go_to_the_workspace_on_a_new_cluster():
+    source = text(AKS)
+    assert "var sendToLogAnalytics = !empty(logAnalyticsWorkspaceResourceId)\n" in source
+    block = source[source.index("resource aksDiagnostics"):]
+    block = block[:block.index("\n}\n")]
+    assert "= if (!aksExists && sendToLogAnalytics) {" in block
+    assert "name: 'aks-control-plane-to-log-analytics'" in block and "scope: aksCluster\n" in block
+    assert "logAnalyticsDestinationType: 'Dedicated'" in block
+    for category in AKS_LOG_CATEGORIES:
+        assert category in source
+    # kube-apiserver and kube-audit stay off: volume and cost.
+    assert "'kube-apiserver'" not in source and "'kube-audit'\n" not in source
+
+
+def test_aks_managed_load_balancer_sends_health_events_and_metrics():
+    rule = text(LOAD_BALANCER_DIAGNOSTICS)
+    assert "resource loadBalancer 'Microsoft.Network/loadBalancers@" in rule and "existing = {" in rule
+    assert "category: 'LoadBalancerHealthEvent'" in rule and "category: 'AllMetrics'" in rule
+    assert "logAnalyticsDestinationType: 'Dedicated'" in rule and "scope: loadBalancer\n" in rule
+    source = text(AKS)
+    assert "param enableLoadBalancerDiagnostics bool = true\n" in source
+    assert ("var loadBalancerLogs = sendToLogAnalytics && enableLoadBalancerDiagnostics && "
+            "outboundType == 'loadBalancer' && toLower(loadBalancerSku) == 'standard'\n") in source
+    assert condition(source, "loadBalancerDiagnostics") == "(!aksExists&&loadBalancerLogs)"
+    header, body = module_body(source, "loadBalancerDiagnostics")
+    assert "'diagnostics/loadBalancerDiagnostics.bicep'" in header
+    assert "scope: resourceGroup(nodeResourceGroup)\n" in body and "loadBalancerName: 'kubernetes'\n" in body
+    assert "aksCluster\n" in body.split("dependsOn", 1)[1]
+
+
+def test_an_existing_aks_cluster_gets_its_settings_with_update_diagnostic_settings():
+    wrapper = text(AKS_DIAGNOSTICS)
+    assert "resource aksCluster 'Microsoft.ContainerService/managedClusters@" in wrapper and "existing = {" in wrapper
+    assert "name: 'aks-control-plane-to-log-analytics'" in wrapper and "scope: aksCluster\n" in wrapper
+    assert condition(wrapper, "loadBalancerDiagnostics") == "(loadBalancerLogs)"
+    assert "managedClusters@2025-05-01' = " not in wrapper
+    compute = text(GENAI / "05-compute-services.bicep")
+    assert condition(compute, "aksDiagnosticsExisting") == (
+        "(aksExists&&updateDiagnosticSettings&&!empty(aksSubnetIdResolved)&&enableAKS)")
+    header, body = module_body(compute, "aksDiagnosticsExisting")
+    assert "'../modules/diagnostics/aksDiagnostics.bicep'" in header
+    for line in ("name: aksClusterName", "nodeResourceGroup: aksNodeResourceGroupName", "outboundType: aksOutboundType",
+                 "loadBalancerSku: aksLoadBalancerSku", "logAnalyticsWorkspaceResourceId: logAnalyticsWorkspace.id"):
+        assert line + "\n" in body, line
+
+
+@pytest.mark.parametrize("symbol,vault,depends", [
+    ("kvCmnDiagnostics", "kvNameCommon", "kvCmn"),
+    ("kvAdminDiagnostics", "kvNameCommonAdmin", "kvAdmin"),
+])
+def test_common_and_admin_key_vaults_log_to_the_common_target(symbol, vault, depends):
+    source = text(RG_LEVEL)
+    assert condition(source, symbol) == "(!deployOnlyAIGatewayNetworking)"
+    header, body = module_body(source, symbol)
+    assert "'../../modules/diagnostics/keyVaultDiagnostics.bicep'" in header
+    assert f"keyVaultName: {vault}\n" in body and f"logAnalyticsWorkspaceId: {LA13}\n" in body
+    assert f"    {depends}\n" in body.split("dependsOn", 1)[1]
+
+
+def test_logic_apps_standard_sends_workflow_runtime_and_app_logs():
+    source = text(GENAI / "11-integration.bicep")
+    assert "\nparam updateDiagnosticSettings bool = false\n" in source
+    assert condition(source, "logicAppStandardDiagnostics") == (
+        "(logiAppType=='Standard'&&(!logicAppsExists||updateDiagnosticSettings)&&enableLogicApps)")
+    _, body = module_body(source, "logicAppStandardDiagnostics")
+    assert "functionAppName: logicAppsName\n" in body and "isLogicAppStandard: true\n" in body
+    assert "logAnalyticsWorkspaceId: logAnalyticsWorkspace.id\n" in body
+    module = text(BICEP / "modules/diagnostics/functionAppsDiagnostics.bicep")
+    assert "param isLogicAppStandard bool = false\n" in module and "category: 'WorkflowRuntime'" in module
+    assert "concat(" in module and "workflowRuntimeLogs)" in module
+
+
+def test_apim_entrypoint_adds_the_diagnostic_setting_only_with_a_workspace():
+    source = text(BICEP / "esml-common/ai-gateway/apim/main.bicep")
+    assert "param logAnalyticsWorkspaceId string = ''\n" in source
+    assert condition(source, "apimDiagnostics") == "(!empty(logAnalyticsWorkspaceId))"
+    rule = text(BICEP / "esml-common/ai-gateway/apim/apim-diagnostics.bicep")
+    assert "name: 'aifactory-apim-diagnostics'" in rule and "categoryGroup: 'allLogs'" in rule
+    assert "logAnalyticsDestinationType: 'Dedicated'" in rule
+    template = compile_bicep(BICEP / "esml-common/ai-gateway/apim/main.bicep")
+    resources = template["resources"]
+    resources = resources.values() if isinstance(resources, dict) else resources
+    conditions = [item.get("condition") for item in resources if item.get("name", "").startswith("[format('apim-diag-")]
+    assert conditions == ["[not(empty(parameters('logAnalyticsWorkspaceId')))]"]
+
+
+COMMON_DEPLOYMENT = {
+    ADO_GATEWAY: "esml-cmn-$(dev_test_prod)$(admin_locationSuffix)$(admin_aifactorySuffixRG)"
+                 "$(admin_commonResourceSuffix)$(admin_location)-DeplRes",
+    GHA_GATEWAY: "esml-cmn-${common_environment}${AIFACTORY_LOCATION_SHORT}${AIFACTORY_SUFFIX}"
+                 "${ADMIN_COMMON_RESOURCE_SUFFIX}-DeplRes",
+}
+
+
+def step_script(step: dict) -> str:
+    return step.get("run", step.get("inputs", {}).get("inlineScript", ""))
+
+
+@pytest.mark.parametrize("path", [ADO_GATEWAY, GHA_GATEWAY])
+def test_classic_apim_step_sends_logs_to_the_common_target_unless_skipped(path):
+    classic = [item for item in deployments(load_pipeline(path)) if item.name == CLASSIC_APIM]
+    assert len(classic) == 1 and classic[0].module == "main.bicep"
+    assert classic[0].parameters["logAnalyticsWorkspaceId"] == "$log_analytics_workspace_id"
+    body = step_script(classic[0].step)
+    assert 'log_analytics_workspace_id=""' in body
+    assert 'if [[ "${SKIP_DIAG_APIM:-false}" != "true" ]]; then' in body
+    assert "common-logging-target.sh" in body and COMMON_DEPLOYMENT[path] in body
+    if path == ADO_GATEWAY:
+        assert classic[0].step["env"]["SKIP_DIAG_APIM"] == "$(skipDiagAPIM)"
+    else:
+        assert load_pipeline(path)["jobs"]["deploy"]["env"]["SKIP_DIAG_APIM"] == "${{ vars.SKIP_DIAG_APIM || 'false' }}"
+
+
+def test_classic_apim_lookup_uses_the_deployment_names_of_the_common_pipelines():
+    ado = text(CLS / "azure-devops/esml-yaml-pipelines/esml-infra-common/jobs/job-1-aif-cmn.yaml")
+    assert '--name "' + COMMON_DEPLOYMENT[ADO_GATEWAY] + '"' in ado
+    gha = text(GHA_COMMON)
+    assert ('--name "esml-cmn-${{ env.dev_test_prod }}${{ env.admin_locationSuffix }}${{ env.admin_aifactorySuffixRG }}'
+            '${{ env.admin_commonResourceSuffix }}-DeplRes"') in gha
+
+
+@pytest.mark.parametrize("outputs,expected,warned", [
+    ('{"logAnalyticsTarget":{"value":{"id":"/subscriptions/s/resourceGroups/r/providers/'
+     'Microsoft.OperationalInsights/workspaces/la"}}}',
+     "/subscriptions/s/resourceGroups/r/providers/Microsoft.OperationalInsights/workspaces/la", False),
+    ('{}', "", True),
+    (None, "", True),
+])
+def test_common_logging_target_reads_the_resolved_workspace_or_warns(tmp_path, outputs, expected, warned):
+    import os
+    import subprocess
+    fake = tmp_path / "az"
+    fake.write_text("#!/usr/bin/env bash\n"
+                    'printf "%s\\n" "$*" >> "$AZ_CALLS"\n'
+                    + ("exit 3\n" if outputs is None else f"printf '%s' '{outputs}'\n"), encoding="utf-8")
+    fake.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", AZ_CALLS=str(tmp_path / "calls"))
+    result = subprocess.run(["bash", str(COMMON_TARGET), "sub-1", "esml-cmn-dev-DeplRes"],
+                            env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+    assert ("WARNING" in result.stderr) is warned
+    assert (tmp_path / "calls").read_text(encoding="utf-8").splitlines() == [
+        "deployment sub show --subscription sub-1 --name esml-cmn-dev-DeplRes --query properties.outputs --output json"]
+
+
+def test_kong_container_group_collects_stdout_only_when_opted_in():
+    aci = text(KONG / "modules/kong-aci.bicep")
+    assert "param logAnalyticsEnabled bool = false\n" in aci
+    assert "@secure()\n@description('Existing Log Analytics workspace shared key.')\nparam logAnalyticsWorkspaceKey string = ''" in aci
+    assert ("diagnostics: logAnalyticsEnabled ? {\n      logAnalytics: {\n        workspaceId: logAnalyticsWorkspaceId\n"
+            "        workspaceKey: logAnalyticsWorkspaceKey\n        logType: 'ContainerInstanceLogs'") in aci
+    entry = text(KONG / "main.bicep")
+    assert "param logAnalyticsEnabled bool = false\n" in entry
+    assert "@secure()\nparam logAnalyticsWorkspaceKey string = ''\n" in entry
+    for name in ("logAnalyticsEnabled", "logAnalyticsWorkspaceId", "logAnalyticsWorkspaceKey"):
+        assert f"    {name}: {name}\n" in entry
+
+
+@pytest.mark.parametrize("path", [ADO_GATEWAY, GHA_GATEWAY])
+def test_kong_step_passes_collection_settings_through_a_private_parameters_file(path):
+    kong = [item for item in deployments(load_pipeline(path)) if item.name == KONG_STEP]
+    assert len(kong) == 1 and kong[0].module == "main.bicep"
+    body = step_script(kong[0].step)
+    assert "write-collection-parameters.py" in body and '--parameters "@$collection_parameters"' in body
+    assert "trap 'rm -f \"$collection_parameters\"' EXIT" in body
+    assert "logAnalyticsWorkspaceKey" not in kong[0].parameters  # never on the command line
+    env = kong[0].step["env"] if path == ADO_GATEWAY else load_pipeline(path)["jobs"]["deploy"]["env"]
+    if path == ADO_GATEWAY:
+        assert env["KONG_GATEWAY_LOG_ANALYTICS_ENABLED"] == "$(kongGatewayLogAnalyticsEnabled)"
+        assert env["KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY"] == "$(kongGatewayLogAnalyticsWorkspaceKey)"
+    else:
+        assert env["KONG_GATEWAY_LOG_ANALYTICS_ENABLED"] == "${{ vars.KONG_GATEWAY_LOG_ANALYTICS_ENABLED || 'false' }}"
+        assert env["KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY"] == "${{ secrets.KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY }}"
+
+
+@pytest.mark.parametrize("environment,parameters", [
+    ({}, {"logAnalyticsEnabled": False, "logAnalyticsWorkspaceId": "", "logAnalyticsWorkspaceKey": ""}),
+    ({"KONG_GATEWAY_LOG_ANALYTICS_ENABLED": "$(kongGatewayLogAnalyticsEnabled)"},
+     {"logAnalyticsEnabled": False, "logAnalyticsWorkspaceId": "", "logAnalyticsWorkspaceKey": ""}),
+    ({"KONG_GATEWAY_LOG_ANALYTICS_ENABLED": "true",
+      "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID": "00000000-0000-0000-0000-000000000001",
+      "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY": "c2VjcmV0"},
+     {"logAnalyticsEnabled": True, "logAnalyticsWorkspaceId": "00000000-0000-0000-0000-000000000001",
+      "logAnalyticsWorkspaceKey": "c2VjcmV0"}),
+    ({"KONG_GATEWAY_LOG_ANALYTICS_ENABLED": "true",
+      "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID": "00000000-0000-0000-0000-000000000001",
+      "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY": "$(kongGatewayLogAnalyticsWorkspaceKey)"}, None),
+    ({"KONG_GATEWAY_LOG_ANALYTICS_ENABLED": "true", "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID": "/subscriptions/x",
+      "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY": "c2VjcmV0"}, None),
+])
+def test_kong_collection_parameters_are_written_privately_and_validated(tmp_path, environment, parameters):
+    import os
+    import stat
+    import subprocess
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("KONG_GATEWAY_LOG_ANALYTICS_", "KONG_CONSUMER_API_KEY"))}
+    env.update(environment)
+    output = tmp_path / "collection.json"
+    result = subprocess.run([sys.executable, str(KONG / "scripts/write-collection-parameters.py"), str(output)],
+                            env=env, capture_output=True, text=True, timeout=20)
+    if parameters is None:
+        assert result.returncode != 0 and not output.exists()
+        assert "c2VjcmV0" not in result.stdout + result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    written = json.loads(output.read_text(encoding="utf-8"))["parameters"]
+    assert {key: value["value"] for key, value in written.items()} == parameters
+
+
+def test_gateway_settings_templates_carry_skip_diag_apim_and_kong_collection():
+    variables = load_pipeline(CLS / "azure-devops/esml-yaml-pipelines/variables/variables.yaml")["variables"]
+    configuration = text(ROOT / "environment_setup/aifactory/variables.json")
+    environment = text(CLS / "github-actions/.env.template")
+    upload = text(CLS / "github-actions/03a-GH-create-or-update-github-variables.sh")
+    assert variables["skipDiagAPIM"] == "false" and variables["kongGatewayLogAnalyticsEnabled"] == "false"
+    assert variables["kongGatewayLogAnalyticsWorkspaceId"] == ""
+    assert "kongGatewayLogAnalyticsWorkspaceKey" not in variables
+    assert '"skipDiagAPIM": "false"' in configuration and '"kongGatewayLogAnalyticsEnabled": "false"' in configuration
+    assert "WorkspaceKey" not in configuration
+    for line in ('SKIP_DIAG_APIM="false"', 'KONG_GATEWAY_LOG_ANALYTICS_ENABLED="false"'):
+        assert re.search(rf"^{re.escape(line)}", environment, re.M), line
+    for name in ("SKIP_DIAG_APIM", "KONG_GATEWAY_LOG_ANALYTICS_ENABLED", "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID"):
+        assert f'  "{name}"\n' in upload, name
+    assert 'create_or_update_secret $env "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY"' in upload
+    assert '  "KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY"\n' not in upload

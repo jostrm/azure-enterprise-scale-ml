@@ -214,6 +214,10 @@ explicitly selected.
 | `SKIP_DIAG_DOC_INTELLIGENCE` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | Document Intelligence diagnostic setting |
 | `SKIP_DIAG_AI_SEARCH` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | AI Search diagnostic setting |
 | `SKIP_DIAG_AI_SERVICES` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | AI Services diagnostic setting |
+| `SKIP_DIAG_APIM` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | AI gateway APIM diagnostic setting |
+| `KONG_GATEWAY_LOG_ANALYTICS_ENABLED` | `false` | O | keep-as-is. **otherwise** `true` with the two settings below | Kong (ACI) container stdout to an existing workspace |
+| `KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID` | `""` | O | keep-as-is. **otherwise** the workspace customer ID (UUID) | Workspace for the Kong container logs |
+| `KONG_GATEWAY_LOG_ANALYTICS_WORKSPACE_KEY` | `""` | O | environment secret only; never in `variables.json` | Workspace shared key, required by ACI |
 | `ENABLE_VM_MONITORING` | `true` | O | keep-as-is. **otherwise** `false` | Azure Monitor Agent on the admin VM and project VMs, existing ones included |
 
 ---

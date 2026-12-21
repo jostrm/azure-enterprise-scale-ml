@@ -21,16 +21,22 @@ Backported from main. The full guide is
 - **More coverage:** the Azure Monitor Agent on the admin VM and on project VMs,
   existing ones included, without deploying the VM again (`enableVmMonitoring`,
   default `true`); the shared container registry
-  (`skipDiagACR`, default `false`); Logic Apps Consumption; and Container Insights
-  on a new AKS cluster (`enableAksContainerInsights`, default `false`).
+  (`skipDiagACR`, default `false`); Logic Apps Consumption and Standard; the
+  common and admin Key Vaults; AKS control-plane logs and the health events and
+  metrics of the AKS `kubernetes` load balancer (new clusters, existing ones with
+  `updateDiagnosticSettings`); the AI gateway APIM (`skipDiagAPIM`, default
+  `false`); opt-in Kong container logs on ACI (`kongGatewayLogAnalyticsEnabled`,
+  workspace key as a pipeline secret); and Container Insights on a new AKS
+  cluster (`enableAksContainerInsights`, default `false`).
 - **Defaults changed, as on `main`:** `skipDiagAOAI`, `skipDiagDocIntelligence`,
   `skipDiagAISearch` and `skipDiagAIServices` are now `false`. With `skipDiagACR`,
   they are now pipeline settings.
 
-The next run therefore adds diagnostic settings to the shared registry, AI Search,
-Document Intelligence and an existing Azure OpenAI account (AI Services: new
-accounts, or existing ones with `updateDiagnosticSettings`), and the agent to the
-admin VM and an existing project VM.
+The next run therefore adds diagnostic settings to the shared registry, the
+common and admin Key Vaults, AI Search, Document Intelligence and an existing
+Azure OpenAI account (AI Services: new accounts, or existing ones with
+`updateDiagnosticSettings`), the next AI gateway run adds one to the APIM, and
+the agent goes to the admin VM and an existing project VM.
 If an Azure Policy already sends the same categories to the same workspace, set
 the matching skip flag to `"true"` first (for the VM agent: `enableVmMonitoring:
 "false"`). With hub logging off, every log stays in the common workspace of its

@@ -1,7 +1,7 @@
 // ============================================================================
 // FUNCTION APPS DIAGNOSTIC SETTINGS MODULE
 // ============================================================================
-// This module creates diagnostic settings for Azure Function Apps with three tiers:
+// This module creates diagnostic settings for Function Apps and Logic Apps Standard with three tiers:
 // - Gold: All metrics and logs (comprehensive monitoring)
 // - Silver: Key metrics and logs (balanced monitoring)  
 // - Bronze: Essential metrics only (basic monitoring)
@@ -15,6 +15,16 @@ param logAnalyticsWorkspaceId string
 @description('Diagnostic setting level - determines metrics and logs collected')
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'silver'
+
+@description('Collect WorkflowRuntime (workflow runs, triggers and actions) for Logic Apps Standard. Not for Consumption Logic Apps.')
+param isLogicAppStandard bool = false
+
+var workflowRuntimeLogs = isLogicAppStandard ? [
+  {
+    category: 'WorkflowRuntime'
+    enabled: true
+  }
+] : []
 
 @description('Optional. Function App name prefix for diagnostic setting')
 param diagnosticSettingName string = 'diag-${functionAppName}'
@@ -77,7 +87,7 @@ var bronzeLogs = [
 
 // Select metrics and logs based on diagnostic level
 var selectedMetrics = diagnosticSettingLevel == 'gold' ? goldMetrics : diagnosticSettingLevel == 'silver' ? silverMetrics : bronzeMetrics
-var selectedLogs = diagnosticSettingLevel == 'gold' ? goldLogs : diagnosticSettingLevel == 'silver' ? silverLogs : bronzeLogs
+var selectedLogs = concat(diagnosticSettingLevel == 'gold' ? goldLogs : diagnosticSettingLevel == 'silver' ? silverLogs : bronzeLogs, workflowRuntimeLogs)
 
 // Function Apps Diagnostic Settings
 resource functionAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {

@@ -137,6 +137,7 @@ variables:
   skipDiagAOAI: "false" # <optional>Skip the diagnostic setting of an existing Azure OpenAI account<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
   skipDiagDocIntelligence: "false" # <optional>Skip the Document Intelligence diagnostic setting<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
   skipDiagAISearch: "false" # <optional>Skip the AI Search diagnostic setting<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
+  skipDiagAPIM: "false" # <optional>Skip the AI gateway APIM diagnostic setting<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
   skipDiagAIServices: "false" # <optional>Skip the AI Services diagnostic setting<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
   # ============================================================================
   # MANDATORY(CHANGE RARELY): AI Factory scale set.
@@ -431,7 +432,10 @@ variables:
   kongGatewayImage: "kong/kong-gateway:3.9"
   kongGatewayCpu: 2
   kongGatewayMemoryGb: 4
+  kongGatewayLogAnalyticsEnabled: "false" # <optional>Collect metadata-only Kong ACI stdout in an existing Log Analytics workspace<default>false. Does not change workspace networking or authentication.
+  kongGatewayLogAnalyticsWorkspaceId: "" # <optional>Existing workspace customer UUID, required when Kong collection is enabled<default>"".
   # Set kongConsumerApiKey as an Azure DevOps secret variable; never add it here.
+  # Set kongGatewayLogAnalyticsWorkspaceKey as an Azure DevOps secret variable; never add it here or in variables.json.
 
   # ============================================================================
   # MANDATORY (POST SETUP of a PROJECT): runNetworkingVar

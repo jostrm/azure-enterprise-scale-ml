@@ -54,6 +54,16 @@ param apimGatewayHost string
 @secure()
 param kongConsumerApiKey string
 
+@description('Opt in to ACI stdout collection in an existing Log Analytics workspace; does not create a workspace or change its access policy.')
+param logAnalyticsEnabled bool = false
+
+@description('Existing Log Analytics workspace customer ID (UUID), not its ARM resource ID.')
+param logAnalyticsWorkspaceId string = ''
+
+@description('Existing workspace shared key. Supply only through a secret parameter, never repository configuration.')
+@secure()
+param logAnalyticsWorkspaceKey string = ''
+
 @description('User-assigned managed identity resource ID (optional)')
 param userAssignedIdentityId string = ''
 
@@ -122,6 +132,9 @@ module kongAci 'modules/kong-aci.bicep' = {
     fileShareName: kongStorage.outputs.fileShareName
     apimGatewayHost: apimGatewayHost
     kongConsumerApiKey: kongConsumerApiKey
+    logAnalyticsEnabled: logAnalyticsEnabled
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    logAnalyticsWorkspaceKey: logAnalyticsWorkspaceKey
     userAssignedIdentityId: userAssignedIdentityId
     commonResourceSuffix: commonResourceSuffix
   }

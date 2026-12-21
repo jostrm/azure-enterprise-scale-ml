@@ -41,6 +41,9 @@ param apimManagedIdentityPrincipalId string = ''
 @description('Azure OpenAI backends. Each object requires name, endpoint, resourceId, and weight; priority is optional and defaults to 1. All production backends should use priority 1 and expose identically named deployments.')
 param azureOpenAIBackends array
 
+@description('Log Analytics workspace for the APIM resource logs and metrics (Dedicated tables). Empty: no diagnostic setting. The AI gateway step passes the workspace the common pipeline resolved, unless skipDiagAPIM is true.')
+param logAnalyticsWorkspaceId string = ''
+
 module apimConfiguration 'apim-configuration.bicep' = {
   name: 'apim-aoai-pool-${uniqueString(apimSubscriptionId, apimResourceGroupName, apimServiceName)}'
   scope: resourceGroup(apimSubscriptionId, apimResourceGroupName)
@@ -53,6 +56,15 @@ module apimConfiguration 'apim-configuration.bicep' = {
     callerTokensPerMinute: callerTokensPerMinute
     retryCount: retryCount
     azureOpenAIBackends: azureOpenAIBackends
+  }
+}
+
+module apimDiagnostics 'apim-diagnostics.bicep' = if (!empty(logAnalyticsWorkspaceId)) {
+  name: 'apim-diag-${uniqueString(apimSubscriptionId, apimResourceGroupName, apimServiceName)}'
+  scope: resourceGroup(apimSubscriptionId, apimResourceGroupName)
+  params: {
+    apimServiceName: apimServiceName
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
   }
 }
 

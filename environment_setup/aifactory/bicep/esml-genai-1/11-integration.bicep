@@ -143,6 +143,8 @@ param enableLogicApps bool = false
 param enableEventHubs bool = false
 @description('Create if not exists')
 param logicAppsExists bool = false
+@description('true: rewrite ESAF\'s diagnostic setting on an existing Logic Apps Standard app, for example after the workspace changed (modules/diagnostics/readme.md).')
+param updateDiagnosticSettings bool = false
 param eventHubsExists bool = false
 @description('Enable Function App deployment')
 param enableFunction bool = false
@@ -630,6 +632,21 @@ module logicAppStandard 'br/public:avm/res/web/site:0.21.0' = if(logiAppType == 
 var logicAppResourceId = resourceId(subscriptionIdDevTestProd, targetResourceGroup, 'Microsoft.Web/sites', logicAppsName)
 
 // Assign storage roles to user-assigned managed identity (primary authentication method)
+// Logic Apps Standard: app logs, WorkflowRuntime and metrics to the resolved workspace.
+module logicAppStandardDiagnostics '../modules/diagnostics/functionAppsDiagnostics.bicep' = if (logiAppType == 'Standard' && (!logicAppsExists || updateDiagnosticSettings) && enableLogicApps) {
+  scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
+  name: take('11-diagLogicApp-${deploymentProjSpecificUniqueSuffix}', 64)
+  params: {
+    functionAppName: logicAppsName
+    logAnalyticsWorkspaceId: logAnalyticsWorkspace.id
+    diagnosticSettingLevel: diagnosticSettingLevel
+    isLogicAppStandard: true
+  }
+  dependsOn: [
+    logicAppStandard
+  ]
+}
+
 module logicAppsStorageRolesUserMI '../modules/storageRoleAssignments.bicep' = if (logiAppType == 'Standard' && !logicAppsExists && enableLogicApps) {
   scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
   name: take('11-LogicAppsStorageRoles-UserMI-${deploymentProjSpecificUniqueSuffix}', 64)

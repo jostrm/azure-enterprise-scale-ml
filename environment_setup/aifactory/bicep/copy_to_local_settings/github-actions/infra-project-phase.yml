@@ -2802,6 +2802,7 @@ jobs:
               --location "${{ env.admin_location }}" \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/11-integration.bicep" \
               --parameters logAnalyticsWorkspaceId="${{ env.logAnalyticsWorkspaceId }}" \
+              --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \
