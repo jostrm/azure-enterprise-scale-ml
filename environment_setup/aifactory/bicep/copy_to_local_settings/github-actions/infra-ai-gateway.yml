@@ -248,6 +248,14 @@ jobs:
             exit 1
           fi
         fi
+        # APIM resource logs go to the workspace the common workflow resolved (modules/diagnostics/readme.md).
+        common_environment="${{ inputs.environment }}"
+        if [[ "$common_environment" == "stage" ]]; then common_environment="test"; fi
+        log_analytics_workspace_id=""
+        if [[ "${SKIP_DIAG_APIM:-false}" != "true" ]]; then
+          log_analytics_workspace_id="$(bash "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/common-logging-target.sh" \
+            "$AZURE_SUBSCRIPTION_ID" "esml-cmn-${common_environment}${AIFACTORY_LOCATION_SHORT}${AIFACTORY_SUFFIX}${ADMIN_COMMON_RESOURCE_SUFFIX}-DeplRes")"
+        fi
         az deployment sub create \
           --name "aigw-apim-${{ inputs.environment }}-${{ github.run_id }}" \
           --subscription "$apim_subscription_id" \
@@ -264,7 +272,8 @@ jobs:
           --parameters retryCount="$APIM_GATEWAY_RETRY_COUNT" \
           --parameters assignOpenAIUserRole="$APIM_GATEWAY_ASSIGN_OPENAI_USER_ROLE" \
           --parameters apimManagedIdentityPrincipalId="$APIM_GATEWAY_MANAGED_IDENTITY_PRINCIPAL_ID" \
-          --parameters azureOpenAIBackends="$APIM_GATEWAY_BACKENDS_JSON"
+          --parameters azureOpenAIBackends="$APIM_GATEWAY_BACKENDS_JSON" \
+          --parameters logAnalyticsWorkspaceId="$log_analytics_workspace_id"
 
     # ADD_AI_FACTORY_MCP_2_APIM: publish the project001 Dev AI Factory MCP on this APIM as a plain HTTP proxy API.
     # The launcher reads the MCP app and the APIM (GET only) and refuses until the project workflow has added

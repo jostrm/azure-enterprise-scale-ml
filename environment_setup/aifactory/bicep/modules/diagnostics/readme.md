@@ -117,14 +117,14 @@ category group and `AllMetrics`. **New** marks what this release added or turned
 
 | Service | Bicep | What ESAF sends | Switch |
 |---|---|---|---|
-| Azure Kubernetes Service | `modules/aksCluster.bicep`, `modules/monitoring/aksContainerInsights.bicep` | Control-plane logs (kube-audit-admin, controller-manager, scheduler, autoscaler, guard) and the Defender profile. **New:** Container Insights on a new cluster when switched on: the monitoring add-on with managed identity authentication and a data collection rule for ContainerLogV2, Kube events and inventory. | `enableAksContainerInsights`, default `false` |
+| Azure Kubernetes Service | `modules/aksCluster.bicep`, `modules/diagnostics/aksDiagnostics.bicep`, `modules/monitoring/aksContainerInsights.bicep` | Control-plane logs (kube-audit-admin, controller-manager, scheduler, autoscaler, guard) and the Defender profile. **New:** an existing cluster gets the control-plane setting with `updateDiagnosticSettings`, without being deployed again. **New:** Container Insights on a new cluster when switched on: the monitoring add-on with managed identity authentication and a data collection rule for ContainerLogV2, Kube events and inventory. | `enableAksContainerInsights`, default `false` |
 | Virtual machines (admin and project VM) | `modules/monitoring/vmMonitoring.bicep` | **New:** Azure Monitor Agent with a data collection rule: performance counters plus System and Application events (Warning and above). The module also supports Linux (Syslog); ESAF's VMs are Windows. Also applied to a VM that already exists. | `enableVmMonitoring`, default `true` |
 | App Service | `webAppsDiagnostics.bicep` | On | |
 | Azure Functions | `functionAppsDiagnostics.bicep` | On | |
 | Azure Container Apps | `containerAppsDiagnostics.bicep`, `containerappsEnv.bicep` | Environment app logs, AllMetrics per app | |
 | Azure Container Instances | Kong gateway (`environment_setup/aigateway/kong`) | Opt-in | `kongGatewayLogAnalyticsEnabled` |
 | Azure Container Registry | `containerRegistryDiagnostics.bicep` | Project registry. **New:** the shared registry `acrcommon…`, set on every common pipeline run. | `skipDiagACR`, default `false` |
-| Azure Load Balancer | none | Nothing in Bicep: the AKS load balancer lives in the AKS node resource group. Use the Azure Policy initiative below. | |
+| Azure Load Balancer | `modules/diagnostics/loadBalancerDiagnostics.bicep` | **New:** health events (`LoadBalancerHealthEvent`) and `AllMetrics` of the `kubernetes` Standard Load Balancer that AKS creates in its node resource group, for outbound type `loadBalancer` (the default). A new cluster gets it on creation; an existing one with `updateDiagnosticSettings`. With `userDefinedRouting` AKS creates no such load balancer. | `enableLoadBalancerDiagnostics` (Bicep only), default `true` |
 | Storage accounts | `storageAccountDiagnostics.bicep` | On: account plus blob, file, queue and table | |
 | Key Vault | `keyVaultDiagnostics.bicep` | On: project, common and admin vaults | |
 | Azure Database for PostgreSQL | `postgresqlDiagnostics.bicep` | On, at `diagnosticSettingLevel` (both pipelines hand the level to `04b-postgresql.bicep`) | |
@@ -134,7 +134,7 @@ category group and `AllMetrics`. **New** marks what this release added or turned
 | Logic Apps Standard | `functionAppsDiagnostics.bicep` | On | |
 | Logic Apps Consumption | AVM `logic/workflow` in `11-integration.bicep` | **New:** `allLogs` and `AllMetrics` for a new workflow | |
 | Azure AI Search | `aiSearchDiagnostics.bicep` | On | `skipDiagAISearch`, default `false` |
-| API Management (AI gateway) | `esml-common/ai-gateway/apim/apim-diagnostics.bicep` | Token metrics to Application Insights. **New:** `allLogs` and `AllMetrics` in resource-specific tables when the gateway configuration names the workspace in `logAnalyticsWorkspaceId` (reviewed runner only, see below). | `skipDiagAPIM`, default `false` |
+| API Management (AI gateway) | `esml-common/ai-gateway/apim/apim-diagnostics.bicep` | Token metrics to Application Insights. **New:** `allLogs` and `AllMetrics` in resource-specific tables, in both APIM paths (see below). | `skipDiagAPIM`, default `false` |
 | Document Intelligence | `cognitiveServicesDiagnostics.bicep` | **New:** on by default | `skipDiagDocIntelligence`, default `false` (was `true`) |
 | AI Services, Content Safety, Speech, Vision | `cognitiveServicesDiagnostics.bicep` | AI Services on; the others opt-in | `skipDiagAIServices` (`false`), `skipDiagContentSafety`, `skipDiagSpeech`, `skipDiagVision` (`true`) |
 
@@ -142,10 +142,13 @@ category group and `AllMetrics`. **New** marks what this release added or turned
 which only changes what its JSON configuration names. Add the workspace ID that `61-foundation-logging-preflight`
 prints to the gateway configuration as `logAnalyticsWorkspaceId`. The configuration phase then creates exactly
 one more resource, the diagnostic setting `aifactory-apim-diagnostics`, and the what-if review shows it.
-`skipDiagAPIM: "true"` leaves it out. The classic APIM step (`apimGatewayManagedProvisioning: "false"`) does not
-set it. See the [APIM readme](../../esml-common/ai-gateway/apim/README.md).
+`skipDiagAPIM: "true"` leaves it out. The classic APIM step (`apimGatewayManagedProvisioning: "false"`) sets the
+same diagnostic setting by itself: `scripts/common-logging-target.sh` reads the workspace that the common
+pipeline resolved (the `logAnalyticsTarget` output of the `13-rgLevel` deployment of that environment). If the
+common pipeline hasn't run for that environment yet, the step warns and deploys APIM without the setting. See the
+[APIM readme](../../esml-common/ai-gateway/apim/README.md).
 
-To cover anything Bicep doesn't create, such as the AKS load balancer or resources teams add by hand, assign
+To cover anything Bicep doesn't create, such as resources teams add by hand, assign
 the built-in Azure Policy initiative **Enable allLogs category group resource logging for supported resources to
 Log Analytics** with the same workspace. Read the next section first.
 
@@ -181,7 +184,8 @@ the run.
 
 `updateDiagnosticSettings` reaches every standalone diagnostic module of phases 02 to 11. It doesn't reach the
 settings that are built into a resource's own module and so are only written when the resource is created: AI
-Search, PostgreSQL, Container Apps, AKS, a new Azure OpenAI account and Logic Apps Consumption. For those, use
+Search, PostgreSQL, Container Apps, Container Insights on AKS, a new Azure OpenAI account and Logic Apps
+Consumption. AKS control-plane and load balancer settings are reached through `aksDiagnostics.bicep`. For those, use
 the Azure Policy initiative above, or recreate the resource.
 
 Some settings are applied on every run, so the first run after an upgrade adds them to existing resources

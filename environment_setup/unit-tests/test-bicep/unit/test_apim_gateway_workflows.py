@@ -418,11 +418,57 @@ def test_classic_pool_step_still_deploys_main_bicep_with_mains_parameters(platfo
     assert set(classic[0].parameters) == {
         "apimServiceName", "apimResourceGroupName", "apimSubscriptionId", "apiId", "apiPath", "backendPoolName",
         "aggregateTokensPerMinute", "callerTokensPerMinute", "retryCount", "assignOpenAIUserRole",
-        "apimManagedIdentityPrincipalId", "azureOpenAIBackends",
+        "apimManagedIdentityPrincipalId", "azureOpenAIBackends", "logAnalyticsWorkspaceId",
     }
     body = script(classic[0].step)
     assert "--method patch" in body, "main's classic SKU alignment stays in the classic path"
     assert "apim-gateway-deployment.py" not in body
+
+
+COMMON_TARGET = REPO_ROOT / "environment_setup/aifactory/bicep/scripts/common-logging-target.sh"
+# The exact name each provider's common pipeline gives the 13-rgLevel deployment.
+COMMON_DEPLOYMENT = {
+    "ado": "esml-cmn-$(dev_test_prod)$(admin_locationSuffix)$(admin_aifactorySuffixRG)"
+           "$(admin_commonResourceSuffix)$(admin_location)-DeplRes",
+    "gha": "esml-cmn-${common_environment}${AIFACTORY_LOCATION_SHORT}${AIFACTORY_SUFFIX}"
+              "${ADMIN_COMMON_RESOURCE_SUFFIX}-DeplRes",
+}
+
+
+@pytest.mark.parametrize("platform", PATHS)
+def test_classic_pool_step_sends_apim_logs_to_the_common_target_unless_skipped(platform):
+    classic = [item for item in deployments(load_pipeline(PATHS[platform])) if item.name == CLASSIC][0]
+    assert classic.parameters["logAnalyticsWorkspaceId"] == "$log_analytics_workspace_id"
+    body = script(classic.step)
+    assert 'log_analytics_workspace_id=""' in body
+    assert 'if [[ "${SKIP_DIAG_APIM:-false}" != "true" ]]; then' in body
+    assert "common-logging-target.sh" in body and COMMON_DEPLOYMENT[platform] in body
+    if platform == "ado":
+        assert step("ado", CLASSIC)["env"]["SKIP_DIAG_APIM"] == "$(skipDiagAPIM)"
+
+
+@pytest.mark.parametrize("outputs,expected,warned", [
+    ('{"logAnalyticsTarget":{"value":{"id":"/subscriptions/s/resourceGroups/r/providers/'
+     'Microsoft.OperationalInsights/workspaces/la"}}}',
+     "/subscriptions/s/resourceGroups/r/providers/Microsoft.OperationalInsights/workspaces/la", False),
+    ('{}', "", True),
+    (None, "", True),
+])
+def test_common_logging_target_reads_the_resolved_workspace_or_warns(tmp_path, outputs, expected, warned):
+    fake = tmp_path / "az"
+    fake.write_text("#!/usr/bin/env bash\n"
+                    'printf "%s\\n" "$*" >> "$AZ_CALLS"\n'
+                    + ("exit 3\n" if outputs is None else f"printf '%s' '{outputs}'\n"), encoding="utf-8")
+    fake.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", AZ_CALLS=str(tmp_path / "calls"))
+    result = subprocess.run(["bash", str(COMMON_TARGET), "sub-1", "esml-cmn-dev-DeplRes"],
+                            env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+    assert ("WARNING" in result.stderr) is warned
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert calls == ["deployment sub show --subscription sub-1 --name esml-cmn-dev-DeplRes "
+                     "--query properties.outputs --output json"]
 
 
 def test_artifacts_are_runner_outputs_only_and_survive_failure():

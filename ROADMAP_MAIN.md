@@ -92,8 +92,8 @@ The following groups summarize the additional published commit history, not a cl
 
 ### Logging: hub workspace, retention and coverage (branch, 14 December 2026)
 
-Source on branch `claude/wizardly-carson-f2ha2z`, for the next release. **Not merged to main and not deployed**:
-what-if and a Spider demo deployment are still pending. Guide: [logging in ESAF](environment_setup/aifactory/bicep/modules/diagnostics/readme.md).
+Merged to main (ec6ba038) and backported to release/v1.24, v1.25 and v1.26. **Not deployed**: what-if and a
+Spider demo deployment are still pending. Guide: [logging in ESAF](environment_setup/aifactory/bicep/modules/diagnostics/readme.md).
 
 | Change | Setting (default) | Upgrade effect |
 |---|---|---|
@@ -105,6 +105,9 @@ what-if and a Spider demo deployment are still pending. Guide: [logging in ESAF]
 | Logic Apps Consumption sends logs and metrics | none | New workflows only |
 | AKS Container Insights (ContainerLogV2, managed identity) | `enableAksContainerInsights` (`false`) | None while false; new clusters only |
 | AI gateway APIM resource logs, through the reviewed runner | `logAnalyticsWorkspaceId` in the gateway JSON; `skipDiagAPIM` (`false`) | None until the gateway configuration names a workspace |
+| AI gateway APIM resource logs, through the classic step: the workspace the common pipeline resolved | `skipDiagAPIM` (`false`) | The next AI gateway run adds `aifactory-apim-diagnostics` to the existing APIM |
+| Health events and metrics of the AKS `kubernetes` Standard Load Balancer (outbound type `loadBalancer`) | `enableLoadBalancerDiagnostics` (Bicep, `true`) | New clusters; an existing one with `updateDiagnosticSettings` |
+| AKS control-plane setting on an existing cluster, without deploying it again | `updateDiagnosticSettings` | None while false |
 
 ## 3. Reconcile the old v1.24 roadmap
 

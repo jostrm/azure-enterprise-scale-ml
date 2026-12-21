@@ -235,6 +235,12 @@ steps:
           exit 1
         fi
       fi
+      # APIM resource logs go to the workspace the common pipeline resolved (modules/diagnostics/readme.md).
+      log_analytics_workspace_id=""
+      if [[ "${SKIP_DIAG_APIM:-false}" != "true" ]]; then
+        log_analytics_workspace_id="$(bash "scripts/common-logging-target.sh" "$(dev_test_prod_sub_id)" \
+          "esml-cmn-$(dev_test_prod)$(admin_locationSuffix)$(admin_aifactorySuffixRG)$(admin_commonResourceSuffix)$(admin_location)-DeplRes")"
+      fi
       az deployment sub create \
         --name "aigw-apim-$(dev_test_prod)-$(Build.BuildId)" \
         --subscription "$apimSubscriptionId" \
@@ -251,8 +257,10 @@ steps:
         --parameters retryCount="$(apimGatewayRetryCount)" \
         --parameters assignOpenAIUserRole="$(apimGatewayAssignOpenAIUserRole)" \
         --parameters apimManagedIdentityPrincipalId="$(apimGatewayManagedIdentityPrincipalId)" \
-        --parameters azureOpenAIBackends='$(apimGatewayBackendsJson)'
+        --parameters azureOpenAIBackends='$(apimGatewayBackendsJson)' \
+        --parameters logAnalyticsWorkspaceId="$log_analytics_workspace_id"
   env:
+    SKIP_DIAG_APIM: $(skipDiagAPIM)
     apimGatewayResourceGroup: $(apimGatewayResourceGroup)
     apimGatewayServiceName: $(apimGatewayServiceName)
     apimGatewayAggregateTpm: $(apimGatewayAggregateTpm)
