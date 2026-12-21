@@ -18,15 +18,19 @@ Backported from main. The full guide is
   phases that follow.
 - **`updateDiagnosticSettings: "true"`** for one run rewrites ESAF's diagnostic
   settings on existing resources, for example after the workspace changed.
-- **More coverage:** the Azure Monitor Agent on the admin VM and on new project VMs
-  (`enableVmMonitoring`, default `true`); the shared container registry
+- **More coverage:** the Azure Monitor Agent on the admin VM and on project VMs,
+  existing ones included, without deploying the VM again (`enableVmMonitoring`,
+  default `true`); the shared container registry
   (`skipDiagACR`, default `false`); Logic Apps Consumption; and Container Insights
   on a new AKS cluster (`enableAksContainerInsights`, default `false`).
-- **Defaults changed:** `skipDiagAOAI` and `skipDiagDocIntelligence` are now
-  `false`. With `skipDiagACR`, they are now pipeline settings.
+- **Defaults changed, as on `main`:** `skipDiagAOAI`, `skipDiagDocIntelligence`,
+  `skipDiagAISearch` and `skipDiagAIServices` are now `false`. With `skipDiagACR`,
+  they are now pipeline settings.
 
-The next run therefore adds diagnostic settings to the shared registry, Document
-Intelligence and an existing Azure OpenAI account, and the agent to the admin VM.
+The next run therefore adds diagnostic settings to the shared registry, AI Search,
+Document Intelligence and an existing Azure OpenAI account (AI Services: new
+accounts, or existing ones with `updateDiagnosticSettings`), and the agent to the
+admin VM and an existing project VM.
 If an Azure Policy already sends the same categories to the same workspace, set
 the matching skip flag to `"true"` first (for the VM agent: `enableVmMonitoring:
 "false"`). With hub logging off, every log stays in the common workspace of its

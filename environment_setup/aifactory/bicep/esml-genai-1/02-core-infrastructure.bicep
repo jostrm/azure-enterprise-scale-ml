@@ -751,6 +751,24 @@ module vmPrivate '../modules/virtualMachinePrivate.bicep' = if(!vmExists && enab
   ]
 }
 
+// An existing project VM is never deployed again here (its image, password and Key Vault secrets stay as they
+// are). Monitoring attaches to it on a rerun: the Azure Monitor Agent uses the system-assigned identity that
+// virtualMachinePrivate.bicep has always given the VM.
+module vmMonitoringExisting '../modules/monitoring/existingVmMonitoring.bicep' = if(vmExists && enableProjectVM == true && enableVmMonitoring) {
+  scope: resourceGroup(subscriptionIdDevTestProd, targetResourceGroup)
+  name: take('02-vmMon4${deploymentProjSpecificUniqueSuffix}', 64)
+  params: {
+    vmName: vmName
+    location: location
+    osType: 'Windows'
+    logAnalyticsWorkspaceId: logAnalyticsWorkspace.id
+    tags: tagsProject
+  }
+  dependsOn: [
+    existingTargetRG
+  ]
+}
+
 // ============== BING SEARCH ==============
 
 // ============== KEY VAULT SEEDING ==============

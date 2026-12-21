@@ -19,6 +19,8 @@ steps:
     skipDiagACR: $(skipDiagACR)
     skipDiagAOAI: $(skipDiagAOAI)
     skipDiagDocIntelligence: $(skipDiagDocIntelligence)
+    skipDiagAISearch: $(skipDiagAISearch)
+    skipDiagAIServices: $(skipDiagAIServices)
     centralDnsZoneByPolicyInHub: $(centralDnsZoneByPolicyInHub)
     enableAIFactoryHub: $(enableAIFactoryHub)
     privDnsSubscription_param: $(privDnsSubscription_param)

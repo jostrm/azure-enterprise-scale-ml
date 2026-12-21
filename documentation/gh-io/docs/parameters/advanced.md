@@ -212,7 +212,9 @@ explicitly selected.
 | `SKIP_DIAG_ACR` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | Container registry diagnostic settings |
 | `SKIP_DIAG_AOAI` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | Existing Azure OpenAI diagnostic setting |
 | `SKIP_DIAG_DOC_INTELLIGENCE` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | Document Intelligence diagnostic setting |
-| `ENABLE_VM_MONITORING` | `true` | O | keep-as-is. **otherwise** `false` | Azure Monitor Agent on the admin VM and new project VMs |
+| `SKIP_DIAG_AI_SEARCH` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | AI Search diagnostic setting |
+| `SKIP_DIAG_AI_SERVICES` | `false` | O | keep-as-is. **otherwise** `true` when an Azure Policy already sends the same categories (409) | AI Services diagnostic setting |
+| `ENABLE_VM_MONITORING` | `true` | O | keep-as-is. **otherwise** `false` | Azure Monitor Agent on the admin VM and project VMs, existing ones included |
 
 ---
 

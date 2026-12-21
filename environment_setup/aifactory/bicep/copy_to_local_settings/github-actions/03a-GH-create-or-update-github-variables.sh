@@ -326,6 +326,8 @@ repo_level_vars=(
   "SKIP_DIAG_ACR"
   "SKIP_DIAG_AOAI"
   "SKIP_DIAG_DOC_INTELLIGENCE"
+  "SKIP_DIAG_AI_SEARCH"
+  "SKIP_DIAG_AI_SERVICES"
   
   # === RBAC model ===
   "USE_AD_GROUPS"

@@ -32,6 +32,8 @@ SETTINGS: dict[str, tuple[str, str]] = {
     "skipDiagACR": ("false", "bool"),
     "skipDiagAOAI": ("false", "bool"),
     "skipDiagDocIntelligence": ("false", "bool"),
+    "skipDiagAISearch": ("false", "bool"),
+    "skipDiagAIServices": ("false", "bool"),
     # Own-hub intent; the templates now pass it to Bicep, so an older variables file needs its default too.
     "enableAIFactoryHub": ("false", "bool"),
 }

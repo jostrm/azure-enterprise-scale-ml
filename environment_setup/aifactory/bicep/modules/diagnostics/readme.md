@@ -110,7 +110,7 @@ category group and `AllMetrics`. **New** marks what this release added or turned
 | Service | Bicep | What ESAF sends | Switch |
 |---|---|---|---|
 | Azure Kubernetes Service | `modules/aksCluster.bicep`, `modules/monitoring/aksContainerInsights.bicep` | **New:** Container Insights on a new cluster when switched on: the monitoring add-on with managed identity authentication and a data collection rule for ContainerLogV2, Kube events and inventory. Release 1.24 sends no control-plane logs. | `enableAksContainerInsights`, default `false` |
-| Virtual machines (admin and project VM) | `modules/monitoring/vmMonitoring.bicep` | **New:** Azure Monitor Agent with a data collection rule: performance counters plus System and Application events (Warning and above). The module also supports Linux (Syslog); ESAF's VMs are Windows. The admin VM gets it on the next common run; a project VM only when it is created, because release 1.24 never deploys an existing project VM again. | `enableVmMonitoring`, default `true` |
+| Virtual machines (admin and project VM) | `modules/monitoring/vmMonitoring.bicep` | **New:** Azure Monitor Agent with a data collection rule: performance counters plus System and Application events (Warning and above). The module also supports Linux (Syslog); ESAF's VMs are Windows. The admin VM gets it on the next common run. An existing project VM gets it on the next project run through `existingVmMonitoring.bicep`, which adds only the agent, the rule and the association: release 1.24 never deploys an existing project VM again. | `enableVmMonitoring`, default `true` |
 | App Service | `webAppsDiagnostics.bicep` | On | |
 | Azure Functions | `functionAppsDiagnostics.bicep` | On | |
 | Azure Container Apps | `containerAppsDiagnostics.bicep`, `containerappsEnv.bicep` | Environment app logs, AllMetrics per app | |
@@ -125,14 +125,15 @@ category group and `AllMetrics`. **New** marks what this release added or turned
 | Event Hubs | AVM `event-hub/namespace` in `11-integration.bicep` | On, for a new namespace | |
 | Logic Apps Consumption | AVM `logic/workflow` in `11-integration.bicep` | **New:** `allLogs` and `AllMetrics` for a new workflow | |
 | Logic Apps Standard | none | Release 1.24 sets no diagnostic setting. Use the Azure Policy initiative below. | |
-| Azure AI Search | `aiSearchDiagnostics.bicep` | Opt-in | `skipDiagAISearch`, default `true` (Bicep only) |
+| Azure AI Search | `aiSearchDiagnostics.bicep` | **New:** on by default, also for an existing search service | `skipDiagAISearch`, default `false` (was `true`) |
 | API Management (AI gateway) | none | Release 1.24 sets no diagnostic setting on the APIM. Use the Azure Policy initiative below. | |
 | Document Intelligence | `cognitiveServicesDiagnostics.bicep` | **New:** on by default | `skipDiagDocIntelligence`, default `false` (was `true`) |
-| AI Services, Content Safety, Speech, Vision | `cognitiveServicesDiagnostics.bicep` | Opt-in | `skipDiagAIServices`, `skipDiagContentSafety`, `skipDiagSpeech`, `skipDiagVision`, default `true` (Bicep only) |
+| AI Services | `cognitiveServicesDiagnostics.bicep` | **New:** on by default for a new account; an existing one with `updateDiagnosticSettings` | `skipDiagAIServices`, default `false` (was `true`) |
+| Content Safety, Speech, Vision | `cognitiveServicesDiagnostics.bicep` | Opt-in | `skipDiagContentSafety`, `skipDiagSpeech`, `skipDiagVision`, default `true` (Bicep only) |
 
 "Bicep only" means the flag is a parameter of `03-cognitive-services.bicep` that the pipelines don't pass; the
-three flags whose default this release changed (`skipDiagACR`, `skipDiagAOAI`, `skipDiagDocIntelligence`) are
-pipeline settings too.
+five flags whose default this release changed (`skipDiagACR`, `skipDiagAOAI`, `skipDiagDocIntelligence`,
+`skipDiagAISearch`, `skipDiagAIServices`) are pipeline settings too.
 
 To cover anything Bicep doesn't create, such as the AKS load balancer or resources teams add by hand, assign
 the built-in Azure Policy initiative **Enable allLogs category group resource logging for supported resources to
@@ -144,8 +145,9 @@ The `skipDiag*` flags avoid a conflict with Azure Policy. They were added to `03
 June 2026: in tenants where a policy (`DeployIfNotExists`, "Deploy diagnostic settings for Cognitive Services
 to Log Analytics workspace") already created a setting called `default`, ARM rejected the second one: *Data
 sink '&lt;workspaceId&gt;' is already used in diagnostic setting 'default' for category 'Audit'.* They have
-defaulted to `true` since. This release sets `skipDiagAOAI` and `skipDiagDocIntelligence` to `false` and makes
-them, with the new `skipDiagACR`, pipeline settings so that you can turn each one off again.
+defaulted to `true` since. This release sets `skipDiagAOAI`, `skipDiagDocIntelligence`, `skipDiagAISearch` and
+`skipDiagAIServices` to `false`, as on `main`, and makes them, with the new `skipDiagACR`, pipeline settings so
+that you can turn each one off again.
 
 Separately, `csOpenAI.bicep` creates its own setting for a new Azure OpenAI account. That is why the module in
 `03-cognitive-services.bicep` runs only for an account that already existed: a second setting would conflict.
@@ -174,8 +176,9 @@ without any flag:
 
 - the shared container registry (`skipDiagACR`),
 - Document Intelligence and an existing Azure OpenAI account (`skipDiagDocIntelligence`, `skipDiagAOAI`),
-- the Azure Monitor Agent and data collection rule on the admin VM (`enableVmMonitoring`),
-- AI Search, when you set `skipDiagAISearch` to `false`.
+- the Azure Monitor Agent and data collection rule on the admin VM and an existing project VM
+  (`enableVmMonitoring`),
+- AI Search (`skipDiagAISearch`).
 
 Set the switch first if you don't want that, for example when a policy already owns the setting.
 
@@ -217,6 +220,7 @@ collection endpoint in the scope; ESAF doesn't create one.
 | `enableAksContainerInsights` | `ENABLE_AKS_CONTAINER_INSIGHTS` | `enableAksContainerInsights` | `false` |
 | `skipDiagACR` | `SKIP_DIAG_ACR` | `skipDiagACR` | `false` |
 | `skipDiagAOAI`, `skipDiagDocIntelligence` | `SKIP_DIAG_AOAI`, `SKIP_DIAG_DOC_INTELLIGENCE` | same as Azure DevOps | `false` (was `true`) |
+| `skipDiagAISearch`, `skipDiagAIServices` | `SKIP_DIAG_AI_SEARCH`, `SKIP_DIAG_AI_SERVICES` | same as Azure DevOps | `false` (was `true`) |
 
 The hub mode itself comes from `centralDnsZoneByPolicyInHub`, `enableAIFactoryHub`,
 `privDnsSubscription_param` and `privDnsResourceGroup_param`. Logging adds no hub setting of its own.

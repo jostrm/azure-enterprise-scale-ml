@@ -136,6 +136,8 @@ variables:
   skipDiagACR: "false" # <optional>Skip the diagnostic setting of the shared and project container registries<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
   skipDiagAOAI: "false" # <optional>Skip the diagnostic setting of an existing Azure OpenAI account<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
   skipDiagDocIntelligence: "false" # <optional>Skip the Document Intelligence diagnostic setting<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
+  skipDiagAISearch: "false" # <optional>Skip the AI Search diagnostic setting<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
+  skipDiagAIServices: "false" # <optional>Skip the AI Services diagnostic setting<default>false<keep-as-is> <otherwise> true when an Azure Policy already sends the same categories to the same workspace (409).
   # ============================================================================
   # MANDATORY(CHANGE RARELY): AI Factory scale set.
   # WHAT: 

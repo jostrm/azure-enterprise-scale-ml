@@ -3039,6 +3039,8 @@ steps:
      --parameters updateDiagnosticSettings="$(updateDiagnosticSettings)" \
      --parameters skipDiagAOAI="$(skipDiagAOAI)" \
      --parameters skipDiagDocIntelligence="$(skipDiagDocIntelligence)" \
+     --parameters skipDiagAISearch="$(skipDiagAISearch)" \
+     --parameters skipDiagAIServices="$(skipDiagAIServices)" \
      --parameters "@../../../../aifactory/parameters/dynamicNetworkParams.json" \
      --parameters env="$(dev_test_prod)" \
      --parameters projectNumber="$(project_number_000)" \

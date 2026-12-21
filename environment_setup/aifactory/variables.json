@@ -87,6 +87,8 @@
     "skipDiagACR": "false",
     "skipDiagAOAI": "false",
     "skipDiagDocIntelligence": "false",
+    "skipDiagAISearch": "false",
+    "skipDiagAIServices": "false",
     "admin_aifactorySuffixRG": "-001",
     "dev_sub_id": "<todo>_SubID",
     "test_sub_id": "<todo>_SubID",

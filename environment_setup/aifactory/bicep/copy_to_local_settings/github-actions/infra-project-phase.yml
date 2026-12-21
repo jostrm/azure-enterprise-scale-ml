@@ -250,6 +250,8 @@ jobs:
       enableAIDocIntelligence: ${{ vars.ENABLE_AI_DOC_INTELLIGENCE || 'false' }}
       skipDiagAOAI: ${{ vars.SKIP_DIAG_AOAI || 'false' }}
       skipDiagDocIntelligence: ${{ vars.SKIP_DIAG_DOC_INTELLIGENCE || 'false' }}
+      skipDiagAISearch: ${{ vars.SKIP_DIAG_AI_SEARCH || 'false' }}
+      skipDiagAIServices: ${{ vars.SKIP_DIAG_AI_SERVICES || 'false' }}
       skipDiagACR: ${{ vars.SKIP_DIAG_ACR || 'false' }}
       enableContentSafety: ${{ vars.ENABLE_CONTENT_SAFETY || 'false' }}
       enableBing: ${{ vars.ENABLE_BING || 'false' }}
@@ -2313,6 +2315,8 @@ jobs:
               --parameters updateDiagnosticSettings="${{ env.updateDiagnosticSettings }}" \
               --parameters skipDiagAOAI="${{ env.skipDiagAOAI }}" \
               --parameters skipDiagDocIntelligence="${{ env.skipDiagDocIntelligence }}" \
+              --parameters skipDiagAISearch="${{ env.skipDiagAISearch }}" \
+              --parameters skipDiagAIServices="${{ env.skipDiagAIServices }}" \
               --parameters @"./aifactory/parameters/dynamicNetworkParams.json" \
               --parameters env="${{ env.dev_test_prod }}" \
               --parameters projectNumber="${{ env.project_number_000 }}" \

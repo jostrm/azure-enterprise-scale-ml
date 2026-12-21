@@ -84,10 +84,10 @@ var laTargetParts = split('${logAnalyticsWorkspaceId}/////////', '/')
 //    for category 'Audit'."
 @description('Skip the diagnostic setting of an existing Azure OpenAI account. Default false: resource logs to Log Analytics. Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
 param skipDiagAOAI bool = false
-@description('Skip creating the AI Search diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
-param skipDiagAISearch bool = true
-@description('Skip creating the AI Services diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
-param skipDiagAIServices bool = true
+@description('Skip the AI Search diagnostic setting. Default false: resource logs to Log Analytics. Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
+param skipDiagAISearch bool = false
+@description('Skip the AI Services diagnostic setting. Default false: resource logs to Log Analytics. Set true when an Azure Policy deployIfNotExists already sends the same categories to the same workspace (409).')
+param skipDiagAIServices bool = false
 @description('Skip creating the Content Safety diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')
 param skipDiagContentSafety bool = true
 @description('Skip creating the Vision diagnostic setting (default true: Azure Policy deployIfNotExists typically manages one).')

@@ -594,7 +594,8 @@ VM_MODULE = BICEP / "modules/virtualMachinePrivate.bicep"
 VM_MONITORING = BICEP / "modules/monitoring/vmMonitoring.bicep"
 AKS = BICEP / "modules/aksCluster.bicep"
 TEMPLATE_DEFAULTS = {"skipDiagACR": "false", "enableVmMonitoring": "true",
-                     "enableAksContainerInsights": "false", "skipDiagAOAI": "false", "skipDiagDocIntelligence": "false"}
+                     "enableAksContainerInsights": "false", "skipDiagAOAI": "false", "skipDiagDocIntelligence": "false",
+                     "skipDiagAISearch": "false", "skipDiagAIServices": "false"}
 
 
 def condition(source: str, symbol: str) -> str:
@@ -623,6 +624,12 @@ def test_document_intelligence_and_existing_openai_send_logs_by_default():
     source = text(GENAI / "03-cognitive-services.bicep")
     assert "param skipDiagAOAI bool = false\n" in source
     assert "param skipDiagDocIntelligence bool = false\n" in source
+
+
+def test_ai_search_and_ai_services_send_logs_by_default_as_on_main():
+    source = text(GENAI / "03-cognitive-services.bicep")
+    assert "param skipDiagAISearch bool = false\n" in source
+    assert "param skipDiagAIServices bool = false\n" in source
 
 
 def test_vm_monitoring_module_installs_the_agent_and_routes_guest_data_to_the_workspace():
@@ -663,6 +670,23 @@ def test_admin_and_project_vms_are_monitored_by_default(path, symbol, workspace,
     _, body = module_body(source, symbol)
     assert "enableVmMonitoring: enableVmMonitoring\n" in body
     assert f"logAnalyticsWorkspaceId: {workspace}\n" in body
+
+
+def test_an_existing_project_vm_gets_monitoring_without_being_deployed_again():
+    source = text(GENAI / "02-core-infrastructure.bicep")
+    assert condition(source, "vmMonitoringExisting") == "(vmExists&&enableProjectVM==true&&enableVmMonitoring)"
+    header, body = module_body(source, "vmMonitoringExisting")
+    assert "'../modules/monitoring/existingVmMonitoring.bicep'" in header
+    for line in ("vmName: vmName", "location: location", "osType: 'Windows'",
+                 "logAnalyticsWorkspaceId: logAnalyticsWorkspace.id"):
+        assert line + "\n" in body, line
+    wrapper = text(BICEP / "modules/monitoring/existingVmMonitoring.bicep")
+    # Only the agent, the rule and the association: no VM, NIC or Key Vault secret resource.
+    assert "Microsoft.Compute/virtualMachines@" not in wrapper and "secrets@" not in wrapper
+    assert "module monitoring 'vmMonitoring.bicep'" in wrapper
+    assert "workspaceLocation: workspace.location\n" in wrapper
+    # The VM itself, its password and its Key Vault secrets are not touched on a rerun.
+    assert "adminPassword" not in body and "keyvaultName" not in body
 
 
 def test_aks_container_insights_is_optional_and_uses_managed_identity_and_container_log_v2():
@@ -712,8 +736,10 @@ def test_postgresql_and_container_apps_diagnostics_follow_the_update_switch():
     (GHA_PHASE, "02-core-infrastructure.bicep", ("skipDiagACR", "enableVmMonitoring"), "${{{{ env.{} }}}}"),
     (ADO_SERVICES, "05-compute-services.bicep", ("enableAksContainerInsights",), "$({})"),
     (GHA_PHASE, "05-compute-services.bicep", ("enableAksContainerInsights",), "${{{{ env.{} }}}}"),
-    (ADO_SERVICES, "03-cognitive-services.bicep", ("skipDiagAOAI", "skipDiagDocIntelligence"), "$({})"),
-    (GHA_PHASE, "03-cognitive-services.bicep", ("skipDiagAOAI", "skipDiagDocIntelligence"), "${{{{ env.{} }}}}"),
+    (ADO_SERVICES, "03-cognitive-services.bicep",
+     ("skipDiagAOAI", "skipDiagDocIntelligence", "skipDiagAISearch", "skipDiagAIServices"), "$({})"),
+    (GHA_PHASE, "03-cognitive-services.bicep",
+     ("skipDiagAOAI", "skipDiagDocIntelligence", "skipDiagAISearch", "skipDiagAIServices"), "${{{{ env.{} }}}}"),
 ])
 def test_both_providers_pass_the_coverage_settings(path, module, names, expected):
     found = [item for item in deployments(load_pipeline(path)) if item.module == module]
@@ -726,7 +752,8 @@ def test_both_providers_pass_the_coverage_settings(path, module, names, expected
 def test_github_jobs_default_the_coverage_settings_like_the_templates():
     variables = {"skipDiagACR": "SKIP_DIAG_ACR", "enableVmMonitoring": "ENABLE_VM_MONITORING",
                  "enableAksContainerInsights": "ENABLE_AKS_CONTAINER_INSIGHTS",
-                 "skipDiagAOAI": "SKIP_DIAG_AOAI", "skipDiagDocIntelligence": "SKIP_DIAG_DOC_INTELLIGENCE"}
+                 "skipDiagAOAI": "SKIP_DIAG_AOAI", "skipDiagDocIntelligence": "SKIP_DIAG_DOC_INTELLIGENCE",
+                 "skipDiagAISearch": "SKIP_DIAG_AI_SEARCH", "skipDiagAIServices": "SKIP_DIAG_AI_SERVICES"}
     common = {job: env for job, env in gha_jobs_env(GHA_COMMON).items() if job.startswith("common-")}
     for job, env in common.items():
         for name in ("skipDiagACR", "enableVmMonitoring"):
@@ -751,7 +778,8 @@ def test_settings_templates_carry_the_coverage_defaults():
     environment = (CLS / "github-actions/.env.template").read_text(encoding="utf-8")
     names = {"skipDiagACR": "SKIP_DIAG_ACR", "enableVmMonitoring": "ENABLE_VM_MONITORING",
              "enableAksContainerInsights": "ENABLE_AKS_CONTAINER_INSIGHTS", "skipDiagAOAI": "SKIP_DIAG_AOAI",
-             "skipDiagDocIntelligence": "SKIP_DIAG_DOC_INTELLIGENCE"}
+             "skipDiagDocIntelligence": "SKIP_DIAG_DOC_INTELLIGENCE",
+             "skipDiagAISearch": "SKIP_DIAG_AI_SEARCH", "skipDiagAIServices": "SKIP_DIAG_AI_SERVICES"}
     sections = [value for value in configuration.values() if isinstance(value, dict)] or [configuration]
     for name, variable in names.items():
         assert variables[name] == TEMPLATE_DEFAULTS[name], name
