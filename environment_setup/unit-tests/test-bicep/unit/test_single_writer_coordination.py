@@ -498,7 +498,9 @@ def test_repository_deletion_atomically_claims_full_union_and_persists_exact_rec
 def test_repository_deletion_preclaim_failure_has_no_azure_writes(monkeypatch, workspace, failure):
     documents, provider, cloud = deletion_setup()
     if failure == "inventory":
+        # 63cdb13f: an NSG's etag alone is volatile (never compared), so the reviewed inventory changes by a rule.
         cloud.bodies[tl.NSG.lower()]["etag"] = '"changed"'
+        cloud.bodies[tl.NSG.lower()]["properties"]["securityRules"] = [{"name": "unreviewed"}]
     if failure == "private":
         provider.public = True
     if failure in ("revision", "unregistered"):
