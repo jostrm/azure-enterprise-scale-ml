@@ -168,6 +168,7 @@ KNOWN_MISSING = {
     "azureDevOpsTenantId",  # ADO organization authentication tenant; GHA has no organization tenant.
     "adminVMBuildAgentPool",  # ADO agent pool; GHA selects runners by selfHostedRunnerLabel.
     "adminVMBuildAgentName",  # ADO Agent.Name demand; no equivalent GHA agent-name demand.
+    "enablePushOnACR",  # ADO-only project-pipeline Common ACR access repair; no GHA step reads it.
     "dev_service_connection",
     "test_service_connection",
     "prod_service_connection",
