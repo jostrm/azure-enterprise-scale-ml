@@ -114,7 +114,7 @@ category group and `AllMetrics`. **New** marks what this release added or turned
 | App Service | `webAppsDiagnostics.bicep` | On | |
 | Azure Functions | `functionAppsDiagnostics.bicep` | On | |
 | Azure Container Apps | `containerAppsDiagnostics.bicep`, `containerappsEnv.bicep` | Environment app logs, AllMetrics per app | |
-| Azure Container Instances | Kong edge gateway (`environment_setup/aigateway/kong`) | **New:** opt-in container stdout (`ContainerInstanceLogs`) to an existing workspace. ACI only accepts the workspace customer ID and shared key, and ingestion must reach the workspace publicly; the key is a pipeline secret. | `kongGatewayLogAnalyticsEnabled`, default `false` |
+| Azure Container Instances | Kong edge gateway (`environment_setup/aigateway/kong`) | **New:** opt-in container stdout (`ContainerInstanceLogs`) to an existing workspace: metadata only, one JSON line per request from the `aifactory-finops` plugin, no client address, path, header or credential. ACI only accepts the workspace customer ID and shared key, and ingestion must reach the workspace publicly; the key is a pipeline secret. | `kongGatewayLogAnalyticsEnabled`, default `false` |
 | Azure Container Registry | `containerRegistryDiagnostics.bicep` | Project registry. **New:** the shared registry `acrcommon…`, set on every common pipeline run. | `skipDiagACR`, default `false` |
 | Azure Load Balancer | `modules/diagnostics/loadBalancerDiagnostics.bicep` | **New:** health events (`LoadBalancerHealthEvent`) and `AllMetrics` of the `kubernetes` Standard Load Balancer that AKS creates in its node resource group, for outbound type `loadBalancer` (the default). A new cluster gets it on creation; an existing one with `updateDiagnosticSettings`. With `userDefinedRouting` AKS creates no such load balancer. | `enableLoadBalancerDiagnostics` (Bicep only), default `true` |
 | Storage accounts | `storageAccountDiagnostics.bicep` | On: account plus blob, file, queue and table | |
@@ -146,7 +146,9 @@ If the common pipeline hasn't run for that environment yet, the step warns and d
 with the workspace customer ID and shared key. Collection stays opt-in: set `kongGatewayLogAnalyticsEnabled:
 "true"`, the workspace customer ID (a UUID, not the resource ID) and the key as a secret variable (Azure DevOps)
 or environment secret (GitHub). The pipeline writes the three values to a private parameters file, never to the
-command line.
+command line. What reaches the workspace is metadata only, as on `main`: Kong's access and error logs are off
+(`kong-aci.bicep`) and the `aifactory-finops` plugin writes one JSON line per request with the edge request ID,
+status, duration and, when APIM returns them, the correlation ID and the project APIM authorized.
 
 To cover anything Bicep doesn't create, such as resources teams add by hand, assign
 the built-in Azure Policy initiative **Enable allLogs category group resource logging for supported resources to

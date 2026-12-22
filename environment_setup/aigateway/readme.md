@@ -173,7 +173,7 @@ Kong runs in **DB-less declarative mode**. The config file defines:
 | `rate-limiting` | Per service | 60 req/min for general, 30 req/min for chat |
 | `request-size-limiting` | Per service | Max 4 MB payload |
 | `correlation-id` | Global | Adds `X-Request-ID` for tracing |
-| `file-log` | Global | Logs to stdout |
+| `aifactory-finops` | Global | Metadata only: one JSON line per request on stdout (edge request ID, status, duration, the project APIM authorized). Kong's own access and error logs are off. |
 
 ### Request Flow
 

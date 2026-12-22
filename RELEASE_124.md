@@ -26,7 +26,9 @@ Backported from main. The full guide is
   metrics of the AKS `kubernetes` load balancer (new clusters, existing ones with
   `updateDiagnosticSettings`); the AI gateway APIM (`skipDiagAPIM`, default
   `false`); opt-in Kong container logs on ACI (`kongGatewayLogAnalyticsEnabled`,
-  workspace key as a pipeline secret); and Container Insights on a new AKS
+  workspace key as a pipeline secret), metadata only as on `main`: the
+  `aifactory-finops` plugin replaces `file-log`, and Kong's own access and error
+  logs are off, so `az container logs` no longer shows request lines; and Container Insights on a new AKS
   cluster (`enableAksContainerInsights`, default `false`).
 - **Defaults changed, as on `main`:** `skipDiagAOAI`, `skipDiagDocIntelligence`,
   `skipDiagAISearch` and `skipDiagAIServices` are now `false`. With `skipDiagACR`,
