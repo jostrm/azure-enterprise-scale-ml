@@ -50,7 +50,11 @@ def test_exact_bootstrap_untagged_child_requires_its_own_receipt():
 
 
 @pytest.mark.parametrize("defect", ["missing-proof", "body", "etag", "type", "scope", "owner", "receipt", "source", "shared"])
-def test_exact_bootstrap_instance_and_source_changes_block(defect):
+def test_exact_bootstrap_instance_and_source_changes_block(defect, monkeypatch):
+    if defect == "etag":
+        # 63cdb13f: an NSG rule's etag is volatile (never compared). Prove a recreated etag blocks for a kind whose
+        # etag the proof keeps; test_a_rewritten_volatile_rule_etag_alone_never_blocks covers the real rule.
+        monkeypatch.setitem(fl.VOLATILE_FIELDS, "microsoft.network/networksecuritygroups/securityrules", ())
     cloud = ClosureCloud()
     document = exact_document(cloud)
     proof = document["deployment"]["bootstrap_foundation"]
@@ -76,6 +80,16 @@ def test_exact_bootstrap_instance_and_source_changes_block(defect):
         row["body_hash"] = fl.digest(cloud.bodies[RULE.lower()])
     with pytest.raises(fl.Blocked):
         fl.bootstrap_ownership_snapshot(cloud, document)
+
+
+def test_a_rewritten_volatile_rule_etag_alone_never_blocks():
+    # 63cdb13f (2026-11-02): the platform rewrites NSG and security rule etags, so they are not part of the proof.
+    cloud = ClosureCloud()
+    document = exact_document(cloud)
+    assert document["deployment"]["bootstrap_foundation"]["resources"][RULE.lower()]["etag"] is None
+    cloud.bodies[RULE.lower()]["etag"] = '"recreated"'
+    assert set(fl.bootstrap_ownership_snapshot(cloud, document)) == set(
+        document["deployment"]["bootstrap_foundation"]["resources"])
 
 
 @pytest.mark.parametrize("fields", [["body_hash"], ["etag"], ["body_hash", "etag"]])
