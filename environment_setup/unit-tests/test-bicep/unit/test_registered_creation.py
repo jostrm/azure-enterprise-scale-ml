@@ -377,7 +377,7 @@ def test_layout_preserves_saved_legacy(tmp_path):
     (True, "AIF_SCALESET_SUFFIX", "003"), (True, "AIF_RUNNER_MODE", "self-hosted"),
     (True, "AIF_TEAM_GROUP_ID", str(uuid4())), (False, "AIF_RUNNER_VM_OS", "linux"),
     (False, "ADO_RUNNER_MODE", "s"), (False, "GHA_UNMAPPED_OPTION", "yes"),
-    (False, "GITHUB_UNMAPPED_OPTION", "yes"), (False, "AIF_NETWORK_MODE", "pub"),
+    (False, "GITHUB_UNMAPPED_OPTION", "yes"), (False, "AIF_NETWORK_MODE", "advanced"),
 ])
 def test_unmapped_modern_shell_settings_fail_closed(tmp_path, simple, name, value):
     args = CREATION.parser().parse_args(["gha", "--non-interactive"])
