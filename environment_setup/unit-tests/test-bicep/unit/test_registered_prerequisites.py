@@ -3081,7 +3081,9 @@ def test_private_dns_zones_are_written_concurrently_within_the_worker_bound(work
     runtime = HeldDnsWrites(workers)
     plan = core.prepare(**external_arguments(workspace, setup=False), runtime=runtime)
     chains = private_dns_chains(plan)
-    assert workers == 8 and len(chains) == 59 and all(len(chain) == 3 for chain in chains)
+    # 60 central zones since cbe9c82f added privatelink.redis.azure.net (Azure Managed Redis).
+    assert len(core.aifactory_private_dns.configuration(SUB, "rg", "swedencentral", "sdc")["zones"]) == 60
+    assert workers == 8 and len(chains) == 60 and all(len(chain) == 3 for chain in chains)
     result = execute(plan, workspace, runtime)
     assert result["status"] == "succeeded", result
     assert runtime.most == workers
