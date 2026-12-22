@@ -87,6 +87,14 @@ class FakeConnection:
         self.closed, self.busy, self.sock = True, False, None
 
 
+@pytest.fixture(autouse=True)
+def no_ambient_proxy(monkeypatch):
+    """These reads exercise the direct pooled path. urllib's default ProxyHandler would route them through a host
+    proxy (HTTPS_PROXY), which KeepAliveHTTPSHandler deliberately leaves to urllib's tunnel: a real socket."""
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def handler_for(server, **options):
     return fl.KeepAliveHTTPSHandler(connection_factory=server, **options)
 
