@@ -55,4 +55,4 @@ $summary = foreach ($item in $plan) {
     }
     [pscustomobject]@{ Kind = $item.Kind; Name = $item.Name; Result = $result }
 }
-$summary | Format-Table -AutoSize | Out-String | Write-Output
+$summary | Format-Table -AutoSize | Out-String -Width 4096 | Write-Output

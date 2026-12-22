@@ -59,7 +59,7 @@ $foreign = @($plan | Where-Object State -EQ 'Foreign')
 if ($foreign) {
     throw "Not created by this kit, so not overwritten: $(($foreign | ForEach-Object { "$($_.Kind) $($_.Name)" }) -join '; '). Rename or remove them first."
 }
-$plan | Format-Table Kind, Name, State -AutoSize | Out-String | Write-Host
+$plan | Format-Table Kind, Name, State -AutoSize | Out-String -Width 4096 | Write-Host
 
 $target = "assignment '$AssignmentName' at $($context.AssignmentScope) (definitions at $($context.DefinitionScope))"
 if ($PSCmdlet.ShouldProcess($target, "Create or update ESAF region policy, enforcement $EnforcementMode")) {
