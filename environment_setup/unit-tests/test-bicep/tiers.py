@@ -122,6 +122,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_key_vault_security_defaults.py",
         "unit/test_kv_access_policy_principals.py",
         "unit/test_kv_principal_preflight.py",
+        "unit/test_kong_edge_logging.py",
         "unit/test_kong_log_analytics.py",
         "unit/test_logic_app_subnet.py",
         "unit/test_mcp_api_sp_script.py",
