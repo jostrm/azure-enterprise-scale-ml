@@ -235,7 +235,8 @@ def failing_reads():
     first, last = cloud.groups[0], cloud.groups[-1]
     container = (last + "/providers/Microsoft.Storage/storageAccounts/st2/blobServices/default/containers/data-1").lower()
     return {
-        "deep-resource-body": ("arm", container, "2023-05-01", (200,)),
+        # A listed child's own read may answer 404 (1547fbdd: absent) or the platform's 409.
+        "deep-resource-body": ("arm", container, "2023-05-01", (200, 404, 409)),
         "child-collection": ("collection", (last + "/providers/Microsoft.Network/networkSecurityGroups/nsg-1"
                                             "/securityRules").lower(), "2024-05-01", False),
         "extension-collection": ("collection", (first + "/providers/Microsoft.KeyVault/vaults/kv-2/providers"
@@ -277,7 +278,7 @@ def test_one_failed_read_aborts_the_whole_closure_with_the_serial_error(name, fa
 def test_the_first_failure_in_serial_order_wins_even_when_a_later_read_fails_first():
     cloud = InventoryCloud(workers=8)
     first, last = cloud.groups[0], cloud.groups[-1]
-    early = ("arm", (first + "/providers/Microsoft.Compute/virtualMachines/vm-0").lower(), "2024-07-01", (200,))
+    early = ("arm", (first + "/providers/Microsoft.Compute/virtualMachines/vm-0").lower(), "2024-07-01", (200, 404))
     late = ("collection", (last + "/providers/Microsoft.Search/services/search-0/providers"
                            "/Microsoft.Authorization/roleAssignments").lower(), "2022-04-01", True)
     cloud.failures[early], cloud.failures[late] = fl.Blocked("early-read-failed"), fl.Blocked("late-read-failed")
@@ -338,7 +339,7 @@ def test_a_dangling_reference_to_a_deleted_resource_is_recorded_never_a_failed_r
     closure, bodies = collect(cloud)
     assert gone.lower() not in closure["resources"] and gone.lower() not in bodies
     assert gone.lower() in closure["references"][board.lower()]
-    assert ("arm", gone.lower(), API["microsoft.keyvault/vaults"], (200, 404)) in cloud.calls
+    assert ("arm", gone.lower(), API["microsoft.keyvault/vaults"], (200, 404, 409)) in cloud.calls
     assert closure == collect(_with_dashboard())[0]  # serial and parallel walks record the same closure
     assert not read_threads()
 
@@ -351,14 +352,17 @@ def _with_dashboard():
     return cloud
 
 
-def test_a_listed_resource_that_vanishes_still_fails_the_closure():
-    # Only reference-discovered resources may be gone: a listed root that answers 404 is a changed inventory.
-    cloud = InventoryCloud()
-    first = cloud.groups[0]
-    vm = (first + "/providers/Microsoft.Compute/virtualMachines/vm-0").lower()
-    cloud.failures[("arm", vm, "2024-07-01", (200,))] = fl.Blocked("remote-request-failed-404")
-    with pytest.raises(fl.Blocked, match="^remote-request-failed-404$"):
+@pytest.mark.parametrize("workers", [None, 8])
+def test_a_listed_resource_whose_read_is_refused_still_fails_the_closure(workers):
+    # 1547fbdd (aif-165, 2026-11-19): ARM's listing lags a deletion, so a listed root's own read may answer 404 and
+    # the root is then absent (test_stale_listing_absent_resource.py). Any other refusal of that read still fails.
+    cloud = InventoryCloud(workers=workers)
+    vm = (cloud.groups[0] + "/providers/Microsoft.Compute/virtualMachines/vm-0").lower()
+    cloud.failures[("arm", vm, "2024-07-01", (200, 404))] = fl.Blocked("remote-request-failed-403")
+    with pytest.raises(fl.Blocked, match="^remote-request-failed-403$"):
         collect(cloud)
+    assert ("arm", vm, "2024-07-01", (200, 404)) in cloud.calls
+    assert not read_threads()
 
 
 def test_a_dangling_reference_to_an_inline_child_of_a_deleted_parent_is_recorded_too():
