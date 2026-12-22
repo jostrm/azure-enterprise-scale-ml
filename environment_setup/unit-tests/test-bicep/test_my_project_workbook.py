@@ -229,6 +229,10 @@ class Arm:
             return args[0] == args[1]
         if name == "or":
             return any(args)
+        if name == "not":
+            return not args[0]
+        if name == "startswith":
+            return args[0].lower().startswith(args[1].lower())
         if name == "mul":
             return args[0] * args[1]
         if name == "add":
@@ -326,7 +330,18 @@ def test_enable_disable_and_stage_outputs(compiled, project_template):
         assert "if(parameters('enableMyProjectDashboard')" in project_template["outputs"][output]["value"]
     stage_deployment = next(r for r in compiled["resources"] if r["type"] == "Microsoft.Resources/deployments")
     for param in WIRING:
+        if param == "myProjectLogAnalyticsResourceId":
+            continue
         assert stage_deployment["properties"]["parameters"][param]["value"] == f"[parameters('{param}')]"
+    # bc26132b (logging backport): an explicit workspace still wins; empty falls back to the stage's
+    # logAnalyticsWorkspaceId (common or hub logging workspace), else stays empty as before.
+    def workbook_workspace(**overrides):
+        wiring = stage_deployment["properties"]["parameters"]["myProjectLogAnalyticsResourceId"]
+        return Arm(compiled, {"env": "test", **overrides}).value(wiring)["value"]
+    hub = WORKSPACE.replace("common-test", "hub-test")
+    assert workbook_workspace(myProjectLogAnalyticsResourceId=WORKSPACE, logAnalyticsWorkspaceId=hub) == WORKSPACE
+    assert workbook_workspace(myProjectLogAnalyticsResourceId="", logAnalyticsWorkspaceId=hub) == hub
+    assert workbook_workspace(myProjectLogAnalyticsResourceId="", logAnalyticsWorkspaceId="") == ""
     assert "myProjectWorkbookUrl" in compiled["outputs"]["dashboardOutputs"]["value"]
     assert "myProjectWorkbookUrl" in compiled["outputs"]["dashboardAccess"]["value"]
     assert Arm(compiled, {"env": "test"}).value(compiled["parameters"]["myProjectTelemetryEnvironment"]["defaultValue"]) == "stage"
