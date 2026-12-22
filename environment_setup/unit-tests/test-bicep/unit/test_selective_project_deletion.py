@@ -284,6 +284,7 @@ def test_all_selected_environments_execute_under_one_reviewed_cohort(workspace, 
     source.mkdir()
     monkeypatch.setattr(fl, "verify_source", lambda *args: source)
     run = workspace / "run"
+    before = {run_id: set(cloud.bodies) for run_id, cloud in clouds.items()}
     result = fl.execute_cohort(documents, source, run, run / "receipt.json", cloud_factory=lambda d: clouds[d["run_id"]])
     assert result["status"] == "succeeded", result
     assert result["operation"] == "delete-project"
@@ -292,9 +293,13 @@ def test_all_selected_environments_execute_under_one_reviewed_cohort(workspace, 
     assert all(not cloud.leases for cloud in clouds.values())
     for document in documents:
         cloud = clouds[document["run_id"]]
-        retained = {row["id"].lower() for row in document["deletion"]["resource_groups"]
-                    + document["deletion"]["resources"] if not row["delete"]}
-        assert set(cloud.bodies) == retained
+        rows = document["deletion"]["resource_groups"] + document["deletion"]["resources"]
+        deleted = {row["id"].lower() for row in rows if row["delete"]}
+        retained = {row["id"].lower() for row in rows if not row["delete"]}
+        # 0f182ca1: the plan freezes the project's view, so unrelated common resources (the shared VNet and its
+        # subnets) are not rows. Exactly the reviewed deletions are gone; every other body, reviewed or not, stays.
+        assert set(cloud.bodies) == before[document["run_id"]] - deleted
+        assert retained <= set(cloud.bodies)
 
 
 def test_last_environment_permission_denial_blocks_all_children(workspace, monkeypatch):
