@@ -310,7 +310,7 @@ DESCRIPTIONS.update({
                         + GATEWAY_SOURCE,
     "kongGatewayMemoryGb": "Sets the memory of the Kong gateway container in GB, as a whole number. Used only when "
                            "ENABLE_KONG is true." + GATEWAY_SOURCE,
-    "kongGatewayLogAnalyticsEnabled": "Opts in to Kong ACI stdout collection (Kong's access and error logs) in an existing "
+    "kongGatewayLogAnalyticsEnabled": "Opts in to Kong ACI stdout collection (metadata only: one JSON line per request) in an existing "
                                       "workspace. Defaults to false; does not create a workspace or change networking/authentication."
                                       + GATEWAY_SOURCE,
     "kongGatewayLogAnalyticsWorkspaceId": "Existing Log Analytics workspace customer UUID, not its ARM resource ID. "

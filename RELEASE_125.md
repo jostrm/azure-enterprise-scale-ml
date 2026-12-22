@@ -483,5 +483,11 @@ cluster gets its control-plane and load balancer settings without being deployed
 resolved, unless `skipDiagAPIM` is `"true"`. Kong on ACI can send its stdout to an existing workspace
 (`kongGatewayLogAnalyticsEnabled`, default `false`; the workspace key is a secret variable).
 
+Kong's logs are metadata only, as on `main` (backported from the Kong logging part of `4963401d`): the
+`aifactory-finops` plugin replaces `file-log` and writes one JSON line per request (edge request ID, status,
+duration, and the correlation ID and project when APIM returns them), and Kong's own access and error logs
+are off. With collection on, no client address, path, header or credential reaches the workspace;
+`az container logs` no longer shows request lines.
+
 Upgrade note: new AKS clusters and the next AI gateway run with the classic step add these settings. Set
 `skipDiagAPIM: "true"` to keep the APIM unchanged.

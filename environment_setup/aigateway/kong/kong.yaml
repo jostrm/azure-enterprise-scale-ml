@@ -51,7 +51,7 @@ plugins:
       generator: uuid
       echo_downstream: true
 
-  - name: file-log
-    config:
-      path: /dev/stdout
-      reopen: false
+  # Metadata only, as on main: one JSON line per request (edge request ID, status, duration and the
+  # project APIM authorized). No client address, path, header or credential. file-log, which serialized
+  # whole requests to stdout, is gone; kong-aci.bicep turns Kong's own access and error logs off.
+  - name: aifactory-finops
