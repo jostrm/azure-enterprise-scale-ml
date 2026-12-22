@@ -471,10 +471,14 @@ Backported from `main` (`741654a6`, `10fc892f`) and the Log Analytics part of `4
 | AKS load balancer | `enableLoadBalancerDiagnostics` (Bicep, `true`) | Health events and metrics of the `kubernetes` Standard Load Balancer in the node resource group, for outbound type `loadBalancer`; new clusters, or an existing one with `updateDiagnosticSettings` |
 | AKS, existing cluster | `updateDiagnosticSettings` | Control-plane and load balancer settings without deploying the cluster again |
 | API Management, classic step | `skipDiagAPIM` (`false`) | The classic AI gateway step adds `aifactory-apim-diagnostics` with the workspace the common pipeline resolved; it warns and skips when the common deployment has not run yet |
-| Container Instances (Kong) | `kongGatewayLogAnalyticsEnabled` (`false`), `kongGatewayLogAnalyticsWorkspaceId`, secret `kongGatewayLogAnalyticsWorkspaceKey` | Opt in: Kong's container stdout (access and error logs) to an existing workspace. ACI needs the workspace's shared key, kept only as a secret. |
+| Container Instances (Kong) | `kongGatewayLogAnalyticsEnabled` (`false`), `kongGatewayLogAnalyticsWorkspaceId`, secret `kongGatewayLogAnalyticsWorkspaceKey` | Opt in: Kong's container stdout, metadata only, to an existing workspace. ACI needs the workspace's shared key, kept only as a secret. |
 
 The next AI gateway run adds the APIM diagnostic setting to an existing APIM unless `skipDiagAPIM` is `true`.
-Kong's log levels and the finops plugin of `main` are not part of this backport.
+Kong's logs are metadata only, as on `main` (backported from the Kong logging part of `4963401d`): the
+`aifactory-finops` plugin replaces `file-log` and writes one JSON line per request (edge request ID, status,
+duration, and the correlation ID and project when APIM returns them), and Kong's own access and error logs
+are off. With collection on, no client address, path, header or credential reaches the workspace;
+`az container logs` no longer shows request lines.
 
 ## Appendix: 46 Bicep files outside the reach of the 25 main entry points
 

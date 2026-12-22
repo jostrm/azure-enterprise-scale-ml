@@ -122,7 +122,7 @@ category group and `AllMetrics`. **New** marks what this release added or turned
 | App Service | `webAppsDiagnostics.bicep` | On | |
 | Azure Functions | `functionAppsDiagnostics.bicep` | On | |
 | Azure Container Apps | `containerAppsDiagnostics.bicep`, `containerappsEnv.bicep` | Environment app logs, AllMetrics per app | |
-| Azure Container Instances | Kong gateway (`environment_setup/aigateway/kong`) | Opt-in | `kongGatewayLogAnalyticsEnabled` |
+| Azure Container Instances | Kong gateway (`environment_setup/aigateway/kong`) | Opt-in: Kong's stdout (`ContainerInstanceLogs`) to an existing workspace, metadata only (one JSON line per request from the `aifactory-finops` plugin; Kong's access and error logs are off). ACI needs the workspace's shared key, kept only as a secret. | `kongGatewayLogAnalyticsEnabled` |
 | Azure Container Registry | `containerRegistryDiagnostics.bicep` | Project registry. **New:** the shared registry `acrcommon…`, set on every common pipeline run. | `skipDiagACR`, default `false` |
 | Azure Load Balancer | `modules/diagnostics/loadBalancerDiagnostics.bicep` | **New:** health events (`LoadBalancerHealthEvent`) and `AllMetrics` of the `kubernetes` Standard Load Balancer that AKS creates in its node resource group, for outbound type `loadBalancer` (the default). A new cluster gets it on creation; an existing one with `updateDiagnosticSettings`. With `userDefinedRouting` AKS creates no such load balancer. | `enableLoadBalancerDiagnostics` (Bicep only), default `true` |
 | Storage accounts | `storageAccountDiagnostics.bicep` | On: account plus blob, file, queue and table | |
