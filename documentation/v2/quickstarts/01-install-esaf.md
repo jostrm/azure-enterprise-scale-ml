@@ -103,6 +103,22 @@ v0.47.107 or later. Run these lines in the PowerShell window you use for the nex
    The API answers on `http://127.0.0.1:8765` and only on this computer. Keep this PowerShell window open: it holds
    the key. To stop the API, run `Stop-Process -Id $api.Id`.
 
+3. **If Microsoft Defender quarantines the API:** the preview build isn't code-signed yet, so Defender can flag
+   `aifactory-config.exe` (for example as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning detection) and stop it,
+   sometimes in the middle of a job. With your organization's approval, exclude only this one file. Open PowerShell
+   with **Run as administrator** under your own Windows account and run:
+
+   ```powershell
+   Add-MpPreference -ExclusionPath "$HOME\aifactory-config\aifactory-config\aifactory-config.exe"
+   Get-MpPreference | Select-Object ExclusionPath
+   ```
+
+   The second line must list the file. Then restore it in **Windows Security** > **Virus & threat protection** >
+   **Protection history** (or extract the package again) and start the API again. The exclusion is by path, so it
+   keeps working after you update the package in the same folder. Don't turn Defender off or exclude whole folders.
+   If the command is refused or the exclusion disappears later, your organization manages Defender: ask your IT
+   team for the exclusion.
+
 </details>
 
 ## Create your Factory folder
