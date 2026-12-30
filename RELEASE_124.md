@@ -2,6 +2,15 @@
 **Release Tag:** [release_124](https://github.com/jostrm/azure-enterprise-scale-ml/releases/tag/release_124)  
 **Release Date:** January 2026
 
+## Docs: Microsoft Defender quarantines the Config Wizard
+
+Backported from main. The Config Wizard readme
+(`environment_setup/install_config_wizard/readme.md`, "Security warning on first run")
+now says what to do when Defender flags the unsigned `aifactory-config.exe`, for example as
+`Trojan:Win32/Bearfoos.B!ml`: exclude only that file with `Add-MpPreference -ExclusionPath`
+in an elevated PowerShell, check it with `Get-MpPreference`, restore the file from
+Protection history, and ask IT when the organization manages Defender.
+
 ## Logging: retention, hub logging workspace and more diagnostic coverage
 
 Backported from main. The full guide is
