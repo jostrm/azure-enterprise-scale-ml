@@ -51,6 +51,24 @@ organization's software approval policy; do not disable endpoint protection.
 If the application is blocked, obtain approval through your organization's
 normal process before running it.
 
+**Windows — Microsoft Defender quarantines `aifactory-config.exe`**
+Because the app isn't code-signed yet, Defender can flag the executable (for example as
+`Trojan:Win32/Bearfoos.B!ml`, a machine-learning detection) and stop it, also while it runs the
+Factory API in the middle of a job. With your organization's approval, exclude only this one file.
+Open PowerShell with **Run as administrator** under your own Windows account and run (change the
+path if you extracted the package somewhere else):
+
+```powershell
+Add-MpPreference -ExclusionPath "$HOME\aifactory-config\aifactory-config\aifactory-config.exe"
+Get-MpPreference | Select-Object ExclusionPath
+```
+
+The second line must list the file. Then restore it in **Windows Security** > **Virus & threat
+protection** > **Protection history** (or extract the package again). The exclusion is by path, so
+it keeps working after you update the package in the same folder. Don't turn Defender off or
+exclude whole folders. If the command is refused or the exclusion disappears later, your
+organization manages Defender: ask your IT team for the exclusion.
+
 **macOS — "cannot be opened because it is from an unidentified developer"**
 1. Right-click (or Control-click) the app
 2. Select **Open**

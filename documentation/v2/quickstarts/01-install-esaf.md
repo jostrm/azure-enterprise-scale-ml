@@ -57,6 +57,23 @@ The Factory API ships inside the **AIFactory Config Wizard**, a desktop app for 
 
 Keep the app open. The API stops when you close it.
 
+**If Microsoft Defender quarantines the app:** the preview build isn't code-signed yet, so Defender can flag
+`aifactory-config.exe` (for example as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning detection) and stop it,
+sometimes in the middle of a job. With your organization's approval, exclude only this one file. Open PowerShell
+with **Run as administrator** under your own Windows account and run (change the path to where you extracted the
+archive):
+
+```powershell
+Add-MpPreference -ExclusionPath "$HOME\aifactory-config\aifactory-config\aifactory-config.exe"
+Get-MpPreference | Select-Object ExclusionPath
+```
+
+The second line must list the file. Then restore it in **Windows Security** > **Virus & threat protection** >
+**Protection history** (or extract the archive again) and start the API again. The exclusion is by path, so it keeps
+working after you update the app in the same folder. Don't turn Defender off or exclude whole folders. If the
+command is refused or the exclusion disappears later, your organization manages Defender: ask your IT team for the
+exclusion.
+
 ## Create your Factory folder
 
 Your Factory's configuration lives in an `azurefactory` folder in your consumer repository.
