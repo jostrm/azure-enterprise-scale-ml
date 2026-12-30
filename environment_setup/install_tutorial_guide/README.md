@@ -118,6 +118,24 @@ This preview installer isn't code-signed yet, so Windows SmartScreen or your org
 you or block it. Verify the files, follow your organization's approval process, and don't turn off security
 controls to get past the warning.
 
+### If Microsoft Defender quarantines the API
+
+The guide starts its Factory API from `ApiHost\aifactory-api.exe` in the install folder. Because the preview isn't
+code-signed yet, Defender can flag that file (for example as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning
+detection) and stop it, sometimes in the middle of a job; **Start API** then shows **Failed**. With your
+organization's approval, exclude only this one file. Open PowerShell with **Run as administrator** under your own
+Windows account and run:
+
+```powershell
+Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\ESAF Tutorials\ApiHost\aifactory-api.exe"
+Get-MpPreference | Select-Object ExclusionPath
+```
+
+The second line must list the file. Then restore it in **Windows Security** > **Virus & threat protection** >
+**Protection history** (or run the installer again) and select **Restart API**. The exclusion is by path, so it keeps
+working after an update. Don't turn Defender off or exclude whole folders. If the command is refused or the
+exclusion disappears later, your organization manages Defender: ask your IT team for the exclusion.
+
 ## Start your first tutorial
 
 1. Enter your private-preview code and select **Unlock private preview**.
@@ -179,6 +197,7 @@ Options without a recording are turned off. Which videos you see depends on your
 | The installer says a file is missing | Put all 4 `.cab` parts beside the `.msi`, with their original file names. |
 | "Private preview is not configured" | Ask [Joakim Åström on LinkedIn](https://www.linkedin.com/in/joakimastrom/) for a configured installer. |
 | "The code or session is invalid, expired or revoked" | Ask [Joakim Åström on LinkedIn](https://www.linkedin.com/in/joakimastrom/) for a new code. |
+| Defender says it quarantined `aifactory-api.exe` | See [If Microsoft Defender quarantines the API](#if-microsoft-defender-quarantines-the-api). |
 | **Start API** shows **Failed** | Read the reason on the pill. Check that `az` and `git` are installed and signed in, then select **Restart API**. |
 | Video doesn't play | Install the Media Feature Pack on Windows N editions. |
 
