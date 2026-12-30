@@ -16,7 +16,8 @@
 #   R2 named:    Agent Factory, ML Model Factory, ESML v2 and the CLI stay whole until Joakim has decided
 #                on their unreached files (see "Named components" under keep).
 #   R3 installers: previous-release/ and old/ are dropped. A current installer stays only when a kept
-#                script or test reads it from the checkout by relative path.
+#                script or test reads it from the checkout by relative path. Decided 2026-12-30: the current
+#                Tkinter and My Project installers are dropped as well; main keeps them.
 #   R4 copied folders: copy_to_local_settings/ and copy_my_subfolders_to_my_grandparent/ are copied
 #                wholesale into the consumer repo; files nothing uses there are on the decision list and
 #                stay until Joakim has decided.
@@ -277,6 +278,13 @@ drop:
   - "environment_setup/install_config_wizard/maui/*.msi"
   - "environment_setup/install_tutorial_guide/*.cab"          # current TutorialApp set: docs link it on main by URL
   - "environment_setup/install_tutorial_guide/*.msi"
+  # Decided 2026-12-30: drop these too. On the compacted tree unit/test_install_config_wizard_downloads.py (these
+  # archives) and unit/test_app_update_feed.py (all installers, the ones above included) then fail in iac-unit.
+  - "environment_setup/install_config_wizard/linux/*.tar.gz"     # current Tkinter wizard, 138 MB for the three platforms
+  - "environment_setup/install_config_wizard/macos/*.tar.gz"     # docs link them on main by URL
+  - "environment_setup/install_config_wizard/windows/*.zip"
+  - "environment_setup/install_config_wizard_project/maui/*.exe" # current My Project wizard, 105 MB
+  - "environment_setup/install_config_wizard_project/maui/*.bin"
   # --- Docs site: published from main only ----------------------------------------------------------------
   # .github/workflows/deploy-docs.yml is NOT dropped: two kept CLI tests read it
   # (azurefactory-cli/tests/test_documentation_site.py and test_documentation_tabs.py), and it only
