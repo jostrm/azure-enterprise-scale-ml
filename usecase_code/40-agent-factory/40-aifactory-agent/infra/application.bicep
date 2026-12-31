@@ -1,6 +1,8 @@
 targetScope = 'resourceGroup'
 
 param location string
+@description('Region of the Container Apps environment (deploy.py reads it); it can be a capacity fallback region. Empty keeps location.')
+param environmentLocation string = ''
 param appName string = 'aifactory-agent-project001-dev'
 param environmentName string
 param identityName string = 'mi-aifactory-agent-dev'
@@ -28,7 +30,7 @@ resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
 
 resource application 'Microsoft.App/containerApps@2025-01-01' = {
   name: appName
-  location: location
+  location: empty(environmentLocation) ? location : environmentLocation
   tags: union({
     'managed-by': 'enterprise-scale-ai-factory-agent'
     'bundle-sha256': bundleSha256

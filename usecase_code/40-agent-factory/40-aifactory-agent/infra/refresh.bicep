@@ -1,6 +1,8 @@
 targetScope = 'resourceGroup'
 
 param location string
+@description('Region of the Container Apps environment (deploy.py reads it); it can be a capacity fallback region. Empty keeps location.')
+param environmentLocation string = ''
 param jobName string = 'aifactory-agent-refresh-dev'
 param environmentName string
 param identityName string = 'mi-aifactory-agent-refresh-dev'
@@ -80,7 +82,7 @@ resource embeddings 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 resource job 'Microsoft.App/jobs@2025-01-01' = {
   name: jobName
-  location: location
+  location: empty(environmentLocation) ? location : environmentLocation
   tags: { 'managed-by': 'enterprise-scale-ai-factory-agent' }
   identity: {
     type: 'UserAssigned'

@@ -1,6 +1,9 @@
 metadata description = 'Creates an Azure Database for PostgreSQL - Flexible Server.'
 param name string
+@description('Region of the private endpoint and the factory VNet.')
 param location string
+@description('Region of the server when it differs from the VNet region (regional capacity fallback). Empty keeps location.')
+param serverLocation string = ''
 param tags object
 param sku object = {
     name: 'Standard_B2s'
@@ -70,7 +73,7 @@ var dbNameToUse = !empty(databaseNames) ? first(databaseNames) : defaultDbName
 
 resource postgreSQLFlex 'Microsoft.DBforPostgreSQL/flexibleServers@2024-11-01-preview' = {
   name: name
-  location: location //'Sweden Central'
+  location: empty(serverLocation) ? location : serverLocation
   tags: tags
   identity: identityType != 'None' ? identity : null
   sku: sku

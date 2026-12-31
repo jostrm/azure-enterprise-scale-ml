@@ -319,6 +319,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "unit/test_ai_search_capacity_retry.py",
         "unit/test_capacity_preflight.py",
         "unit/test_capacity_resource_deployment.py",
+        "unit/test_region_fallback_postgresql_container_apps.py",
         "unit/test_logic_app_plan_retry.py",
         "unit/test_preflight_peerability.py",
         "unit/test_region_reports.py",

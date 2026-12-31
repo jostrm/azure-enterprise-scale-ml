@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run primary capacity CI steps, then at most 15 Search fallback combinations."""
+"""Run primary capacity CI steps, then at most 15 regional fallback combinations (Search, PostgreSQL, Container Apps)."""
 
 import argparse
 from dataclasses import dataclass
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -44,6 +45,53 @@ SERVICES = {
 SEARCH_PENDING = "primary-capacity-exhausted"
 SEARCH_CONTEXT = "AIF_AISEARCH_PRIMARY_CONTEXT"
 
+
+@dataclass(frozen=True)
+class Placement:
+    """Where a capacity service may move when its region is out of capacity (Strategy, one per service)."""
+    label: str
+    location: str
+    public_location: str
+    fallback: str
+    public_fallback: str
+    gate: str
+    context: str
+    resource_type: str
+    api_version: str
+    identity_output: str
+    downstream: re.Pattern
+    lower_skus: bool
+
+
+SEARCH_DOWNSTREAM_ERROR = re.compile(
+    r"Microsoft\.Network/|private[\s_-]*endpoint|shared[\s_-]*private[\s_-]*link", re.IGNORECASE,
+)
+PLACEMENTS = {
+    "ai-search": Placement(
+        "Search", "aiSearchLocation", "AI_SEARCH_LOCATION", "aiSearchFallbackLocationArray",
+        "AI_SEARCH_FALLBACK_LOCATION_ARRAY_", "AIF_AISEARCH_REGION_FALLBACK_ENABLED", SEARCH_CONTEXT,
+        "Microsoft.Search/searchServices", "2025-05-01", "aiSearchResourceId", SEARCH_DOWNSTREAM_ERROR, True,
+    ),
+    "postgresql": Placement(
+        "PostgreSQL", "postgreSQLLocation", "POSTGRESQL_LOCATION", "postgreSQLFallbackLocationArray",
+        "POSTGRESQL_FALLBACK_LOCATION_ARRAY_", "AIF_POSTGRESQL_REGION_FALLBACK_ENABLED", "AIF_POSTGRESQL_PRIMARY_CONTEXT",
+        "Microsoft.DBforPostgreSQL/flexibleServers", "2024-08-01", "postgreSQLResourceId",
+        re.compile(r"Microsoft\.Network/|private[\s_-]*endpoint", re.IGNORECASE), False,
+    ),
+    "container-apps": Placement(
+        "Container Apps", "containerAppsLocation", "CONTAINER_APPS_LOCATION", "containerAppsFallbackLocationArray",
+        "CONTAINER_APPS_FALLBACK_LOCATION_ARRAY_", "AIF_CONTAINERAPPS_REGION_FALLBACK_ENABLED",
+        "AIF_CONTAINERAPPS_PRIMARY_CONTEXT", "Microsoft.App/managedEnvironments", "2025-01-01",
+        "containerAppsEnvResourceId",
+        # The spoke VNet, its peerings and the endpoint are networking; an app on a Failed environment is a
+        # consequence. Neither is a reason to move the environment.
+        re.compile(r"Microsoft\.Network/|private[\s_-]*endpoint|Microsoft\.App/containerApps|"
+                   r"ManagedEnvironmentNotReady", re.IGNORECASE), False,
+    ),
+}
+ACA_SPOKE_PREFIX = "containerAppsFallbackVnetAddressPrefix"
+ACA_SPOKE_DNS = "containerAppsFallbackDnsServers"
+
 PARAMETER_ALIASES = {
     "env": ("dev_test_prod",),
     "projectNumber": ("project_number_000",),
@@ -76,8 +124,11 @@ PARAMETER_ALIASES = {
 }
 
 CAPACITY_ERROR = re.compile(
+    # ManagedEnvironmentCapacityHeavyUsageError: Container Apps (aif-240, swedencentral, 2026-12-30).
+    # LocationIsOfferRestricted: PostgreSQL flexible servers not accepted in the region for the subscription.
     r"\b(?:SkuNotAvailable(?:ForSubscription)?|InsufficientCapacity|CapacityUnavailable|"
-    r"AllocationFailed|ZonalAllocationFailed|InsufficientResourcesAvailable)\b|"
+    r"AllocationFailed|ZonalAllocationFailed|InsufficientResourcesAvailable|"
+    r"ManagedEnvironmentCapacityHeavyUsageError|LocationIsOfferRestricted)\b|"
     r"\bcapacity\s+(?:is\s+)?not\s+available\b|\binsufficient\s+capacity\b",
     re.IGNORECASE,
 )
@@ -87,9 +138,6 @@ TERMINAL_ERROR = re.compile(
     r"InvalidParameterValue|ResourceNotFound|MissingSubscriptionRegistration|"
     r"QuotaExceeded|QuotaLimitExceeded|SubscriptionIsOverQuota)\b|\b(?:401|403)\b",
     re.IGNORECASE,
-)
-SEARCH_DOWNSTREAM_ERROR = re.compile(
-    r"Microsoft\.Network/|private[\s_-]*endpoint|shared[\s_-]*private[\s_-]*link", re.IGNORECASE,
 )
 DEPLOYMENT_WRAPPERS = {
     "deploymentfailed", "resourcedeploymentfailure", "invalidtemplatedeployment",
@@ -255,13 +303,17 @@ def candidate_order(selected: str, configured: str, retry: str) -> list[str]:
     ]
 
 
-def normalize_search_location(value: str) -> str:
+def normalize_location(value: str, label: str = "Search") -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9 ]{1,49}", value.strip()):
-        raise ValueError("Search location must be an Azure region name, without macros or punctuation.")
+        raise ValueError(f"{label} location must be an Azure region name, without macros or punctuation.")
     return value.strip().replace(" ", "").lower()
 
 
-def normalize_search_regions(configured: object) -> list[str]:
+def normalize_search_location(value: str) -> str:
+    return normalize_location(value, "Search")
+
+
+def normalize_regions(configured: object, label: str = "Search") -> list[str]:
     if isinstance(configured, str):
         if not configured.strip():
             return []
@@ -269,46 +321,61 @@ def normalize_search_regions(configured: object) -> list[str]:
             configured = json.loads(configured)
         except json.JSONDecodeError:
             if configured.lstrip().startswith(("[", "{", '"')):
-                raise ValueError("Search fallback locations must be valid JSON or CSV.") from None
+                raise ValueError(f"{label} fallback locations must be valid JSON or CSV.") from None
             configured = configured.split(",")
     if not isinstance(configured, list) or len(configured) > 5:
-        raise ValueError("Search fallback locations must be a list of at most five region names.")
-    regions = [normalize_search_location(value) for value in configured]
+        raise ValueError(f"{label} fallback locations must be a list of at most five region names.")
+    regions = [normalize_location(value, label) for value in configured]
     if len(set(regions)) != len(regions):
-        raise ValueError("Search fallback locations must not repeat a region.")
+        raise ValueError(f"{label} fallback locations must not repeat a region.")
     return regions
 
 
-def search_regions_from_environment(environment: Mapping) -> list[str]:
+def normalize_search_regions(configured: object) -> list[str]:
+    return normalize_regions(configured, "Search")
+
+
+def regions_from_environment(environment: Mapping, placement: Placement) -> list[str]:
     target = env_value(environment, "dev_test_prod", "env")
     if target not in ("dev", "test", "prod"):
         raise ValueError("Deployment environment must be dev, test, or prod.")
-    return normalize_search_regions(env_value(
-        environment, "aiSearchFallbackLocationArray" + ("Dev" if target == "dev" else "StageProd"),
-        "AI_SEARCH_FALLBACK_LOCATION_ARRAY_" + ("DEV" if target == "dev" else "STAGEPROD"),
-    ) or "")
+    return normalize_regions(env_value(
+        environment, placement.fallback + ("Dev" if target == "dev" else "StageProd"),
+        placement.public_fallback + ("DEV" if target == "dev" else "STAGEPROD"),
+    ) or "", placement.label)
+
+
+def search_regions_from_environment(environment: Mapping) -> list[str]:
+    return regions_from_environment(environment, PLACEMENTS["ai-search"])
+
+
+def region_candidate_order(primary: str, regions: object, selected: str, configured: str, retry: str,
+                           placement: Placement = PLACEMENTS["ai-search"]) -> list[tuple[str, str]]:
+    primary = normalize_location(primary, placement.label)
+    locations = [region for region in normalize_regions(regions, placement.label) if region != primary]
+    skus = candidate_order(selected, configured, retry)
+    return [(location, sku.lower() if placement.lower_skus else sku) for location in locations for sku in skus]
 
 
 def search_candidate_order(primary: str, regions: object, selected: str,
                            configured: str, retry: str) -> list[tuple[str, str]]:
-    primary = normalize_search_location(primary)
-    locations = [region for region in normalize_search_regions(regions) if region != primary]
-    skus = candidate_order(selected, configured, retry)
-    return [(location, sku.lower()) for location in locations for sku in skus]
+    return region_candidate_order(primary, regions, selected, configured, retry, PLACEMENTS["ai-search"])
 
 
-def is_search_capacity_failure(output: str, resource_id: str) -> bool:
-    # A Search deployment also owns private networking. Never relocate Search for
+def is_search_capacity_failure(output: str, resource_id: str,
+                               placement: Placement = PLACEMENTS["ai-search"]) -> bool:
+    # A deployment also owns private networking. Never relocate a service for
     # an allocation failure on a downstream endpoint/shared link/other resource.
-    if SEARCH_DOWNSTREAM_ERROR.search(output):
+    if placement.downstream.search(output):
         return False
+    own_type = placement.resource_type.lower() + "/"
     for target in re.findall(r'"target"\s*:\s*"([^"]+)"', output, re.IGNORECASE):
         target = target.lower()
         if "/providers/" in target or target.startswith("microsoft."):
             target_type = target.rsplit("/providers/", 1)[-1]
             expected_type = resource_id.lower().rsplit("/providers/", 1)[-1]
             search_target = (target in (resource_id.lower(), expected_type)) if resource_id else (
-                target_type.startswith("microsoft.search/searchservices/") and len(target_type.split("/")) == 3
+                target_type.startswith(own_type) and len(target_type.split("/")) == 3
             )
             deployment_target = target_type.startswith("microsoft.resources/deployments/")
             if deployment_target and resource_id:
@@ -324,13 +391,15 @@ def is_search_capacity_failure(output: str, resource_id: str) -> bool:
     return is_capacity_failure(output)
 
 
-def search_capacity_failure_with_readback(az: str, output: str, resource_id: str) -> bool:
-    if not re.search(r"\bResourceDeploymentFailure\b", output, re.IGNORECASE) and is_search_capacity_failure(output, resource_id):
+def search_capacity_failure_with_readback(az: str, output: str, resource_id: str,
+                                         placement: Placement = PLACEMENTS["ai-search"]) -> bool:
+    if (not re.search(r"\bResourceDeploymentFailure\b", output, re.IGNORECASE)
+            and is_search_capacity_failure(output, resource_id, placement)):
         return True
-    if TERMINAL_ERROR.search(output) or SEARCH_DOWNSTREAM_ERROR.search(output):
+    if TERMINAL_ERROR.search(output) or placement.downstream.search(output):
         return False
     scope = re.fullmatch(
-        r"/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft.Search/searchServices/[^/]+",
+        r"/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/" + re.escape(placement.resource_type) + r"/[^/]+",
         resource_id, re.IGNORECASE,
     )
     if scope is None:
@@ -387,7 +456,7 @@ def search_capacity_failure_with_readback(az: str, output: str, resource_id: str
             if isinstance(target, str) and (deployment_pattern.fullmatch(target) or target.lower() == resource_id.lower()):
                 return [node]
             raise ValueError("Deployment wrapper has no exact Search-RG target.")
-        if code is None or not is_search_capacity_failure(json.dumps(node), resource_id):
+        if code is None or not is_search_capacity_failure(json.dumps(node), resource_id, placement):
             raise ValueError("Unresolved deployment error.")
         return []
 
@@ -396,7 +465,7 @@ def search_capacity_failure_with_readback(az: str, output: str, resource_id: str
         for depth in range(6):
             nodes = pending_nodes(document)
             if not nodes:
-                return is_search_capacity_failure(json.dumps(document), resource_id)
+                return is_search_capacity_failure(json.dumps(document), resource_id, placement)
             if depth == 5:
                 return False
             for node in nodes:
@@ -408,12 +477,12 @@ def search_capacity_failure_with_readback(az: str, output: str, resource_id: str
                     # Azure can fail the Search service with no reason in the deployment error ("terminal
                     # provisioning state 'Failed'"); the reason is then only on the service (aif-223, 2026-12-07:
                     # "... insufficient capacity in region."). Only a Failed service with a capacity reason counts.
-                    service = read_search(az, resource_id)
+                    service = read_resource(az, resource_id, placement)
                     properties = service["properties"] if service else {}
                     reason = properties.get("statusDetails")
                     if (str(properties.get("provisioningState", "")).lower() != "failed" or not isinstance(reason, str)
                             or not CAPACITY_ERROR.search(reason) or TERMINAL_ERROR.search(reason)
-                            or SEARCH_DOWNSTREAM_ERROR.search(reason)):
+                            or placement.downstream.search(reason)):
                         return False
                     node["details"] = [{"code": "InsufficientCapacity", "target": resource_id, "message": reason}]
                     continue
@@ -425,7 +494,7 @@ def search_capacity_failure_with_readback(az: str, output: str, resource_id: str
                     capture_output=True, text=True, check=False,
                 )
                 if (result.returncode or result.stderr.strip() or TERMINAL_ERROR.search(result.stdout)
-                        or SEARCH_DOWNSTREAM_ERROR.search(result.stdout)):
+                        or placement.downstream.search(result.stdout)):
                     return False
                 error = parse(result.stdout)
                 pending_nodes(error)
@@ -452,18 +521,26 @@ def execute_deployment(args: argparse.Namespace, az: str, parameters: dict,
         )
 
 
-def search_identity(args: argparse.Namespace, az: str, parameters: dict) -> str:
+def resource_identity(args: argparse.Namespace, az: str, parameters: dict,
+                      placement: Placement = PLACEMENTS["ai-search"]) -> tuple[str, dict]:
+    """The named resource's ID (and the other outputs) from a deployment that creates nothing."""
     identity = {**parameters, "parameters": {**parameters["parameters"],
                                            "capacityIdentityOnly": {"value": True}}}
     result = execute_deployment(args, az, identity, identity_only=True)
     if result.returncode:
-        raise ValueError("Search identity resolution failed; no capacity deployment attempted. " + result.stderr)
-    resource_id = json.loads(result.stdout)["properties"]["outputs"]["aiSearchResourceId"]["value"]
+        raise ValueError(f"{placement.label} identity resolution failed; no capacity deployment attempted. "
+                         + result.stderr)
+    outputs = json.loads(result.stdout)["properties"]["outputs"]
+    resource_id = outputs[placement.identity_output]["value"]
     if not isinstance(resource_id, str) or not re.fullmatch(
-            r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft.Search/searchServices/[^/]+",
+            r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/" + re.escape(placement.resource_type) + r"/[^/]+",
             resource_id, re.IGNORECASE):
-        raise ValueError("Search identity resolution returned an invalid resource ID.")
-    return resource_id
+        raise ValueError(f"{placement.label} identity resolution returned an invalid resource ID.")
+    return resource_id, {name: value.get("value") for name, value in outputs.items() if isinstance(value, dict)}
+
+
+def search_identity(args: argparse.Namespace, az: str, parameters: dict) -> str:
+    return resource_identity(args, az, parameters, PLACEMENTS["ai-search"])[0]
 
 
 def resource_not_found(message: str) -> bool:
@@ -527,9 +604,13 @@ def resource_not_found(message: str) -> bool:
 
 
 def read_search(az: str, resource_id: str) -> dict | None:
+    return read_resource(az, resource_id, PLACEMENTS["ai-search"])
+
+
+def read_resource(az: str, resource_id: str, placement: Placement = PLACEMENTS["ai-search"]) -> dict | None:
     result = subprocess.run(
         [az, "rest", "--method", "get", "--url",
-         f"https://management.azure.com{resource_id}?api-version=2025-05-01", "--only-show-errors"],
+         f"https://management.azure.com{resource_id}?api-version={placement.api_version}", "--only-show-errors"],
         capture_output=True, text=True, check=False,
     )
     if result.returncode:
@@ -539,37 +620,153 @@ def read_search(az: str, resource_id: str) -> dict | None:
         non_absence_error = re.sub("ResourceNotFound", "", error, flags=re.IGNORECASE)
         if resource_not_found(error) and not TERMINAL_ERROR.search(non_absence_error):
             return None
-        raise ValueError("Cannot read the named Search service; refusing regional fallback. " + error)
+        raise ValueError(f"Cannot read the named {placement.label} service; refusing regional fallback. " + error)
     service = json.loads(result.stdout)
     if not isinstance(service, dict) or not isinstance(service.get("properties"), dict):
-        raise ValueError("Search resource read returned an invalid service response.")
-    normalize_search_location(service.get("location"))
+        raise ValueError(f"{placement.label} resource read returned an invalid service response.")
+    normalize_location(service.get("location"), placement.label)
     actual_id = service.get("id", resource_id)
     if not isinstance(actual_id, str) or actual_id.lower() != resource_id.lower():
-        raise ValueError("Search resource read returned a different resource identity.")
+        raise ValueError(f"{placement.label} resource read returned a different resource identity.")
     return service
 
 
-def run_search_regions(args: argparse.Namespace, az: str, template: dict, dynamic: dict,
-                       environment: Mapping, overrides: dict, regions: list[str],
-                       selected: str, configured: str, retry: str, suffix: str) -> int:
-    primary = env_value(environment, "aiSearchLocation", "AI_SEARCH_LOCATION") or args.location
-    candidates = search_candidate_order(primary, regions, selected, configured, retry)
+def replace_failed_environment(az: str, resource_id: str, current: dict | None, placement: Placement) -> dict | None:
+    """Replace a Failed Container Apps environment that holds no app; return what is left (None when deleted).
+
+    Azure never reprovisions a Failed environment: a rerun reports success for it and every app creation then fails
+    with ManagedEnvironmentNotReadyForAppCreation (aif-240, 2026-12-30). An environment that holds an app, or any other
+    service, is never deleted here.
+    """
+    if placement is not PLACEMENTS["container-apps"] or not current:
+        return current
+    if str(current["properties"].get("provisioningState", "")).lower() != "failed":
+        return current
+    group = resource_id[:resource_id.lower().index("/providers/")]
+    listing = subprocess.run(
+        [az, "rest", "--method", "get", "--url",
+         f"https://management.azure.com{group}/providers/Microsoft.App/containerApps?api-version={placement.api_version}",
+         "--only-show-errors"],
+        capture_output=True, text=True, check=False,
+    )
+    if listing.returncode:
+        raise ValueError("Cannot list the container apps of the Failed environment; it is left untouched. "
+                         + listing.stderr)
+    apps = [app for app in json.loads(listing.stdout).get("value", [])
+            if resource_id.lower() in (str((app.get("properties") or {}).get(name, "")).lower()
+                                       for name in ("managedEnvironmentId", "environmentId"))]
+    if apps:
+        raise ValueError("The Failed Container Apps environment holds container apps "
+                         f"({', '.join(sorted(app.get('name', '?') for app in apps))}); it is never deleted here. "
+                         "Inspect it, then rerun.")
+    print(f"Container Apps environment {resource_id.rsplit('/', 1)[-1]} is Failed and holds no app; "
+          "deleting it before the next attempt.", flush=True)
+    deletion = subprocess.run(
+        [az, "rest", "--method", "delete", "--url",
+         f"https://management.azure.com{resource_id}?api-version={placement.api_version}", "--only-show-errors"],
+        capture_output=True, text=True, check=False,
+    )
+    if deletion.returncode:
+        raise ValueError("Deleting the Failed Container Apps environment failed. " + deletion.stderr)
+    for _ in range(900):
+        current = read_resource(az, resource_id, placement)
+        if current is None:
+            return None
+        time.sleep(2)
+    raise ValueError("The Failed Container Apps environment is still being deleted after 30 minutes.")
+
+
+def container_apps_spoke(az: str, environment: Mapping, outputs: Mapping, location: str,
+                         project_location: str) -> dict:
+    """Inputs for a private environment outside the factory VNet's region: a regional spoke VNet with a delegated
+    subnet (an environment's subnet must be in its own region), peered with the factory VNet and using its DNS."""
+    if location == project_location or retry_enabled(
+            env_value(environment, "enablePublicAccessWithPerimeter", "ENABLE_PUBLIC_ACCESS_WITH_PERIMETER") or "false"):
+        return {}
+    prefix = (env_value(environment, ACA_SPOKE_PREFIX, "CONTAINER_APPS_FALLBACK_VNET_ADDRESS_PREFIX") or "").strip()
+    if not prefix:
+        raise ValueError(f"A private Container Apps environment in {location} needs {ACA_SPOKE_PREFIX}: a free IPv4 "
+                         "range (/27 or larger) for its regional spoke VNet.")
+    try:
+        network = ipaddress.ip_network(prefix, strict=True)
+    except ValueError:
+        raise ValueError(f"{ACA_SPOKE_PREFIX} must be a CIDR range such as 10.254.0.0/24.") from None
+    if network.version != 4 or network.prefixlen > 27:
+        raise ValueError(f"{ACA_SPOKE_PREFIX} must be an IPv4 range of /27 or larger (a workload profiles "
+                         "environment needs a /27 subnet).")
+    vnet_id = outputs.get("containerAppsVnetResourceId")
+    if not isinstance(vnet_id, str) or not re.fullmatch(
+            r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft.Network/virtualNetworks/[^/]+",
+            vnet_id, re.IGNORECASE):
+        raise ValueError("Container Apps identity resolution returned no factory VNet ID.")
+    shown = subprocess.run([az, "network", "vnet", "show", "--ids", vnet_id, "--output", "json", "--only-show-errors"],
+                           capture_output=True, text=True, check=False)
+    if shown.returncode:
+        raise ValueError("Cannot read the factory VNet for the regional spoke. " + shown.stderr)
+    vnet = json.loads(shown.stdout)
+    spaces = [ipaddress.ip_network(space) for space in (vnet.get("addressSpace") or {}).get("addressPrefixes", [])]
+    overlapping = [str(space) for space in spaces if network.overlaps(space)]
+    if overlapping:
+        raise ValueError(f"{ACA_SPOKE_PREFIX} {prefix} overlaps the factory VNet ({', '.join(overlapping)}); "
+                         "peered VNets need distinct ranges.")
+    dns = (vnet.get("dhcpOptions") or {}).get("dnsServers") or []
+    if not dns:
+        raise ValueError("The factory VNet uses Azure-provided DNS, so a regional spoke VNet cannot resolve the "
+                         "factory's private endpoints. Use a DNS resolver in the factory VNet, or keep Container Apps "
+                         "in the project region.")
+    outside = [server for server in dns if not any(ipaddress.ip_address(server) in space for space in spaces)]
+    if outside:
+        raise ValueError(f"DNS servers {', '.join(outside)} are outside the factory VNet; the regional spoke peers with "
+                         "the factory VNet only and cannot reach them.")
+    return {ACA_SPOKE_PREFIX: prefix, ACA_SPOKE_DNS: json.dumps(dns)}
+
+
+def region_fallback_refusal(service: str, environment: Mapping) -> str | None:
+    """Why a configured fallback list must not be used, or None."""
+    if service == "postgresql" and retry_enabled(env_value(environment, "cmk", "CMK") or "false"):
+        return ("PostgreSQL with a customer-managed key stays in the project region: its Key Vault key must be in the "
+                "server's region.")
+    if service == "container-apps" and not retry_enabled(
+            env_value(environment, "enablePublicAccessWithPerimeter", "ENABLE_PUBLIC_ACCESS_WITH_PERIMETER") or "false") \
+            and not (env_value(environment, ACA_SPOKE_PREFIX, "CONTAINER_APPS_FALLBACK_VNET_ADDRESS_PREFIX") or "").strip():
+        return (f"A private Container Apps environment needs {ACA_SPOKE_PREFIX} (a free /27 or larger range) to move "
+                "to a fallback region.")
+    return None
+
+
+def run_regions(args: argparse.Namespace, az: str, template: dict, dynamic: dict,
+                environment: Mapping, overrides: dict, regions: list[str],
+                selected: str, configured: str, retry: str, suffix: str) -> int:
+    service, placement = SERVICES[args.service], PLACEMENTS[args.service]
+    primary = env_value(environment, placement.location, placement.public_location) or args.location
+    candidates = region_candidate_order(primary, regions, selected, configured, retry, placement)
+    refusal = region_fallback_refusal(args.service, environment)
+    if refusal:
+        raise ValueError(refusal)
     initial_parameters = deployment_parameters(template, dynamic, environment, overrides)
-    resource_id = search_identity(args, az, initial_parameters)
-    context = search_context(args, environment, resource_id, primary, selected, configured, retry, regions)
-    if json.loads(env_value(environment, SEARCH_CONTEXT) or "null") != {**context, "bound": None}:
-        raise ValueError("Search regional fallback context changed or was not armed by this primary identity.")
-    publish(args.provider, SERVICES["ai-search"].state, "failed")
-    if read_search(az, resource_id):
-        raise ValueError("Search name is now bound; refusing regional fallback. Never delete an existing service.")
+    resource_id, outputs = resource_identity(args, az, initial_parameters, placement)
+    context = region_context(args, environment, resource_id, primary, selected, configured, retry, regions, placement)
+    if json.loads(env_value(environment, placement.context) or "null") != {**context, "bound": None}:
+        raise ValueError(f"{placement.label} regional fallback context changed or was not armed by this primary identity.")
+    project_location = normalize_location(args.location, placement.label)
+    networks = {}
+    if args.service == "container-apps":
+        for location in dict.fromkeys(location for location, _ in candidates):
+            networks[location] = container_apps_spoke(az, environment, outputs, location, project_location)
+    publish(args.provider, service.state, "failed")
+    if replace_failed_environment(az, resource_id, read_resource(az, resource_id, placement), placement):
+        raise ValueError(f"{placement.label} name is now bound; refusing regional fallback. Never delete an existing service.")
     for index, (location, sku) in enumerate(candidates):
         print("Previous capacity attempt failed; waiting 240 seconds before retry.", flush=True)
         time.sleep(240)
-        if read_search(az, resource_id):
-            raise ValueError("Search name is now bound after retry delay; refusing regional fallback. Never delete it.")
-        print(f"ai-search: attempt {index + 1}/{len(candidates)}, region {location}, SKU {sku}.", flush=True)
-        attempt_overrides = {**overrides, "aiSearchLocation": location, "skuAISearch" + suffix: sku}
+        if replace_failed_environment(az, resource_id, read_resource(az, resource_id, placement), placement):
+            raise ValueError(f"{placement.label} name is now bound after retry delay; refusing regional fallback. "
+                             "Never delete it.")
+        print(f"{args.service}: attempt {index + 1}/{len(candidates)}, region {location}, SKU {sku}.", flush=True)
+        attempt_overrides = {**overrides, placement.location: location, service.sku + suffix: sku,
+                             **networks.get(location, {})}
+        if args.service == "postgresql":
+            attempt_overrides["skuTierPostgreSQL" + suffix] = postgresql_tier(sku)
         parameters = deployment_parameters(template, dynamic, environment, attempt_overrides)
         deployment = execute_deployment(args, az, parameters)
         if deployment.stdout:
@@ -577,35 +774,52 @@ def run_search_regions(args: argparse.Namespace, az: str, template: dict, dynami
         if deployment.stderr:
             print(deployment.stderr, file=sys.stderr, end="", flush=True)
         if deployment.returncode == 0:
-            publish(args.provider, SERVICES["ai-search"].state, "0")
-            publish(args.provider, "skuAISearch" + suffix, sku)
-            publish(args.provider, "aiSearchLocation", location)
+            publish(args.provider, service.state, "0")
+            publish(args.provider, service.sku + suffix, sku)
+            publish(args.provider, placement.location, location)
+            if args.service == "postgresql":
+                publish(args.provider, "skuTierPostgreSQL" + suffix, attempt_overrides["skuTierPostgreSQL" + suffix])
             return 0
-        publish(args.provider, SERVICES["ai-search"].state, "failed")
-        if not search_capacity_failure_with_readback(az, deployment.stdout + "\n" + deployment.stderr, resource_id):
+        publish(args.provider, service.state, "failed")
+        if not search_capacity_failure_with_readback(az, deployment.stdout + "\n" + deployment.stderr, resource_id,
+                                                     placement):
             return deployment.returncode
-        bound = read_search(az, resource_id)
-        if bound:
-            actual = normalize_search_location(bound["location"])
-            print(f"Search name is bound to {actual}; inspect the failed deployment and rerun in its actual region; "
-                  "never delete an existing indexed service to enable fallback.", file=sys.stderr)
+        bound = read_resource(az, resource_id, placement)
+        if bound and not (args.service == "container-apps"
+                          and str(bound["properties"].get("provisioningState", "")).lower() == "failed"):
+            actual = normalize_location(bound["location"], placement.label)
+            print(f"{placement.label} name is bound to {actual}; inspect the failed deployment and rerun in its actual "
+                  "region; never delete an existing service to enable fallback.", file=sys.stderr)
             return deployment.returncode
         if index + 1 == len(candidates):
-            print("AI Search capacity candidates exhausted; no downstream deployment is allowed.", file=sys.stderr)
+            print(f"{placement.label} capacity candidates exhausted; no downstream deployment is allowed.",
+                  file=sys.stderr)
             return deployment.returncode
-    raise ValueError("No Search capacity candidates were configured.")
+    raise ValueError(f"No {placement.label} capacity candidates were configured.")
 
 
-def search_context(args, environment, resource_id, primary, selected, configured, retry, regions):
+def run_search_regions(args: argparse.Namespace, az: str, template: dict, dynamic: dict,
+                       environment: Mapping, overrides: dict, regions: list[str],
+                       selected: str, configured: str, retry: str, suffix: str) -> int:
+    return run_regions(args, az, template, dynamic, environment, overrides, regions, selected, configured, retry,
+                       suffix)
+
+
+def region_context(args, environment, resource_id, primary, selected, configured, retry, regions,
+                   placement: Placement = PLACEMENTS["ai-search"]):
     return {
-        "resourceId": resource_id.lower(), "primary": normalize_search_location(primary),
+        "resourceId": resource_id.lower(), "primary": normalize_location(primary, placement.label),
         "subscription": args.subscription.lower(), "deployment": args.deployment_name,
         "environment": env_value(environment, "dev_test_prod", "env"),
         "run": [env_value(environment, name) or "" for name in
                 ("BUILD_BUILDID", "SYSTEM_JOBID", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")],
         "skus": [sku.lower() for sku in candidate_order(selected, configured, retry)],
-        "regions": [region for region in regions if region != normalize_search_location(primary)],
+        "regions": [region for region in regions if region != normalize_location(primary, placement.label)],
     }
+
+
+def search_context(args, environment, resource_id, primary, selected, configured, retry, regions):
+    return region_context(args, environment, resource_id, primary, selected, configured, retry, regions)
 
 
 def postgresql_tier(sku: str) -> str:
@@ -672,6 +886,7 @@ def publish(provider: str, name: str, value: str) -> None:
 
 def run_attempt(args: argparse.Namespace) -> int:
     service = SERVICES[args.service]
+    placement = PLACEMENTS[args.service]
     environment = {name.upper(): value for name, value in os.environ.items()}
     if args.service == "ai-search":
         enabled = env_value(environment, "enableAISearch", "ENABLE_AI_SEARCH")
@@ -707,30 +922,29 @@ def run_attempt(args: argparse.Namespace) -> int:
         selected, service.default_array if configured is None else configured,
         retry,
     )
-    regions = []
     regional = getattr(args, "search_region_fallback", False)
-    if args.service == "ai-search":
-        regions = search_regions_from_environment(environment)
-        primary = normalize_search_location(env_location(environment, "aiSearchLocation", "AI_SEARCH_LOCATION") or args.location)
-        regions = [region for region in regions if region != primary]
-    if regional and (args.service != "ai-search" or args.attempt != 1 or not regions
-                     or env_value(environment, service.state) != SEARCH_PENDING):
-        raise ValueError("Search regional fallback is not armed by primary capacity exhaustion and a nonempty fallback list.")
+    regions = regions_from_environment(environment, placement)
+    primary = normalize_location(env_location(environment, placement.location, placement.public_location)
+                                 or args.location, placement.label)
+    regions = [region for region in regions if region != primary]
+    if regions and args.service != "ai-search" and region_fallback_refusal(args.service, environment):
+        regions = []
+    if regional and (args.attempt != 1 or not regions or env_value(environment, service.state) != SEARCH_PENDING):
+        raise ValueError(f"{placement.label} regional fallback is not armed by primary capacity exhaustion and a "
+                         "nonempty fallback list.")
     if args.attempt > len(candidates):
         raise ValueError("Attempt exceeds the configured capacity candidates.")
     if args.attempt > 1 and env_value(environment, service.state) != str(args.attempt):
         raise ValueError("Capacity attempt is not armed by a previous capacity failure.")
     candidate = candidates[args.attempt - 1]
-    if args.service == "ai-search":
+    if placement.lower_skus:
         candidate = candidate.lower()
     if args.service == "container-apps" and candidate not in ("Consumption", "D4", "D8"):
         raise ValueError("Container Apps SKU must be Consumption, D4, or D8.")
     overrides = {
         "env": target_env, "location": args.location, service.sku + suffix: candidate,
-        "subscriptionIdDevTestProd": args.subscription,
+        "subscriptionIdDevTestProd": args.subscription, "capacityIdentityOnly": "false",
     }
-    if args.service == "ai-search":
-        overrides["capacityIdentityOnly"] = "false"
     if args.service == "postgresql":
         tier_name = "skuTierPostgreSQL" + suffix
         tier = postgresql_tier(candidate)
@@ -755,39 +969,41 @@ def run_attempt(args: argparse.Namespace) -> int:
     template = json.loads(build.stdout)
     dynamic = json.loads(Path(args.parameters_file).read_text(encoding="utf-8-sig"))
     if regional:
-        return run_search_regions(args, az, template, dynamic, environment, overrides, regions,
-                                  selected, service.default_array if configured is None else configured,
-                                  retry, suffix)
+        return run_regions(args, az, template, dynamic, environment, overrides, regions,
+                           selected, service.default_array if configured is None else configured,
+                           retry, suffix)
     parameters = deployment_parameters(template, dynamic, environment, overrides)
-    search_id = None
-    context = None
+    resource_id, outputs = resource_identity(args, az, parameters, placement)
+    existing = replace_failed_environment(az, resource_id, read_resource(az, resource_id, placement), placement)
+    context = region_context(args, environment, resource_id, primary, selected,
+                             service.default_array if configured is None else configured, retry, regions, placement)
     bound_location = None
-    if args.service == "ai-search":
-        search_id = search_identity(args, az, parameters)
-        existing = read_search(az, search_id)
-        context = search_context(args, environment, search_id, primary, selected,
-                                 service.default_array if configured is None else configured, retry, regions)
-        previous = json.loads(env_value(environment, SEARCH_CONTEXT) or "null") if args.attempt > 1 else None
-        if previous is not None:
-            if not isinstance(previous, dict) or {key: value for key, value in previous.items() if key != "bound"} != context:
-                raise ValueError("Search primary retry context changed; refusing a different identity or configuration.")
-            bound_location = previous.get("bound")
-        elif regions and args.attempt > 1:
-            raise ValueError("Search primary retry context is not armed.")
-        actual = normalize_search_location(existing["location"]) if existing else None
-        if bound_location and actual != bound_location:
-            raise ValueError("Previously bound Search name disappeared or changed region; never recreate or relocate it.")
-        bound_location = actual or bound_location
-        overrides["aiSearchLocation"] = bound_location or primary
-        parameters = deployment_parameters(template, dynamic, environment, overrides)
+    previous = json.loads(env_value(environment, placement.context) or "null") if args.attempt > 1 else None
+    if previous is not None:
+        if not isinstance(previous, dict) or {key: value for key, value in previous.items() if key != "bound"} != context:
+            raise ValueError(f"{placement.label} primary retry context changed; refusing a different identity or "
+                             "configuration.")
+        bound_location = previous.get("bound")
+    elif regions and args.attempt > 1:
+        raise ValueError(f"{placement.label} primary retry context is not armed.")
+    actual = normalize_location(existing["location"], placement.label) if existing else None
+    if bound_location and actual != bound_location:
+        raise ValueError(f"Previously bound {placement.label} name disappeared or changed region; never recreate or "
+                         "relocate it.")
+    bound_location = actual or bound_location
+    overrides[placement.location] = bound_location or primary
+    if args.service == "container-apps":
+        overrides.update(container_apps_spoke(az, environment, outputs, overrides[placement.location],
+                                              normalize_location(args.location, placement.label)))
+    parameters = deployment_parameters(template, dynamic, environment, overrides)
     if args.attempt > 1:
         print("Previous capacity attempt failed; waiting 240 seconds before retry.", flush=True)
         time.sleep(240)
-        if search_id:
-            current = read_search(az, search_id)
-            actual = normalize_search_location(current["location"]) if current else None
-            if actual != bound_location:
-                raise ValueError("Search name binding changed after retry delay; refusing recreation or relocation.")
+        current = replace_failed_environment(az, resource_id, read_resource(az, resource_id, placement), placement)
+        actual = normalize_location(current["location"], placement.label) if current else None
+        if actual != bound_location:
+            raise ValueError(f"{placement.label} name binding changed after retry delay; refusing recreation or "
+                             "relocation.")
     print(f"{args.service}: attempt {args.attempt}/{len(candidates)}, SKU {candidate}.", flush=True)
     deployment = execute_deployment(args, az, parameters)
     if deployment.stdout:
@@ -797,41 +1013,68 @@ def run_attempt(args: argparse.Namespace) -> int:
     if deployment.returncode == 0:
         publish(args.provider, service.state, "0")
         publish(args.provider, service.sku + suffix, candidate)
-        if args.service == "ai-search":
-            publish(args.provider, "aiSearchLocation", overrides["aiSearchLocation"])
+        publish(args.provider, placement.location, overrides[placement.location])
         if args.service == "postgresql":
             publish(args.provider, "skuTierPostgreSQL" + suffix, overrides["skuTierPostgreSQL" + suffix])
         return 0
     output = deployment.stdout + "\n" + deployment.stderr
-    capacity_failure = search_capacity_failure_with_readback(az, output, search_id) if search_id else is_capacity_failure(output)
-    if search_id and capacity_failure:
-        current = read_search(az, search_id)
-        actual = normalize_search_location(current["location"]) if current else None
+    capacity_failure = search_capacity_failure_with_readback(az, output, resource_id, placement)
+    if capacity_failure:
+        current = read_resource(az, resource_id, placement)
+        actual = normalize_location(current["location"], placement.label) if current else None
+        state = str(current["properties"].get("provisioningState", "")).lower() if current else ""
+        if args.service == "container-apps" and state == "failed" and not bound_location:
+            # Replaced before the next attempt (replace_failed_environment); it never binds the name.
+            current, actual = None, None
         if bound_location and actual != bound_location:
             publish(args.provider, service.state, "failed")
-            print("Search name binding changed; never recreate or relocate an existing service.", file=sys.stderr)
+            print(f"{placement.label} name binding changed; never recreate or relocate an existing service.",
+                  file=sys.stderr)
             return deployment.returncode
         if current and not bound_location:
-            state = str(current["properties"].get("provisioningState", "")).lower()
-            if actual != overrides["aiSearchLocation"] or state not in ("failed", "canceled") or args.attempt == len(candidates):
+            if (actual != overrides[placement.location] or state not in ("failed", "canceled")
+                    or args.attempt == len(candidates)):
                 publish(args.provider, service.state, "failed")
-                print("Search name is now bound; inspect the partial deployment and never delete it for fallback.", file=sys.stderr)
+                print(f"{placement.label} name is now bound; inspect the partial deployment and never delete it for "
+                      "fallback.", file=sys.stderr)
                 return deployment.returncode
             bound_location = actual
     if capacity_failure and args.attempt < len(candidates):
         print(f"Capacity unavailable for {candidate}; next configured SKU will be attempted.", flush=True)
-        if context and (regions or bound_location):
-            publish(args.provider, SEARCH_CONTEXT, json.dumps({**context, "bound": bound_location}, separators=(",", ":")))
+        if regions or bound_location:
+            publish(args.provider, placement.context, json.dumps({**context, "bound": bound_location}, separators=(",", ":")))
         publish(args.provider, service.state, str(args.attempt + 1))
         return 0
-    if search_id and capacity_failure and regions and not bound_location:
-        publish(args.provider, SEARCH_CONTEXT, json.dumps({**context, "bound": None}, separators=(",", ":")))
+    if capacity_failure and regions and not bound_location:
+        publish(args.provider, placement.context, json.dumps({**context, "bound": None}, separators=(",", ":")))
         publish(args.provider, service.state, SEARCH_PENDING)
-        print("Primary Search capacity exhausted; fallback pending, not provisioned or ready.", flush=True)
+        print(f"Primary {placement.label} capacity exhausted; fallback pending, not provisioned or ready.", flush=True)
         return 0
     publish(args.provider, service.state, "failed")
     print(f"{args.service} deployment failed; no further capacity attempt is allowed.", file=sys.stderr)
     return deployment.returncode
+
+
+def publish_region_gate(service: str, provider: str) -> int:
+    placement = PLACEMENTS[service]
+    environment = {name.upper(): value for name, value in os.environ.items()}
+    try:
+        regions = regions_from_environment(environment, placement)
+        primary = normalize_location(env_location(
+            environment, placement.location, placement.public_location, "admin_location", "location") or "",
+            placement.label)
+        regions = [region for region in regions if region != primary]
+        refusal = region_fallback_refusal(service, environment) if regions else None
+        if refusal:
+            print(f"{placement.label} regional fallback disabled: {refusal}", flush=True)
+            regions = []
+        publish(provider, placement.gate, str(bool(regions)).lower())
+        publish(provider, SERVICES[service].state, "0")
+        publish(provider, placement.context, "")
+        return 0
+    except (OSError, ValueError, KeyError) as error:
+        print(f"{placement.label} region configuration error: {error}", file=sys.stderr)
+        return 2
 
 
 def main() -> int:
@@ -840,19 +1083,13 @@ def main() -> int:
         parser.add_argument("--publish-search-region-gate", action="store_true", required=True)
         parser.add_argument("--provider", choices=("ado", "github"), required=True)
         args = parser.parse_args()
-        try:
-            regions = search_regions_from_environment({name.upper(): value for name, value in os.environ.items()})
-            primary = normalize_search_location(env_location(
-                {name.upper(): value for name, value in os.environ.items()}, "aiSearchLocation", "AI_SEARCH_LOCATION",
-                "admin_location", "location") or "")
-            regions = [region for region in regions if region != primary]
-            publish(args.provider, "AIF_AISEARCH_REGION_FALLBACK_ENABLED", str(bool(regions)).lower())
-            publish(args.provider, SERVICES["ai-search"].state, "0")
-            publish(args.provider, SEARCH_CONTEXT, "")
-            return 0
-        except (OSError, ValueError, KeyError) as error:
-            print(f"AI Search region configuration error: {error}", file=sys.stderr)
-            return 2
+        return publish_region_gate("ai-search", args.provider)
+    if "--publish-region-gate" in sys.argv[1:]:
+        parser.add_argument("--publish-region-gate", action="store_true", required=True)
+        parser.add_argument("--service", choices=PLACEMENTS, required=True)
+        parser.add_argument("--provider", choices=("ado", "github"), required=True)
+        args = parser.parse_args()
+        return publish_region_gate(args.service, args.provider)
     if "--classify-search-error" in sys.argv[1:]:
         parser.add_argument("--classify-search-error", type=Path, required=True)
         parser.add_argument("--resource-id", default="")
@@ -891,7 +1128,8 @@ def main() -> int:
     parser.add_argument("--service", choices=SERVICES, required=True)
     parser.add_argument("--attempt", type=int, choices=(1, 2, 3), required=True,
                         help="Primary CI SKU step (at most three).")
-    parser.add_argument("--search-region-fallback", action="store_true",
+    parser.add_argument("--region-fallback", "--search-region-fallback", dest="search_region_fallback",
+                        action="store_true",
                         help="Try only configured fallback regions after validated primary capacity exhaustion.")
     parser.add_argument("--provider", choices=("ado", "github"), required=True)
     parser.add_argument("--template-file", required=True)

@@ -445,7 +445,7 @@ def main():
         }, indent=2))
         return
     parameters = {
-        "location": settings.location, "appName": args.app_name,
+        "location": settings.location, "environmentLocation": env.get("location", ""), "appName": args.app_name,
         "environmentName": args.environment, "identityName": args.identity_name,
         "image": IMAGE, "storageAccount": names["storageName"],
         "storageContainer": names["storageContainer"], "bundleBlob": blob_name,
@@ -462,7 +462,7 @@ def main():
                   "--template-file", str(BASE / "infra" / "application.bicep"),
                   "--parameters", "@" + str(parameter_file))
     refresh_parameters = {
-        "location": settings.location, "jobName": args.refresh_job_name,
+        "location": settings.location, "environmentLocation": env.get("location", ""), "jobName": args.refresh_job_name,
         "environmentName": args.environment, "identityName": args.refresh_identity_name,
         "image": IMAGE, "searchName": names["searchName"], "foundryAccount": names["foundryAccount"],
         "storageAccount": names["storageName"], "storageContainer": names["storageContainer"],

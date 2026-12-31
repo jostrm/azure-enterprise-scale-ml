@@ -185,6 +185,27 @@ chat delivery. Tenant publication requires Microsoft 365 admin approval; store
 caching and tenant app policies may delay/block availability. A real conversation
 in the target client is the final acceptance step and is not sent automatically.
 
+## PostgreSQL and Container Apps provisioning-region recovery
+
+PostgreSQL and Container Apps use the same flow as AI Search: the primary region
+(`postgreSQLLocation` / `containerAppsLocation`, otherwise project `location`) with
+the SKU retry first, then one regional step that walks
+`postgreSQLFallbackLocationArrayDev|StageProd` / `containerAppsFallbackLocationArrayDev|StageProd`
+(GHA: `POSTGRESQL_FALLBACK_LOCATION_ARRAY_*`, `CONTAINER_APPS_FALLBACK_LOCATION_ARRAY_*`)
+with the 240-second delay. Same defaults, same `[]` or blank to disable.
+
+- **PostgreSQL**: only the server moves; its private endpoint stays in the project VNet.
+  Refused with `cmk: true` (the key vault stays in the project region).
+- **Container Apps**: the environment and its apps move together (apps must be in
+  their environment's region). A private environment needs a subnet in its own region,
+  so it gets a regional spoke VNet in the project resource group: one NSG'd subnet
+  delegated to `Microsoft.App/environments`, the factory VNet's DNS servers, peering
+  both ways, and the `privatelink.<region>.azurecontainerapps.io` zone linked to the
+  factory VNet. Its range is `containerAppsFallbackVnetAddressPrefix`
+  (`CONTAINER_APPS_FALLBACK_VNET_ADDRESS_PREFIX`), /27 or larger, outside the factory VNet,
+  the hub and on-premises; empty disables the regional step for private environments.
+  A Failed environment that holds no app is deleted before the retry; one with apps never is.
+
 ## AI Search provisioning-region recovery
 
 `aiSearchFallbackLocationArrayDev` and `aiSearchFallbackLocationArrayStageProd`

@@ -180,6 +180,13 @@ jobs:
       aiSearchLocation: ${{ vars.AI_SEARCH_LOCATION || '' }}
       aiSearchFallbackLocationArrayDev: ${{ vars.AI_SEARCH_FALLBACK_LOCATION_ARRAY_DEV || '[]' }}
       aiSearchFallbackLocationArrayStageProd: ${{ vars.AI_SEARCH_FALLBACK_LOCATION_ARRAY_STAGEPROD || '[]' }}
+      postgreSQLLocation: ${{ vars.POSTGRESQL_LOCATION || '' }}
+      postgreSQLFallbackLocationArrayDev: ${{ vars.POSTGRESQL_FALLBACK_LOCATION_ARRAY_DEV || '[]' }}
+      postgreSQLFallbackLocationArrayStageProd: ${{ vars.POSTGRESQL_FALLBACK_LOCATION_ARRAY_STAGEPROD || '[]' }}
+      containerAppsLocation: ${{ vars.CONTAINER_APPS_LOCATION || '' }}
+      containerAppsFallbackLocationArrayDev: ${{ vars.CONTAINER_APPS_FALLBACK_LOCATION_ARRAY_DEV || '[]' }}
+      containerAppsFallbackLocationArrayStageProd: ${{ vars.CONTAINER_APPS_FALLBACK_LOCATION_ARRAY_STAGEPROD || '[]' }}
+      containerAppsFallbackVnetAddressPrefix: ${{ vars.CONTAINER_APPS_FALLBACK_VNET_ADDRESS_PREFIX || '' }}
       skuAIServicesDev: ${{ vars.SKU_AISERVICES_DEV || 'S0' }}
       skuAIServicesStageProd: ${{ vars.SKU_AISERVICES_STAGEPROD || 'S0' }}
       skuOpenAIDev: ${{ vars.SKU_OPENAI_DEV || 'S0' }}
@@ -2520,6 +2527,12 @@ jobs:
               --parameters admin_bicep_kv_fw_rg="${{ env.admin_bicep_kv_fw_rg }}" \
               --parameters admin_bicep_input_keyvault_subscription="${{ env.admin_bicep_input_keyvault_subscription }}"
 
+      - name: 64b-postgresql-region-gate
+        if: inputs.phase == 'infra' && env.deleteAllServicesForProject != 'true' && env.enablePostgreSQL == 'true' && (env.debug_disable_64_databases != 'true' || (env.enableAFoundryCaphost == 'true' && env.enableAIFoundry == 'true'))
+        shell: bash
+        run: |
+            python azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/deploy-capacity-resource.py --publish-region-gate --service postgresql --provider github
+
       - name: 64b-postgresql-attempt-1
         if: inputs.phase == 'infra' && env.deleteAllServicesForProject != 'true' && env.enablePostgreSQL == 'true' && (env.debug_disable_64_databases != 'true' || (env.enableAFoundryCaphost == 'true' && env.enableAIFoundry == 'true'))
         shell: bash
@@ -2554,6 +2567,19 @@ jobs:
         run: |
             python azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/deploy-capacity-resource.py \
               --service postgresql --attempt 3 --provider github \
+              --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/04b-postgresql.bicep" \
+              --parameters-file "./aifactory/parameters/dynamicNetworkParams.json" \
+              --subscription "${{ env.dev_test_prod_sub_id }}" --location "${{ env.admin_location }}" \
+              --deployment-name "esml-p${{ env.project_number_000 }}-${{ env.dev_test_prod }}-${{ env.admin_locationSuffix }}-${{ env.admin_prjResourceSuffix }}${{ env.admin_commonResourceSuffix }}PrjDepl-64b-postgresql"
+
+      - name: 64b-postgresql-region-fallback
+        if: inputs.phase == 'infra' && env.deleteAllServicesForProject != 'true' && env.enablePostgreSQL == 'true' && (env.debug_disable_64_databases != 'true' || (env.enableAFoundryCaphost == 'true' && env.enableAIFoundry == 'true')) && env.AIF_POSTGRESQL_REGION_FALLBACK_ENABLED == 'true' && env.AIF_POSTGRESQL_CAPACITY_NEXT == 'primary-capacity-exhausted'
+        shell: bash
+        env:
+          postgreSQLVersion: '17'
+        run: |
+            python azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/deploy-capacity-resource.py \
+              --service postgresql --attempt 1 --provider github --region-fallback \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/04b-postgresql.bicep" \
               --parameters-file "./aifactory/parameters/dynamicNetworkParams.json" \
               --subscription "${{ env.dev_test_prod_sub_id }}" --location "${{ env.admin_location }}" \
@@ -2659,6 +2685,12 @@ jobs:
               --parameters aksOutboundType="${{ env.aksOutboundType }}" \
               --parameters aksPrivateDNSZone="${{ env.aksPrivateDNSZone }}"
 
+      - name: 65b-container-apps-region-gate
+        if: inputs.phase == 'infra' && env.deleteAllServicesForProject != 'true' && env.enableContainerApps == 'true' && env.debug_disable_65_compute_services != 'true'
+        shell: bash
+        run: |
+            python azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/deploy-capacity-resource.py --publish-region-gate --service container-apps --provider github
+
       - name: 65b-container-apps-attempt-1
         if: inputs.phase == 'infra' && env.deleteAllServicesForProject != 'true' && env.enableContainerApps == 'true' && env.debug_disable_65_compute_services != 'true'
         shell: bash
@@ -2687,6 +2719,17 @@ jobs:
         run: |
             python azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/deploy-capacity-resource.py \
               --service container-apps --attempt 3 --provider github \
+              --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/05b-container-apps.bicep" \
+              --parameters-file "./aifactory/parameters/dynamicNetworkParams.json" \
+              --subscription "${{ env.dev_test_prod_sub_id }}" --location "${{ env.admin_location }}" \
+              --deployment-name "esml-p${{ env.project_number_000 }}-${{ env.dev_test_prod }}-${{ env.admin_locationSuffix }}-${{ env.admin_prjResourceSuffix }}${{ env.admin_commonResourceSuffix }}PrjDepl-65b-container-apps"
+
+      - name: 65b-container-apps-region-fallback
+        if: inputs.phase == 'infra' && env.deleteAllServicesForProject != 'true' && env.enableContainerApps == 'true' && env.debug_disable_65_compute_services != 'true' && env.AIF_CONTAINERAPPS_REGION_FALLBACK_ENABLED == 'true' && env.AIF_CONTAINERAPPS_CAPACITY_NEXT == 'primary-capacity-exhausted'
+        shell: bash
+        run: |
+            python azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/deploy-capacity-resource.py \
+              --service container-apps --attempt 1 --provider github --region-fallback \
               --template-file "azure-enterprise-scale-ml/environment_setup/aifactory/bicep/esml-genai-1/05b-container-apps.bicep" \
               --parameters-file "./aifactory/parameters/dynamicNetworkParams.json" \
               --subscription "${{ env.dev_test_prod_sub_id }}" --location "${{ env.admin_location }}" \

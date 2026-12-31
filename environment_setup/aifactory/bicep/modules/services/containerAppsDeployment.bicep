@@ -42,8 +42,25 @@ param enableBingSearch bool = false
 param openAiApiVersion string = '2024-06-01'
 @allowed(['gold', 'silver', 'bronze'])
 param diagnosticSettingLevel string = 'gold'
+@description('Container Apps region override (regional capacity fallback). Empty keeps location.')
+param containerAppsLocation string = ''
+@description('Free IPv4 range (/27 or larger) of the regional spoke VNet; used only by a private environment outside the factory VNet region.')
+param containerAppsFallbackVnetAddressPrefix string = ''
+@description('DNS servers of the factory VNet, copied to the regional spoke.')
+param containerAppsFallbackDnsServers array = []
 
 var deployEnvironment = !containerAppsEnvExists || updateExistingContainerApps
+var environmentLocation = empty(containerAppsLocation) ? location : containerAppsLocation
+var relocated = toLower(replace(environmentLocation, ' ', '')) != toLower(replace(location, ' ', ''))
+var useSpoke = deployEnvironment && relocated && !enablePublicAccessWithPerimeter
+var dnsZoneIdParts = split(context.privateLinksDnsZones.azurecontainerapps.id, '/')
+var spokeZoneName = 'privatelink.${environmentLocation}.azurecontainerapps.io'
+var environmentDnsZones = relocated ? union(context.privateLinksDnsZones, {
+  azurecontainerapps: {
+    name: spokeZoneName
+    id: '/subscriptions/${dnsZoneIdParts[2]}/resourceGroups/${dnsZoneIdParts[4]}/providers/Microsoft.Network/privateDnsZones/${spokeZoneName}'
+  }
+}) : context.privateLinksDnsZones
 var deployApi = !containerAppAExists || updateExistingContainerApps
 var deployWeb = !containerAppWExists || updateExistingContainerApps
 var acaSubnetName = !empty(context.names.acaSubnetName) ? context.names.acaSubnetName : context.names.aca2SubnetName
@@ -79,7 +96,7 @@ module getACAMIPrincipalId '../get-managed-identity-info.bicep' = {
   }
 }
 
-module subnetDelegation '../subnetDelegation.bicep' = if (deployEnvironment && delegateSubnet) {
+module subnetDelegation '../subnetDelegation.bicep' = if (deployEnvironment && delegateSubnet && !relocated) {
   name: take('05-snetDelegACA${deploymentSuffix}', 64)
   scope: resourceGroup(context.subscriptionId, context.vnetResourceGroupName)
   params: {
@@ -98,12 +115,32 @@ module subnetDelegation '../subnetDelegation.bicep' = if (deployEnvironment && d
   }
 }
 
+module regionalSpoke '../networking/containerAppsRegionalSpoke.bicep' = if (useSpoke) {
+  name: take('05-aca-spoke-${deploymentSuffix}', 64)
+  scope: resourceGroup(context.subscriptionId, context.targetResourceGroup)
+  params: {
+    name: 'vnt-${context.names.containerAppsEnvName}-${toLower(replace(environmentLocation, ' ', ''))}'
+    location: environmentLocation
+    addressPrefix: containerAppsFallbackVnetAddressPrefix
+    dnsServers: containerAppsFallbackDnsServers
+    factoryVnetName: context.vnetName
+    factoryVnetResourceGroupName: context.vnetResourceGroupName
+    factoryVnetSubscriptionId: context.subscriptionId
+    privateDnsZoneSubscriptionId: dnsZoneIdParts[2]
+    privateDnsZoneResourceGroupName: dnsZoneIdParts[4]
+    manageDnsZone: !centralDnsZoneByPolicyInHub
+    tags: tagsProject
+  }
+}
+
 module containerAppsEnv '../containerapps.bicep' = if (deployEnvironment) {
   name: take('05-aca-env-${deploymentSuffix}', 64)
   scope: resourceGroup(context.subscriptionId, context.targetResourceGroup)
   params: {
     name: context.names.containerAppsEnvName
-    location: location
+    location: environmentLocation
+    infrastructureSubnetIdOverride: useSpoke ? regionalSpoke!.outputs.subnetId : ''
+    privateEndpointLocation: location
     tags: tagsProject
     logAnalyticsWorkspaceName: context.names.laWorkspaceName
     logAnalyticsWorkspaceRG: context.commonResourceGroup
@@ -139,7 +176,7 @@ module privateDns '../privateDns.bicep' = if (deployEnvironment && !centralDnsZo
   scope: resourceGroup(context.subscriptionId, context.targetResourceGroup)
   params: {
     dnsConfig: containerAppsEnv!.outputs.dnsConfig
-    privateLinksDnsZones: context.privateLinksDnsZones
+    privateLinksDnsZones: environmentDnsZones
   }
 }
 
@@ -164,7 +201,7 @@ module acaApi '../containerappApi.bicep' = if (deployApi) {
   scope: resourceGroup(context.subscriptionId, context.targetResourceGroup)
   params: {
     name: context.names.containerAppAName
-    location: location
+    location: environmentLocation
     tags: tagsProject
     ipSecurityRestrictions: enablePublicGenAIAccess ? ipSecurityRestrictions : []
     allowedOrigins: allowedOrigins
@@ -218,7 +255,7 @@ module acaWebApp '../containerappWeb.bicep' = if (deployWeb) {
   name: take('05-aca-w-${deploymentSuffix}', 64)
   scope: resourceGroup(context.subscriptionId, context.targetResourceGroup)
   params: {
-    location: location
+    location: environmentLocation
     tags: tagsProject
     name: context.names.containerAppWName
     apiEndpoint: deployApi ? acaApi!.outputs.SERVICE_ACA_URI : 'https://${existingApi!.properties.configuration.ingress.fqdn}'
@@ -285,3 +322,4 @@ output containerAppsEnvDeployed bool = deployEnvironment
 output containerAppADeployed bool = deployApi
 output containerAppWDeployed bool = deployWeb
 output appWorkloadProfileName string = appWorkloadProfileName
+output containerAppsLocation string = environmentLocation

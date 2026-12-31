@@ -33,6 +33,14 @@ param subscriptionIdDevTestProd string = subscription().subscriptionId
 param tagsProject object = {}
 
 param enableContainerApps bool = true
+@description('Container Apps region override. Empty keeps the project region; the capacity runner sets a fallback region when the project region has no capacity.')
+param containerAppsLocation string = ''
+@description('Free IPv4 range (/27 or larger) for the regional spoke VNet a private environment needs outside the factory VNet region.')
+param containerAppsFallbackVnetAddressPrefix string = ''
+@description('DNS servers of the factory VNet, set by the capacity runner for the regional spoke.')
+param containerAppsFallbackDnsServers array = []
+@description('Resolve the environment identity only (capacity runner); deploys nothing.')
+param capacityIdentityOnly bool = false
 @allowed(['Consumption', 'D4', 'D8'])
 param skuContainerAppsDev string = 'Consumption'
 @allowed(['Consumption', 'D4', 'D8'])
@@ -113,7 +121,7 @@ var searchSuffix = substring(originalSearchName, max(length(originalSearchName) 
 var aiSearchName = enableAISearch ? take(addAISearch ? '${baseSearchName}${take(context.names.randomSalt, 2)}${searchSuffix}' : originalSearchName, 60) : ''
 var workloadProfileType = env == 'dev' ? skuContainerAppsDev : skuContainerAppsStageProd
 
-module containerApps '../modules/services/containerAppsDeployment.bicep' = if (enableContainerApps) {
+module containerApps '../modules/services/containerAppsDeployment.bicep' = if (enableContainerApps && !capacityIdentityOnly) {
   name: '05b-container-apps-${standaloneDeploymentSuffix}'
   params: {
     context: context
@@ -124,6 +132,9 @@ module containerApps '../modules/services/containerAppsDeployment.bicep' = if (e
     resourceSuffix: resourceSuffix
     tagsProject: tagsProject
     workloadProfileType: workloadProfileType
+    containerAppsLocation: containerAppsLocation
+    containerAppsFallbackVnetAddressPrefix: containerAppsFallbackVnetAddressPrefix
+    containerAppsFallbackDnsServers: containerAppsFallbackDnsServers
     containerAppsEnvExists: containerAppsEnvExists
     containerAppAExists: containerAppAExists
     containerAppWExists: containerAppWExists
@@ -159,6 +170,8 @@ output containerAppsEnvDeployed bool = enableContainerApps && (!containerAppsEnv
 output containerAppADeployed bool = enableContainerApps && (!containerAppAExists || updateExistingContainerApps)
 output containerAppWDeployed bool = enableContainerApps && (!containerAppWExists || updateExistingContainerApps)
 output containerAppsEnvName string = context.names.containerAppsEnvName
+output containerAppsEnvResourceId string = resourceId(context.subscriptionId, context.targetResourceGroup, 'Microsoft.App/managedEnvironments', context.names.containerAppsEnvName)
+output containerAppsVnetResourceId string = resourceId(context.subscriptionId, context.vnetResourceGroupName, 'Microsoft.Network/virtualNetworks', context.vnetName)
 output containerAppAName string = context.names.containerAppAName
 output containerAppWName string = context.names.containerAppWName
 output acrRbacVerified bool = enableContainerApps

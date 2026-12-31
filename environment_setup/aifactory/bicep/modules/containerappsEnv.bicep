@@ -23,6 +23,10 @@ param subnetAcaDedicatedName string
 param enablePublicGenAIAccess bool = false
 param enablePublicAccessWithPerimeter bool = false
 param createPrivateEndpoint bool = true
+@description('Infrastructure subnet in the environment region when it differs from the factory VNet region (regional spoke). Empty uses subnetAcaDedicatedName.')
+param infrastructureSubnetIdOverride string = ''
+@description('Region of the private endpoint (the factory VNet region). Empty keeps location.')
+param privateEndpointLocation string = ''
 param wlProfileDedicatedName string = 'D4'
 param wlProfileGPUConsumptionName string = 'Consumption-GPU-NC24-A100'
 param wlMinCountServerless int = 0
@@ -104,7 +108,7 @@ resource containerAppsEnvironment 'Microsoft.App/managedEnvironments@2025-01-01'
     ]
     zoneRedundant: zoneRedundant
     vnetConfiguration: {
-      infrastructureSubnetId: enablePublicAccessWithPerimeter ? null : subnet.id
+      infrastructureSubnetId: enablePublicAccessWithPerimeter ? null : (empty(infrastructureSubnetIdOverride) ? subnet.id : infrastructureSubnetIdOverride)
       internal: enablePublicAccessWithPerimeter? false:true
     }
 
@@ -122,7 +126,7 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' existing
 
 resource pendAca 'Microsoft.Network/privateEndpoints@2022-01-01' = if(createPrivateEndpoint) {
   name: '${name}-pend'
-  location: location
+  location: empty(privateEndpointLocation) ? location : privateEndpointLocation
   properties: {
     subnet: {
       id: subnetPend.id

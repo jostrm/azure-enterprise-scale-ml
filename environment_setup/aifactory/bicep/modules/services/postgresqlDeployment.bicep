@@ -9,6 +9,8 @@ param context object
 var laTargetId = startsWith(context.names.logAnalyticsWorkspaceId, '/subscriptions/') ? context.names.logAnalyticsWorkspaceId : resourceId(context.subscriptionId, context.commonResourceGroup, 'Microsoft.OperationalInsights/workspaces', context.names.laWorkspaceName)
 param deploymentSuffix string
 param location string
+@description('PostgreSQL region override (regional capacity fallback); the private endpoint stays in location.')
+param postgreSQLLocation string = ''
 param tagsProject object = {}
 param postgreSQLSKU object
 param postgreSQLStorage object = {
@@ -45,6 +47,7 @@ module postgreSQL '../databases/postgreSQL/pgFlexibleServer.bicep' = {
     keyVaultSecretExpiry: keyVaultSecretExpiry
     name: context.names.postgreSQLName
     location: location
+    serverLocation: postgreSQLLocation
     tags: tagsProject
     vnetName: context.vnetName
     vnetResourceGroupName: context.vnetResourceGroupName

@@ -187,8 +187,12 @@ def runtime(runner, workspace, monkeypatch, capsys):
             path = Path(parameter_arg[1:])
             parameters = json.loads(path.read_text(encoding="utf-8"))["parameters"]
             if parameters.get("capacityIdentityOnly", {}).get("value"):
+                group = "/subscriptions/unit-subscription/resourceGroups/rg/providers"
                 return subprocess.CompletedProcess(command, 0, json.dumps({"properties": {"outputs": {
-                    "aiSearchResourceId": {"value": "/subscriptions/unit-subscription/resourceGroups/rg/providers/Microsoft.Search/searchServices/search"},
+                    "aiSearchResourceId": {"value": f"{group}/Microsoft.Search/searchServices/search"},
+                    "postgreSQLResourceId": {"value": f"{group}/Microsoft.DBforPostgreSQL/flexibleServers/pg"},
+                    "containerAppsEnvResourceId": {"value": f"{group}/Microsoft.App/managedEnvironments/aca-env"},
+                    "containerAppsVnetResourceId": {"value": f"{group}/Microsoft.Network/virtualNetworks/vnet"},
                 }}}), "")
             self.paths.append(path)
             self.parameters.append(json.loads(path.read_text(encoding="utf-8"))["parameters"])
@@ -1372,7 +1376,8 @@ def expanded_steps(provider, service, include_search_routing=False):
                  or (include_search_routing and service == "ai-search"
                      and "--publish-search-region-gate" in step["run"]))
             and "deploy-capacity-resource.py" in step.get("run", "")
-            and (include_search_routing or "region-fallback" not in step.get("name", ""))
+            and (include_search_routing or not any(
+                marker in step.get("name", "") for marker in ("region-fallback", "region-gate")))
         ]
     includes = [
         step for step in load_pipeline(ADO_JOB)["steps"]
@@ -1509,9 +1514,13 @@ def script_harness(workspace):
         path = pathlib.Path(parameter[1:])
         parameters = json.loads(path.read_text(encoding="utf-8"))["parameters"]
         if parameters.get("capacityIdentityOnly", {}).get("value"):
-            print(json.dumps({"properties": {"outputs": {"aiSearchResourceId": {
-                "value": "/subscriptions/unit-subscription/resourceGroups/rg/providers/Microsoft.Search/searchServices/search"
-            }}}}))
+            group = "/subscriptions/unit-subscription/resourceGroups/rg/providers"
+            print(json.dumps({"properties": {"outputs": {
+                "aiSearchResourceId": {"value": group + "/Microsoft.Search/searchServices/search"},
+                "postgreSQLResourceId": {"value": group + "/Microsoft.DBforPostgreSQL/flexibleServers/pg"},
+                "containerAppsEnvResourceId": {"value": group + "/Microsoft.App/managedEnvironments/aca-env"},
+                "containerAppsVnetResourceId": {"value": group + "/Microsoft.Network/virtualNetworks/vnet"},
+            }}}))
             sys.exit(0)
         record["path"] = str(path)
         record["parameters"] = json.loads(path.read_text(encoding="utf-8"))["parameters"]
@@ -1571,7 +1580,7 @@ def script_harness(workspace):
                     continue
                 self.executed.append(name)
                 script = step["run"] if provider == "github" else step["inputs"].get("inlineScript", step["inputs"].get("script"))
-                prepare = "--publish-search-region-gate" in script
+                prepare = "--publish-search-region-gate" in script or "--publish-region-gate" in script
                 attempt_match = re.search(r"--attempt\s+(\d)", script)
                 attempt = int(attempt_match[1]) if attempt_match else 0
                 script = re.sub(r"\$\{\{\s*env\.(\w+)\s*\}\}", lambda m: env[m[1]], script)

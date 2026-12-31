@@ -21,6 +21,8 @@ param wlProfileDedicatedName string = 'D4' // 'D4', 'D8', 'D16', 'D32', 'D64', '
 param wlProfileGPUConsumptionName string = 'Consumption-GPU-NC24-A100'
 @allowed(['Consumption', 'D4', 'D8'])
 param workloadProfileType string = 'Consumption'
+param infrastructureSubnetIdOverride string = ''
+param privateEndpointLocation string = ''
 import { managedIdentityAllType } from 'br/public:avm/utl/types/avm-common-types:0.5.1'
 @description('Optional. The managed identity definition for this resource.')
 param managedIdentities managedIdentityAllType?
@@ -42,6 +44,8 @@ module containerAppsEnvironment 'containerappsEnv.bicep' = {
     vnetResourceGroupName: vnetResourceGroupName
     subnetNamePend: subnetNamePend
     subnetAcaDedicatedName: subnetAcaDedicatedName
+    infrastructureSubnetIdOverride: infrastructureSubnetIdOverride
+    privateEndpointLocation: privateEndpointLocation
     wlMinCountServerless: wlMinCountServerless
     wlMinCountDedicated: wlMinCountDedicated
     wlMaxCount: wlMaxCount

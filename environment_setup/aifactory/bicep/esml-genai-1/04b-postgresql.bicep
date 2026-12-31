@@ -56,6 +56,10 @@ param enablePublicAccessWithPerimeter bool = false
 param diagnosticSettingLevel string = 'silver'
 @description('Log Analytics workspace of this environment, resolved by 01-foundation (modules/common/logging.bicep) and passed by the pipeline. Empty: the common workspace of this environment, as before.')
 param logAnalyticsWorkspaceId string = ''
+@description('PostgreSQL region override. Empty keeps the project region; the capacity runner sets a fallback region when the project region has no capacity.')
+param postgreSQLLocation string = ''
+@description('Resolve the server identity only (capacity runner); deploys nothing.')
+param capacityIdentityOnly bool = false
 param cmk bool = false
 param cmkKeyName string = ''
 param admin_bicep_kv_fw string = ''
@@ -107,7 +111,7 @@ module deploymentContext '../modules/common/CmnServiceDeploymentContext.bicep' =
 }
 
 var context = deploymentContext.outputs.context
-var deployPostgreSQL = enablePostgreSQL && !postgreSQLExists
+var deployPostgreSQL = enablePostgreSQL && !postgreSQLExists && !capacityIdentityOnly
 var targetResourceGroup = '${commonRGNamePrefix}${projectPrefix}${replace('prj${projectNumber}', 'prj', 'project')}-${locationSuffix}-${env}${aifactorySuffixRG}${projectSuffix}'
 
 module getProjectMIPrincipalId '../modules/get-managed-identity-info.bicep' = if (deployPostgreSQL) {
@@ -139,6 +143,7 @@ module postgresql '../modules/services/postgresqlDeployment.bicep' = if (deployP
     context: context
     deploymentSuffix: '${projectNumber}${env}${context.targetResourceGroup}'
     location: location
+    postgreSQLLocation: postgreSQLLocation
     tagsProject: tagsProject
     postgreSQLSKU: {
       name: env == 'dev' ? skuPostgreSQLDev : skuPostgreSQLStageProd
@@ -164,4 +169,5 @@ module postgresql '../modules/services/postgresqlDeployment.bicep' = if (deployP
 }
 
 output postgreSQLName string = context.names.postgreSQLName
+output postgreSQLResourceId string = resourceId(context.subscriptionId, context.targetResourceGroup, 'Microsoft.DBforPostgreSQL/flexibleServers', context.names.postgreSQLName)
 output postgreSQLDeployed bool = deployPostgreSQL
