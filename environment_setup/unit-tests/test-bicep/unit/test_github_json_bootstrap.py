@@ -156,7 +156,7 @@ def test_environment_helper_needs_no_registered_factory_modules(tmp_path):
 def test_github_workflow_jobs_use_mapping_not_azure_environment_selector():
     templates = ROOT / "environment_setup/aifactory/bicep/copy_to_local_settings/github-actions"
     for name in ("infra-common.yml", "infra-project.yml", "infra-project-phase.yml",
-                 "infra-project-dashboards.yml", "infra-ai-gateway.yml"):
+                 "infra-project-dashboards.yml", "infra-project-logging.yml", "infra-ai-gateway.yml"):
         document = yaml.safe_load((templates / name).read_text(encoding="utf-8"))
         environments = [job["environment"] for job in document["jobs"].values() if "environment" in job]
         assert environments, name

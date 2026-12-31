@@ -98,6 +98,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
         "test_agent_monitoring_workbook.py",
         "test_ai_gateway_finops.py",
         "test_aifactory_dashboard.py",
+        "test_apply_logging.py",
         "test_dashboard_only.py",
         "test_dashboard_usage.py",
         "test_foundry_billing.py",

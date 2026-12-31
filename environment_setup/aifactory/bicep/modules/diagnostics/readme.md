@@ -188,6 +188,40 @@ Search, PostgreSQL, Container Apps, Container Insights on AKS, a new Azure OpenA
 Consumption. AKS control-plane and load balancer settings are reached through `aksDiagnostics.bicep`. For those, use
 the Azure Policy initiative above, or recreate the resource.
 
+### Apply the settings to an existing factory, without a full deployment
+
+`infra-project-logging` is a pipeline of its own, like the dashboard pipeline: it changes only logging, on resources
+that already exist, and takes minutes instead of a full deployment. It exists for GitHub Actions
+(`infra-project-logging.yml`) and Azure DevOps (`infra-project-logging.yaml`). Both run
+[`scripts/apply-logging-only.py`](../../scripts/apply-logging-only.py).
+
+1. Copy the pipeline from `copy_to_local_settings` to your repository, next to `infra-project-dashboards`.
+2. Run it with mode **plan** (the default). It writes nothing and lists every change.
+3. Run it again with mode **apply**. It makes those changes, then plans again: anything left over fails the run.
+
+| Input | Values |
+|---|---|
+| Scope | `project` (default), `common`, or `factory`: the common resource group and every project of this environment |
+| Retention | `from-config` reads `variables.json`, or 7 to 730 days |
+| Hub logging | `from-config`, `true`, `false`, or the full resource ID of an existing workspace |
+| Allow a shorter retention | `false` by default, because Azure deletes the older logs |
+
+A value given here wins for this run. Save it in `variables.json` too, because the next full deployment uses the file.
+
+| In the plan | Meaning |
+|---|---|
+| `create-hub`, `retention` | The hub workspace is created, or the days change |
+| `move` | A diagnostic setting or VM data collection rule that sends to a workspace of this factory goes to the new workspace. It is found by its destination, so factories from older releases with other setting names work too. |
+| `create` | The resource has no ESAF setting yet, and gets the one from this folder. The `skipDiag*` switches apply. |
+| `manual` | Not changed, with the reason: Application Insights, a Container Apps environment's app logs, a VM rule in another region, or a second setting that Azure would refuse |
+
+It never deletes a setting and never touches one that Azure Policy sends elsewhere. Logs that are already stored stay in
+the old workspace until its retention ends. The identity needs Reader, Monitoring Contributor and Log Analytics
+Contributor on the groups in scope and on the workspace. For an external hub in another subscription it needs
+Contributor on the hub resource group, as the common pipeline does.
+
+### What a normal run applies
+
 Some settings are applied on every run, so the first run after an upgrade adds them to existing resources
 without any flag:
 

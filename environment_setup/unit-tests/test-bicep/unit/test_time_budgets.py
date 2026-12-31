@@ -167,12 +167,14 @@ PIPELINES = ROOT / "environment_setup/aifactory/bicep/copy_to_local_settings"
     ("github-actions/infra-project-phase.yml", "timeout-minutes", [360, 360]),
     ("github-actions/infra-project-healthmodel.yml", "timeout-minutes", [120]),
     ("github-actions/infra-project-dashboards.yml", "timeout-minutes", [120]),
+    ("github-actions/infra-project-logging.yml", "timeout-minutes", [120]),
     ("azure-devops/esml-yaml-pipelines/esml-infra-project/infra-project-genai.yaml", "timeoutInMinutes",
      [240, 360, 360, 360, 360, 360, 240, 360, 360]),
     ("azure-devops/esml-yaml-pipelines/esml-infra-project/jobs/job-2-genai-services.yaml", "timeoutInMinutes", [360]),
     ("azure-devops/esml-yaml-pipelines/esml-infra-project/jobs/stage-private-azure-mcp.yaml", "timeoutInMinutes", [240]),
     ("azure-devops/esml-yaml-pipelines/esml-infra-project/infra-project-healthmodel.yaml", "timeoutInMinutes", [120]),
     ("azure-devops/esml-yaml-pipelines/esml-infra-project/infra-project-dashboards.yaml", "timeoutInMinutes", [120]),
+    ("azure-devops/esml-yaml-pipelines/esml-infra-project/infra-project-logging.yaml", "timeoutInMinutes", [120]),
     ("azure-devops/esml-yaml-pipelines/aifactory-governance/gov-cross-charging.yaml", "timeoutInMinutes", [120] * 3),
 ])
 def test_pipeline_job_timeouts_doubled_and_capped(path, key, values):

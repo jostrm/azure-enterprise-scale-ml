@@ -1,0 +1,148 @@
+# Applies the logging settings to a factory or project that already exists, without redeploying it.
+# Plan is read-only. Apply moves ESAF's diagnostic settings to the chosen Log Analytics workspace, adds missing ones,
+# sets the retention and creates the hub workspace when an external hub is configured. It never deletes a setting and
+# never touches one that Azure Policy sends elsewhere. See modules/diagnostics/readme.md in the accelerator.
+# Permissions of the existing identity: Reader, Monitoring Contributor and Log Analytics Contributor on the groups in
+# scope and on the workspace. No role grants. Requires Python 3.10+, PowerShell Core and Azure CLI with Bicep.
+# Copy beside infra-project-genai.yaml in the consumer's pipeline directory.
+trigger: none
+pr: none
+
+parameters:
+  - name: environment
+    displayName: Selected environment (stage deploys Azure test)
+    type: string
+    default: dev
+    values: [dev, stage, test, prod]
+  - name: projectNumber
+    displayName: Exact project number assertion
+    type: string
+    default: '001'
+  - name: configFile
+    displayName: Persistent consumer-relative variables.json
+    type: string
+    default: aifactory/variables.json
+  - name: mode
+    displayName: Plan is read-only; apply changes the logging of existing resources
+    type: string
+    default: plan
+    values: [plan, apply]
+  - name: runnerSelection
+    type: string
+    default: from-config
+    values: [from-config, microsoft-hosted, self-hosted]
+  - name: selfHostedPool
+    displayName: Bootstrap pool for explicit self-hosted selection (actual job uses JSON pool)
+    type: string
+    default: Default
+  - name: serviceConnection
+    displayName: Existing connection override (empty uses existing per-environment variables.yaml)
+    type: string
+    default: ''
+  - name: scope
+    displayName: This project, the common resource group, or the whole factory (common and every project)
+    type: string
+    default: project
+    values: [project, common, factory]
+  - name: retentionDays
+    displayName: Days to keep logs, 7 to 730 (from-config reads variables.json)
+    type: string
+    default: from-config
+  - name: hubLogging
+    displayName: Central hub workspace - from-config, true, false, or the full resource ID of an existing workspace
+    type: string
+    default: from-config
+  - name: allowShorterRetention
+    displayName: Allow a shorter retention (Azure deletes the older logs)
+    type: string
+    default: 'false'
+    values: ['false', 'true']
+
+variables:
+  - template: ../variables/variables.yaml
+  - name: loggingServiceConnection
+    ${{ if ne(parameters.serviceConnection, '') }}:
+      value: ${{ parameters.serviceConnection }}
+    ${{ elseif eq(parameters.environment, 'dev') }}:
+      value: ${{ variables.dev_service_connection }}
+    ${{ elseif eq(parameters.environment, 'prod') }}:
+      value: ${{ variables.prod_service_connection }}
+    ${{ else }}:
+      value: ${{ variables.test_service_connection }}
+
+jobs:
+  - job: Configure
+    displayName: Validate configuration and select runner (no Azure access)
+    pool:
+      ${{ if eq(parameters.runnerSelection, 'self-hosted') }}:
+        name: ${{ parameters.selfHostedPool }}
+      ${{ elseif and(eq(parameters.runnerSelection, 'from-config'), eq(variables.useSelfHostedBuildAgent, 'true')) }}:
+        name: ${{ coalesce(variables.adminVMBuildAgentPool, 'Default') }}
+      ${{ else }}:
+        vmImage: windows-2022
+    steps:
+      - checkout: self
+        submodules: recursive
+        persistCredentials: false
+      - pwsh: |
+          $ErrorActionPreference = 'Stop'
+          $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
+          if (-not $python) { $python = Get-Command python3 -CommandType Application -ErrorAction Stop }
+          $script = Join-Path $env:CONSUMER_ROOT 'azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-logging-only.py'
+          & $python.Source $script --consumer-root $env:CONSUMER_ROOT --variables-json $env:CONFIG_FILE --environment $env:TARGET_ENVIRONMENT --project $env:PROJECT_NUMBER --ci-output ado --runner-selection $env:RUNNER_SELECTION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        name: resolve
+        displayName: Resolve only allowlisted routing values
+        env:
+          CONSUMER_ROOT: $(Build.SourcesDirectory)
+          AIFACTORY_CONFIG_JSON: $(AIFACTORY_CONFIG_JSON)
+          CONFIG_FILE: ${{ parameters.configFile }}
+          TARGET_ENVIRONMENT: ${{ parameters.environment }}
+          PROJECT_NUMBER: ${{ parameters.projectNumber }}
+          RUNNER_SELECTION: ${{ parameters.runnerSelection }}
+
+  - ${{ each runner in split('hosted,self_hosted', ',') }}:
+    - job: Logging_${{ runner }}
+      displayName: Apply logging ${{ parameters.mode }} (${{ runner }})
+      dependsOn: Configure
+      timeoutInMinutes: 120
+      ${{ if eq(runner, 'self_hosted') }}:
+        condition: and(succeeded(), eq(dependencies.Configure.outputs['resolve.use_self_hosted'], 'true'))
+        pool:
+          name: $[ dependencies.Configure.outputs['resolve.pool'] ]
+      ${{ else }}:
+        condition: and(succeeded(), eq(dependencies.Configure.outputs['resolve.use_self_hosted'], 'false'))
+        pool:
+          vmImage: windows-2022
+      steps:
+        - checkout: self
+          submodules: recursive
+          persistCredentials: false
+        - task: AzureCLI@2
+          displayName: Verify account and plan or apply the logging settings
+          inputs:
+            azureSubscription: ${{ variables.loggingServiceConnection }}
+            scriptType: pscore
+            scriptLocation: inlineScript
+            addSpnToEnvironment: false
+            visibleAzLogin: false
+            inlineScript: |
+              $ErrorActionPreference = 'Stop'
+              $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
+              if (-not $python) { $python = Get-Command python3 -CommandType Application -ErrorAction Stop }
+              $script = Join-Path $env:CONSUMER_ROOT 'azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-logging-only.py'
+              $loggingArgs = @('--scope', $env:SCOPE, '--hub-logging', $env:HUB_LOGGING, '--allow-shorter-retention', $env:ALLOW_SHORTER)
+              if ($env:RETENTION_DAYS -ne 'from-config') { $loggingArgs += @('--retention-days', $env:RETENTION_DAYS) }
+              & $python.Source $script --consumer-root $env:CONSUMER_ROOT --variables-json $env:CONFIG_FILE --environment $env:TARGET_ENVIRONMENT --project $env:PROJECT_NUMBER --mode $env:LOGGING_MODE @loggingArgs
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          env:
+            CONSUMER_ROOT: $(Build.SourcesDirectory)
+            AIFACTORY_CONFIG_JSON: $(AIFACTORY_CONFIG_JSON)
+            CONFIG_FILE: ${{ parameters.configFile }}
+            TARGET_ENVIRONMENT: ${{ parameters.environment }}
+            PROJECT_NUMBER: ${{ parameters.projectNumber }}
+            LOGGING_MODE: ${{ parameters.mode }}
+            SCOPE: ${{ parameters.scope }}
+            RETENTION_DAYS: ${{ parameters.retentionDays }}
+            HUB_LOGGING: ${{ parameters.hubLogging }}
+            ALLOW_SHORTER: ${{ parameters.allowShorterRetention }}
