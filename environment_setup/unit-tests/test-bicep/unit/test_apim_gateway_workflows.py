@@ -24,6 +24,7 @@ from base.config import REPO_ROOT, env_defaults, yaml_defaults
 from domain.pipeline_contracts import (
     ADO_GATEWAY, EXTRA_FEATURES, GHA_GATEWAY, deployments, evaluate, load_pipeline, objects,
 )
+from unit.test_capacity_preflight import bash_executable
 
 
 ADO_PIPELINE = ADO_GATEWAY.parent.parent / "infra-ai-gateway.yaml"
@@ -460,8 +461,13 @@ def test_common_logging_target_reads_the_resolved_workspace_or_warns(tmp_path, o
                     'printf "%s\\n" "$*" >> "$AZ_CALLS"\n'
                     + ("exit 3\n" if outputs is None else f"printf '%s' '{outputs}'\n"), encoding="utf-8")
     fake.chmod(0o755)
+    # The script targets Linux agents: on Windows python3 can be the Store placeholder, and Python prints CRLF.
+    python = tmp_path / "python3"
+    python.write_text("#!/usr/bin/env bash\nset -o pipefail\n"
+                      f"'{Path(sys.executable).as_posix()}' \"$@\" | tr -d '\\r'\n", encoding="utf-8", newline="\n")
+    python.chmod(0o755)
     env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", AZ_CALLS=str(tmp_path / "calls"))
-    result = subprocess.run(["bash", str(COMMON_TARGET), "sub-1", "esml-cmn-dev-DeplRes"],
+    result = subprocess.run([bash_executable(), str(COMMON_TARGET), "sub-1", "esml-cmn-dev-DeplRes"],
                             env=env, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected

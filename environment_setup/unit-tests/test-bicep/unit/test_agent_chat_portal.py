@@ -27,6 +27,30 @@ def run_template():
     return document
 
 
+def without_compiler_values(value):
+    """The template without what the Bicep compiler itself writes: its version and hash, and its deployments API version."""
+    if isinstance(value, dict):
+        kept = {key: without_compiler_values(item) for key, item in value.items() if key != "_generator"}
+        if kept.get("type") == "Microsoft.Resources/deployments":
+            kept.pop("apiVersion", None)
+        return kept
+    if isinstance(value, list):
+        return [without_compiler_values(item) for item in value]
+    if isinstance(value, str):
+        return re.sub(r"(resourceId\('Microsoft\.Resources/deployments', .+?\)\), )'\d{4}-\d{2}-\d{2}'", r"\1'<api>'", value)
+    return value
+
+
+def test_compiler_values_are_ignored_but_contract_changes_are_not():
+    document = template()
+    other = json.loads(json.dumps(document))
+    other["resources"][0]["apiVersion"] = "2099-01-01"
+    other["resources"][0]["properties"]["template"]["metadata"]["_generator"]["version"] = "9.9.9"
+    assert without_compiler_values(other) == without_compiler_values(document)
+    other["resources"][0]["properties"]["mode"] = "Complete"
+    assert without_compiler_values(other) != without_compiler_values(document)
+
+
 def test_button_opens_a_real_separate_azure_template():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     links = re.findall(r"\]\((https://portal\.azure\.com/[^)]+)\)", readme)
@@ -34,8 +58,11 @@ def test_button_opens_a_real_separate_azure_template():
     agent_link = next(link for link in links if "/main/portal/agent-chat/azuredeploy.json" in unquote(link))
     assert "/uiFormDefinitionUri/" in agent_link
     assert "/main/portal/agent-chat/form.json" in unquote(agent_link)
-    assert "does not deploy ESAF Agent Chat" in readme
-    assert "existing private Dev project" in readme
+    # The page says the Factory comes first; the form says it needs an existing project and creates no Factory.
+    before_button = readme[:readme.index("[![Deploy ESAF Agent Chat to Azure]")].rstrip().splitlines()[-1]
+    assert "after" in before_button and "Factory setup" in before_button
+    form = (PORTAL / "form.json").read_text(encoding="utf-8")
+    assert "an existing Dev project" in form and "not a new Factory" in form
 
 
 def test_portal_waits_for_actual_script_success_and_does_not_create_infrastructure():
@@ -159,6 +186,4 @@ def test_compiled_template_matches_bicep(tmp_path):
     actual = json.loads(output.read_text(encoding="utf-8"))
     committed = template()
     # Compiler metadata varies by the installed compiler; the executable contract must not.
-    actual.pop("metadata", None)
-    committed.pop("metadata", None)
-    assert actual == committed
+    assert without_compiler_values(actual) == without_compiler_values(committed)

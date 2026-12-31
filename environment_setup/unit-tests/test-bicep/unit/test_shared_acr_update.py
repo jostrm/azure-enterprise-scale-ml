@@ -44,7 +44,10 @@ def test_shared_registry_and_private_endpoint_have_a_default_true_update_gate():
     assert "= if (useCommonACR && updateCommonACR)" in shared
     assert "'../modules/containerRegistry.bicep'" in shared
     assert "privateEndpointName:" in shared
-    assert "tags: tagsProject" in shared
+    # The common registry keeps the owner tags, but never carries the id of the project that updated it (020ed325).
+    assert "tags: tagsCommonAcr" in shared
+    assert re.search(r"^var tagsCommonAcr = toObject\(filter\(items\(tagsProject\), "
+                     r"tag => tag\.key != 'aifactory\.project_id'\)", text, re.MULTILINE)
 
 
 def test_opt_out_does_not_create_replacement_registry_or_disable_project_access():

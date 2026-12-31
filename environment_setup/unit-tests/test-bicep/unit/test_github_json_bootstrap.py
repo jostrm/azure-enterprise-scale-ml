@@ -67,7 +67,8 @@ def test_github_environment_mapping_is_persisted_and_verified(github_environment
         variable = None
 
         def command(self, args):
-            assert args[-1].endswith("/environments?per_page=100")
+            assert args[:4] == ["gh", "api", "--hostname", "github.com"]
+            assert args[-1] == "repos/example/factory/environments?per_page=100"
             return '[{"environments":[{"name":"dev"}]}]'
 
         def gh(self, method, endpoint, body=None, allowed=()):
@@ -80,7 +81,7 @@ def test_github_environment_mapping_is_persisted_and_verified(github_environment
             return 201, {}, None
 
     class Repository:
-        config = {"github_repository": "example/factory"}
+        path, host = "example/factory", "github.com"
         cloud = Cloud()
         calls = []
         def environment(self, name):
@@ -206,6 +207,7 @@ def test_inline_merge_backfills_only_missing_github_identity(tmp_path, monkeypat
         )
     before = {path: path.read_bytes() for path in (template_path, env_path) if path.exists()}
     monkeypatch.setattr("sys.argv", ["merge", str(active_path), str(template_path), "unit-runner", str(env_path)])
+    monkeypatch.syspath_prepend(str(ROOT / "bootstrap" / "lib"))
     exec(compile(code, str(launcher), "exec"), {"__name__": "__main__"})
     result = json.loads(active_path.read_text(encoding="utf-8"))
     for section in ("dev", "stage_prod"):
@@ -696,7 +698,9 @@ AIF_PYTHON=(test_python)
 AIF_DRY_RUN=false AIF_IDENTITY_MODE=c AIF_SCALESET_LIB_DIR={library} AIF_SCALESET_SUFFIX=001
 AIF_IDENTITY_SUBSCRIPTION_ID=subscription AIF_IDENTITY_RESOURCE_GROUP=bootstrap-rg
 AIF_IDENTITY_NAME=deployment-mi AIF_IDENTITY_CLIENT_ID=client-id GITHUB_REPOSITORY=example/factory
+AIF_GITHUB_HOST=""
 aif_section() {{ :; }}
+aif_error() {{ printf '%s\\n' "$*"; }}
 test_python() {{
   if [[ "$1" == */github_environments.py ]]; then
     printf '%s' '{{"dev":"Dev: Blue","stage":"Stage","prod":"Prod"}}'
@@ -706,8 +710,8 @@ test_python() {{
 }}
 gh() {{
   case "$*" in
-    "api repos/example/factory") printf '%s' "$AIF_TEST_REPOSITORY" ;;
-    "api repos/example/factory/actions/oidc/customization/sub") printf '%s' "$AIF_TEST_OIDC" ;;
+    "api --hostname github.com repos/example/factory") printf '%s' "$AIF_TEST_REPOSITORY" ;;
+    "api --hostname github.com repos/example/factory/actions/oidc/customization/sub") printf '%s' "$AIF_TEST_OIDC" ;;
     *) printf 'GH:%s\\n' "$*" ;;
   esac
 }}
@@ -736,6 +740,7 @@ print(json.dumps([] if mode == "absent" else [value]))
   esac
 }}
 """ + "\n".join(bootstrap_function(name) for name in (
+        "aif_github_repository_fields", "aif_require_github_repository_fields",
         "aif_github_environment_name", "aif_github_oidc_subject_prefix", "aif_configure_github_identity")
     ) + "\naif_configure_github_identity\n"
     repository = {"full_name": "example/factory", "name": "factory", "id": 2002,

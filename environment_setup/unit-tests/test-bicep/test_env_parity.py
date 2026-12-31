@@ -166,6 +166,7 @@ KNOWN_MISSING = {
     # variables of infra-common-terraform.yml itself; Terraform is GitHub Actions only, so no .env twin.
     "iac", "tfstateResourceGroup", "tfstateStorageAccount", "tfstateContainer", "tfstateSubscriptionId",
     "azureDevOpsTenantId",  # ADO organization authentication tenant; GHA has no organization tenant.
+    "enablePushOnACR",  # ADO-only access repair (ADO_ACCESS_FLAGS in domain/pipeline_contracts.py); no GHA step.
     "adminVMBuildAgentPool",  # ADO agent pool; GHA selects runners by selfHostedRunnerLabel.
     "adminVMBuildAgentName",  # ADO Agent.Name demand; no equivalent GHA agent-name demand.
     "dev_service_connection",

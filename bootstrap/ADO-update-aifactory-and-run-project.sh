@@ -139,8 +139,8 @@ if [[ "${AIFACTORY_LAUNCHER_STABLE:-}" != "1" ]]; then
     "$version_dir/layout_router.sh" "$state_dir/lib/"
   aif_snapshot_launcher_bundle "$bundle_source" "$state_dir/launcher-bundle"
   deployment_dir="$version_dir"
-  if [[ "$reviewed_project" == "true" || ( -f "$deployment_dir/project_deployment.py" && -f "$deployment_dir/project_environment.py" ) ]]; then
-    for helper in project_deployment.py project_environment.py; do
+  if [[ "$reviewed_project" == "true" || ( -f "$deployment_dir/project_deployment.py" && -f "$deployment_dir/project_environment.py" && -f "$deployment_dir/github_host.py" ) ]]; then
+    for helper in project_deployment.py project_environment.py github_host.py; do
       [[ -f "$deployment_dir/$helper" ]] || { aif_error "Install lib/$helper for reviewed project deployment."; exit 1; }
       cp "$deployment_dir/$helper" "$state_dir/lib/"
     done

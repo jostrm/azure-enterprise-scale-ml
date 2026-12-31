@@ -325,8 +325,15 @@ def test_enable_disable_and_stage_outputs(compiled, project_template):
     for output in OUTPUTS:
         assert "if(parameters('enableMyProjectDashboard')" in project_template["outputs"][output]["value"]
     stage_deployment = next(r for r in compiled["resources"] if r["type"] == "Microsoft.Resources/deployments")
+    wired = stage_deployment["properties"]["parameters"]
     for param in WIRING:
-        assert stage_deployment["properties"]["parameters"][param]["value"] == f"[parameters('{param}')]"
+        if param != "myProjectLogAnalyticsResourceId":
+            assert wired[param]["value"] == f"[parameters('{param}')]"
+    # An explicit workspace wins; otherwise the workbook follows the factory's resolved logging workspace (8a9bcf8d).
+    assert wired["myProjectLogAnalyticsResourceId"].startswith(
+        "[if(not(empty(parameters('myProjectLogAnalyticsResourceId'))), "
+        "createObject('value', parameters('myProjectLogAnalyticsResourceId')), ")
+    assert "logAnalyticsWorkspaceId" in wired["myProjectLogAnalyticsResourceId"]
     assert "myProjectWorkbookUrl" in compiled["outputs"]["dashboardOutputs"]["value"]
     assert "myProjectWorkbookUrl" in compiled["outputs"]["dashboardAccess"]["value"]
     assert Arm(compiled, {"env": "test"}).value(compiled["parameters"]["myProjectTelemetryEnvironment"]["defaultValue"]) == "stage"

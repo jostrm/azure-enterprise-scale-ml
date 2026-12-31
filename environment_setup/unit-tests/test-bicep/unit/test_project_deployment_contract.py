@@ -357,7 +357,8 @@ def test_refresh_preserves_selected_config_and_reviewed_templates(tmp_path, rout
     staged = next(argv for argv in calls if argv[:2] == ["git", "add"])
     assert "-A" not in staged and "aifactory/variables.json" not in staged and ".env" not in staged
     assert json.loads(deployment.config)["stage_prod"]["project_number_000"] == "017"
-    for name in ("project_deployment.py", "project_environment.py", "release_version.py", "release_version.sh"):
+    for name in ("project_deployment.py", "project_environment.py", "github_host.py", "release_version.py",
+                 "release_version.sh"):
         assert (deployment.root / "lib" / name).read_bytes() == (ROOT / "bootstrap/lib" / name).read_bytes()
         assert "lib/" + name in staged
 
@@ -530,7 +531,7 @@ def test_root_contract_is_opt_in_and_stable_helper_is_copied():
         source = (ROOT / "bootstrap" / f"{name}-update-aifactory-and-run-project.sh").read_text(encoding="utf-8")
         assert pd.CONTRACT in source
         assert 'reviewed_project=false' in source
-        assert 'for helper in project_deployment.py project_environment.py; do' in source
+        assert 'for helper in project_deployment.py project_environment.py github_host.py; do' in source
         assert 'cp "$deployment_dir/$helper" "$state_dir/lib/"' in source
         assert '"$helper_path" --route' in source
         assert 'helper_state_dir="$(cygpath -m "$helper_state_dir")"' in source

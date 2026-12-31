@@ -101,6 +101,7 @@ class ParameterDocumentationTests(unittest.TestCase):
         self.assertFalse(update_inputs - set(generator.bootstrap_inventory()))
         internal_create = {
             "ADO_AGENT_NAME", "ADO_CONTEXT_SUBSCRIPTION_ID", "AIF_OIDC_CLIENT_ID", "AIF_ROUTE",
+            "AIF_GITHUB_HOST",  # derived from GITHUB_REPOSITORY by aif_github_repository_fields
             "AIF_LAUNCHER_RESTORE_REQUIRED", "AIF_REPO_ROOT", "AIF_RUNNER_OS",
             "AIF_RUNNER_REMOTE_ID",
             "AIF_SIMPLE_COMMON_READY", "AIF_STATE_DIR",

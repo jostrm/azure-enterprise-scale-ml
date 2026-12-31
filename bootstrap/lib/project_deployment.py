@@ -34,6 +34,8 @@ _environment_spec.loader.exec_module(project_environment)
 _github_spec = importlib.util.spec_from_file_location("aifactory_github_host", Path(__file__).with_name("github_host.py"))
 github_host = importlib.util.module_from_spec(_github_spec)
 _github_spec.loader.exec_module(github_host)
+# Siblings this helper loads or needs; the reviewed update restores and commits them together with it.
+HELPER_DEPENDENCIES = ("release_version.py", "release_version.sh", "project_environment.py", "github_host.py")
 GUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 ADO_PIPELINE = "aifactory/esml-infra/azure-devops/bicep/yaml/esml-infra-project/infra-project-genai.yaml"
 # Time budgets (doubled 2026-10-27; pinned in test_time_budgets.py).
@@ -511,10 +513,10 @@ class Deployment:
         helper = self.root / "lib" / "project_deployment.py"
         helper.parent.mkdir(exist_ok=True)
         shutil.copyfile(Path(__file__), helper)
-        for name in ("release_version.py", "release_version.sh", "project_environment.py"):
+        for name in HELPER_DEPENDENCIES:
             shutil.copyfile(Path(__file__).with_name(name), helper.with_name(name))
-        paths = [*self.files, launcher, "lib/project_deployment.py", "lib/release_version.py",
-                 "lib/release_version.sh", "lib/project_environment.py", "azure-enterprise-scale-ml"]
+        paths = [*self.files, launcher, "lib/project_deployment.py",
+                 *("lib/" + name for name in HELPER_DEPENDENCIES), "azure-enterprise-scale-ml"]
         alias = "GHA-update-aifactory-and-run-project.sh"
         if self.route == "gha" and (self.state_dir / alias).is_file():
             shutil.copyfile(self.state_dir / alias, self.root / alias)
