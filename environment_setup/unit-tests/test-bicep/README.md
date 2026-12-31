@@ -89,6 +89,9 @@ Every offline test file belongs to exactly one tier, listed once in
 holds the slow preflight and capacity suites. `unit/test_tiers.py` fails when a new
 test file is not assigned to a tier, so add it to `tiers.py` in the same change.
 
+`unit/release_artifacts/` has no tier and runs in every selection. Its tests read the
+installers committed on `main`, so a compacted branch drops the folder with them.
+
 | Tier | Name | Covers |
 |---|---|---|
 | 1 | `core` | Configuration templates, `ENABLE_*` flags, ADO/GHA parity, parameter documentation, the domain model and this suite's own harness. |

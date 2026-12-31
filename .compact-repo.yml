@@ -278,13 +278,13 @@ drop:
   - "environment_setup/install_config_wizard/maui/*.msi"
   - "environment_setup/install_tutorial_guide/*.cab"          # current TutorialApp set: docs link it on main by URL
   - "environment_setup/install_tutorial_guide/*.msi"
-  # Decided 2026-12-30: drop these too. On the compacted tree unit/test_install_config_wizard_downloads.py (these
-  # archives) and unit/test_app_update_feed.py (all installers, the ones above included) then fail in iac-unit.
+  # Decided 2026-12-30: drop these too, and the tests that read the installers from the checkout.
   - "environment_setup/install_config_wizard/linux/*.tar.gz"     # current Tkinter wizard, 138 MB for the three platforms
   - "environment_setup/install_config_wizard/macos/*.tar.gz"     # docs link them on main by URL
   - "environment_setup/install_config_wizard/windows/*.zip"
   - "environment_setup/install_config_wizard_project/maui/*.exe" # current My Project wizard, 105 MB
   - "environment_setup/install_config_wizard_project/maui/*.bin"
+  - "environment_setup/unit-tests/test-bicep/unit/release_artifacts/**"
   # --- Docs site: published from main only ----------------------------------------------------------------
   # .github/workflows/deploy-docs.yml is NOT dropped: two kept CLI tests read it
   # (azurefactory-cli/tests/test_documentation_site.py and test_documentation_tabs.py), and it only

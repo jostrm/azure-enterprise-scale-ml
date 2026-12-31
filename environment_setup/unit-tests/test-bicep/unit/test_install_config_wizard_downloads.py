@@ -1,6 +1,8 @@
-"""Offline checks that the Tkinter wizard downloads are the archives committed beside its readme."""
+"""Offline checks of the Tkinter wizard readme, manifest and checksums.
 
-import hashlib
+release_artifacts/test_committed_installers.py checks the archives themselves.
+"""
+
 import json
 from pathlib import Path
 import re
@@ -17,14 +19,6 @@ DESKTOP_RELEASE = re.compile(r"releases/(?:tag|download)/desktop-v")
 # Live links only: relative paths and blob/main URLs. Permalinks pinned to a commit keep their history.
 MAUI_README_LINK = re.compile(r"\]\((?!https?://)[^)\s]*maui/readme\.md"
                               r"|blob/main/environment_setup/install_config_wizard/maui/readme\.md")
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def checksums(path):
@@ -58,12 +52,6 @@ class InstallConfigWizardDownloadTests(unittest.TestCase):
     def test_readme_links_the_provenance_files_beside_it(self):
         for name in ("SHA256SUMS.txt", "release-manifest.json"):
             self.assertIn(f"]({name})", self.readme)
-
-    def test_committed_archives_are_the_manifest_builds(self):
-        for archive, folder in FOLDERS.items():
-            path = WIZARD / folder / archive
-            self.assertEqual(self.artifacts[archive]["bytes"], path.stat().st_size, archive)
-            self.assertEqual(self.artifacts[archive]["sha256"], sha256(path), archive)
 
     def test_each_artifact_carries_its_own_build_provenance(self):
         self.assertEqual(set(self.manifest), {"artifacts"})
