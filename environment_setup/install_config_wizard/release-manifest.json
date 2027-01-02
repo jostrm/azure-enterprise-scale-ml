@@ -1,16 +1,16 @@
 {
   "artifacts": [
     {
-      "version": "v0.47.107",
-      "source_commit": "c17299aac3f41acc3bc4f6f94d47fe10f80f57e7",
-      "accelerator_commit": "f668df05ecf19e51024af3c7faf540aea67e4bea",
+      "version": "v0.47.109",
+      "source_commit": "febcf2bf77d478771ef8155b0bc69ebc31b92c10",
+      "accelerator_commit": "5228b74c501a06017629e666f76b12d3b68806bb",
       "platform": "windows",
       "architecture": "AMD64",
       "python": "3.13.17",
       "archive": "aifactory-config-windows.zip",
-      "bytes": 45360143,
-      "sha256": "b6d8a1e363ff1acd69731dc3e29d108246f134c916cb66d113621b2476bc789c",
-      "run_id": "45700908862"
+      "bytes": 45529914,
+      "sha256": "08ea608d07b9e36e62daca3678540e7934d16db21b86688c36360a92cdd62720",
+      "run_id": "53286586994"
     },
     {
       "version": "v0.47.36",

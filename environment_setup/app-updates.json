@@ -109,14 +109,14 @@
       "displayName": "AIFactory Config Wizard",
       "platforms": {
         "windows-x64": {
-          "version": "0.47.107",
+          "version": "0.47.109",
           "installerType": "zip",
           "entryPoint": "aifactory-config/aifactory-config.exe",
           "files": [
             {
               "path": "install_config_wizard/windows/aifactory-config-windows.zip",
-              "bytes": 45360143,
-              "sha256": "b6d8a1e363ff1acd69731dc3e29d108246f134c916cb66d113621b2476bc789c"
+              "bytes": 45529914,
+              "sha256": "08ea608d07b9e36e62daca3678540e7934d16db21b86688c36360a92cdd62720"
             }
           ]
         },

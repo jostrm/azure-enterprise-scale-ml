@@ -34,7 +34,7 @@ Access to the private API source repository is not required.
 
 | Platform | File | Package |
 |---|---|---|
-| Windows x64 | [aifactory-config-windows.zip](https://github.com/jostrm/azure-enterprise-scale-ml/raw/refs/heads/main/environment_setup/install_config_wizard/windows/aifactory-config-windows.zip) | v0.47.107, complete executable and `_internal` folder |
+| Windows x64 | [aifactory-config-windows.zip](https://github.com/jostrm/azure-enterprise-scale-ml/raw/refs/heads/main/environment_setup/install_config_wizard/windows/aifactory-config-windows.zip) | v0.47.109, complete executable and `_internal` folder |
 | Linux x86-64 | [aifactory-config-linux.tar.gz](https://github.com/jostrm/azure-enterprise-scale-ml/raw/refs/heads/main/environment_setup/install_config_wizard/linux/aifactory-config-linux.tar.gz) | v0.47.36, self-contained executable |
 | macOS arm64 | [aifactory-config-macos.tar.gz](https://github.com/jostrm/azure-enterprise-scale-ml/raw/refs/heads/main/environment_setup/install_config_wizard/macos/aifactory-config-macos.tar.gz) | v0.47.36, self-contained executable |
 
@@ -203,6 +203,12 @@ and GitHub Enterprise repositories (`github_repository` = `[HOST/]OWNER/REPO`).
 From v0.47.107, `aifactory-config.exe --api-host --port 8765` starts the Factory API without a window and without
 redirected output; v0.47.106 and older showed an "Unable to configure formatter 'default'" error instead. See
 [Quickstart 01, Option C](../../documentation/v2/quickstarts/01-install-esaf.md#start-the-factory-api).
+
+From v0.47.109, logging is part of the factory settings: how long logs are kept (7 to 730 days), a central hub Log
+Analytics workspace, and which services send diagnostic logs. New configurations also send Azure OpenAI and Document
+Intelligence logs; saved configurations keep their values. `POST /api/v1/esaf/update-logging` changes the logging of a
+factory or project that already exists, without a full deployment. See
+[Logging and diagnostic settings](../aifactory/bicep/modules/diagnostics/readme.md).
 
 Every parameter, jobs, errors and the CLI equivalents (`azurefactory esaf ...`) are in the
 [ESAF usage guide](../azurefactory-cli/docs/esaf/readme.md).

@@ -1,1 +1,1 @@
-b6d8a1e363ff1acd69731dc3e29d108246f134c916cb66d113621b2476bc789c  aifactory-config-windows.zip
+08ea608d07b9e36e62daca3678540e7934d16db21b86688c36360a92cdd62720  aifactory-config-windows.zip
