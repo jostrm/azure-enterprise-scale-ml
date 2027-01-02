@@ -783,3 +783,15 @@ def test_the_settings_script_defaults_match_the_templates():
     settings = logging_settings().SETTINGS
     for name in ("skipDiagACR", "skipDiagAPIM", "enableVmMonitoring", "enableAksContainerInsights"):
         assert settings[name] == (TEMPLATE_DEFAULTS[name], "bool"), name
+
+
+def test_registry_diagnostics_use_the_name_the_registry_gets_in_azure():
+    """containerRegistry.bicep drops the dashes; 13-rgLevel passed acrcommon...-001dev and Azure answered ResourceNotFound."""
+    bicep = Path(__file__).resolve().parents[3] / "aifactory" / "bicep"
+    module = (bicep / "modules" / "containerRegistry.bicep").read_text(encoding="utf-8")
+    assert "var containerRegistryNameCleaned = replace(containerRegistryName, '-', '')" in module
+    common = (bicep / "esml-common" / "main" / "13-rgLevel.bicep").read_text(encoding="utf-8")
+    name = re.search(r"^var acrCommonName = (.+?)\r?$", common, re.M)[1]
+    assert re.fullmatch(r"replace\('acrcommon.+', ?'-', ?''\)", name)
+    diagnostics = common[common.index("module acrCmnDiagnostics"):]
+    assert "containerRegistryName: acrCommonName" in diagnostics[:diagnostics.index("dependsOn")]

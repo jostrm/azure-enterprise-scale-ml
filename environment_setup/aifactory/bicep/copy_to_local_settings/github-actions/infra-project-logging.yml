@@ -1,0 +1,142 @@
+# Applies the logging settings to a factory or project that already exists, without redeploying it.
+# Plan is read-only. Apply moves ESAF's diagnostic settings to the chosen Log Analytics workspace, adds missing ones,
+# sets the retention and creates the hub workspace when an external hub is configured. It never deletes a setting and
+# never touches one that Azure Policy sends elsewhere. See modules/diagnostics/readme.md in the accelerator.
+# Permissions of the existing identity: Reader, Monitoring Contributor and Log Analytics Contributor on the groups in
+# scope and on the workspace. No role grants. Requires Python 3.10+, PowerShell Core and Azure CLI with Bicep.
+# Copy to .github/workflows/infra-project-logging.yml in the consumer. Uses the OIDC identity of infra-project.
+name: infra-project-logging
+run-name: infra-project-logging ${{ inputs.environment }} [${{ inputs.config_secret || 'manual' }}] (${{ inputs.mode }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Selected GitHub environment (stage deploys Azure test)
+        type: choice
+        required: true
+        default: dev
+        options: [dev, stage, prod]
+      project_number:
+        description: Exact project number assertion
+        type: string
+        required: true
+        default: '001'
+      config_file:
+        description: Persistent consumer-relative variables.json (nested registered projects supported)
+        type: string
+        required: true
+        default: aifactory/variables.json
+      mode:
+        description: Plan is read-only; apply changes the logging of existing resources
+        type: choice
+        required: true
+        default: plan
+        options: [plan, apply]
+      runner_selection:
+        description: Runner selection (from-config reads the selected variables.json)
+        type: choice
+        required: true
+        default: from-config
+        options: [from-config, github-hosted, self-hosted, self-hosted-windows, self-hosted-linux]
+      scope:
+        description: This project, the common resource group, or the whole factory (common and every project)
+        type: choice
+        required: true
+        default: project
+        options: [project, common, factory]
+      retention_days:
+        description: Days to keep logs, 7 to 730 (from-config reads variables.json)
+        type: string
+        required: true
+        default: from-config
+      hub_logging:
+        description: Central hub workspace - from-config, true, false, or the full resource ID of an existing workspace
+        type: string
+        required: true
+        default: from-config
+      config_secret:
+        description: Used by the Factory API - environment secret with this run's configuration (empty reads config_file)
+        type: string
+        required: false
+        default: ''
+      allow_shorter_retention:
+        description: Allow a shorter retention (Azure deletes the older logs)
+        type: choice
+        required: true
+        default: 'false'
+        options: ['false', 'true']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  configure:
+    name: Validate configuration and select runner (no Azure access)
+    runs-on: ubuntu-latest
+    environment: ${{ fromJSON(vars.AIFACTORY_GITHUB_ENVIRONMENTS || '{"dev":"dev","stage":"stage","prod":"prod"}')[inputs.environment] }}
+    outputs:
+      runs_on: ${{ steps.resolve.outputs.runs_on }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Resolve only allowlisted routing values
+        id: resolve
+        shell: pwsh
+        env:
+          CONSUMER_ROOT: ${{ github.workspace }}
+          AIFACTORY_CONFIG_JSON: ${{ inputs.config_secret != '' && secrets[inputs.config_secret] || '' }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          PROJECT_NUMBER: ${{ inputs.project_number }}
+          RUNNER_SELECTION: ${{ inputs.runner_selection }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
+          if (-not $python) { $python = Get-Command python3 -CommandType Application -ErrorAction Stop }
+          $script = Join-Path $env:CONSUMER_ROOT 'azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-logging-only.py'
+          & $python.Source $script --consumer-root $env:CONSUMER_ROOT --variables-json $env:CONFIG_FILE --environment $env:TARGET_ENVIRONMENT --project $env:PROJECT_NUMBER --ci-output github --runner-selection $env:RUNNER_SELECTION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  logging:
+    name: Apply logging ${{ inputs.mode }}
+    needs: configure
+    environment: ${{ fromJSON(vars.AIFACTORY_GITHUB_ENVIRONMENTS || '{"dev":"dev","stage":"stage","prod":"prod"}')[inputs.environment] }}
+    runs-on: ${{ fromJSON(needs.configure.outputs.runs_on) }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Sign in with the existing environment OIDC identity
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify account and plan or apply the logging settings
+        shell: pwsh
+        env:
+          CONSUMER_ROOT: ${{ github.workspace }}
+          AIFACTORY_CONFIG_JSON: ${{ inputs.config_secret != '' && secrets[inputs.config_secret] || '' }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          PROJECT_NUMBER: ${{ inputs.project_number }}
+          LOGGING_MODE: ${{ inputs.mode }}
+          SCOPE: ${{ inputs.scope }}
+          RETENTION_DAYS: ${{ inputs.retention_days }}
+          HUB_LOGGING: ${{ inputs.hub_logging }}
+          ALLOW_SHORTER: ${{ inputs.allow_shorter_retention }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
+          if (-not $python) { $python = Get-Command python3 -CommandType Application -ErrorAction Stop }
+          $script = Join-Path $env:CONSUMER_ROOT 'azure-enterprise-scale-ml/environment_setup/aifactory/bicep/scripts/apply-logging-only.py'
+          $loggingArgs = @('--scope', $env:SCOPE, '--hub-logging', $env:HUB_LOGGING, '--allow-shorter-retention', $env:ALLOW_SHORTER)
+          if ($env:RETENTION_DAYS -ne 'from-config') { $loggingArgs += @('--retention-days', $env:RETENTION_DAYS) }
+          & $python.Source $script --consumer-root $env:CONSUMER_ROOT --variables-json $env:CONFIG_FILE --environment $env:TARGET_ENVIRONMENT --project $env:PROJECT_NUMBER --mode $env:LOGGING_MODE @loggingArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

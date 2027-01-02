@@ -78,6 +78,7 @@ MANIFEST = TierManifest(default="1-4", tiers=(
          "personas and identity, storage, dashboards, workbooks and monitoring.", (
         "test_agent_monitoring_workbook.py",
         "test_aifactory_dashboard.py",
+        "test_apply_logging.py",
         "test_dashboard_only.py",
         "test_dashboard_usage.py",
         "test_dns_policy_ownership.py",

@@ -99,7 +99,7 @@ def test_required_manual_inputs_keep_nonempty_defaults_and_exact_scope_selectors
         for key, definition in inputs.items():
             if definition.get("required") and definition["type"] != "boolean":
                 assert definition.get("default"), f"{path.name}/{key}: required-empty manual input"
-        if path.name in {"infra-project-dashboards.yml", "infra-project-healthmodel.yml"}:
+        if path.name in {"infra-project-dashboards.yml", "infra-project-healthmodel.yml", "infra-project-logging.yml"}:
             assert inputs["environment"]["required"] and inputs["project_number"]["required"]
 
 

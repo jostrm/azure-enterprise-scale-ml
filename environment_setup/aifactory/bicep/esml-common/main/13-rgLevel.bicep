@@ -604,7 +604,8 @@ module ownHubPrivateDnsLinks '../../modules/networking/privateDnsZoneVnetLinks.b
   ]
 }
 
-var acrCommonName = 'acrcommon${uniqueInAIFenv}${locationSuffix}${commonResourceSuffix}${env}'
+// The name in Azure: containerRegistry.bicep drops the dashes, and the diagnostic setting looks the registry up by it.
+var acrCommonName = replace('acrcommon${uniqueInAIFenv}${locationSuffix}${commonResourceSuffix}${env}', '-', '')
 module acrCommon '../../modules/containerRegistry.bicep' = if(!deployOnlyAIGatewayNetworking){
   scope: esmlCommonResourceGroup
   name: 'CommonACR4CommonRG${uniqueInAIFenv}'
