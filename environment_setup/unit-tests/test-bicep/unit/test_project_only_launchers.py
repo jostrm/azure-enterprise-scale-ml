@@ -153,7 +153,7 @@ def test_stable_launchers_keep_flag_and_guard_before_dispatch():
         assert "# AIFACTORY_ENVIRONMENT_CONTRACT=1" in source
         assert source.index('environment_argument=""') < source.index("reviewed_project=false")
         assert 'exec bash "$stable_launcher" "${launcher_arguments[@]}"' in source
-        assert 'for helper in project_deployment.py project_environment.py; do' in source
+        assert 'for helper in project_deployment.py project_environment.py github_host.py; do' in source
         assert 'cp "$deployment_dir/$helper" "$state_dir/lib/"' in source
         assert '"${promotion_arguments[@]}"' in source
         assert "check_project_environment" not in source
@@ -353,7 +353,8 @@ def test_bootstrap_installs_all_promotion_dependencies_offline(tmp_path, bash_ex
     install = install.split("\n", 1)[1]
     submodule = tmp_path / "azure-enterprise-scale-ml"
     copy_launcher_bundle(submodule / "bootstrap")
-    dependencies = ("project_deployment.py", "project_environment.py", "release_version.py", "release_version.sh")
+    dependencies = ("project_deployment.py", "project_environment.py", "github_host.py", "release_version.py",
+                    "release_version.sh")
     result = subprocess.run([bash_executable, "--noprofile", "--norc", "-c",
                              'set -euo pipefail\nSCRIPT_DIR="$1"\n'
                              'source "$SCRIPT_DIR/bootstrap/lib/layout_router.sh"\n' + install,

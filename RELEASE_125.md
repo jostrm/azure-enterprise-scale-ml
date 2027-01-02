@@ -491,3 +491,11 @@ are off. With collection on, no client address, path, header or credential reach
 
 Upgrade note: new AKS clusters and the next AI gateway run with the classic step add these settings. Set
 `skipDiagAPIM: "true"` to keep the APIM unchanged.
+
+## Post-v1.25 backport — 2 January 2027: the reviewed project launchers copy `github_host.py`
+
+`GH-update-aifactory-and-run-project.sh` and `ADO-update-aifactory-and-run-project.sh` stopped at start with
+`FileNotFoundError: ... github_host.py` in a reviewed project deployment: `project_deployment.py` loads that
+file, but the launchers did not copy it to their stable folder. They copy it now, and the reviewed update also
+restores and commits `lib/github_host.py` in your repository. Refresh the launchers in your repository root
+after you update the accelerator (backported from `c51ae7b5`).
